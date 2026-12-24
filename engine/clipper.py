@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """
 Urus Klip â€” Engine AI Video Clipper
 Mendukung:
@@ -16,6 +16,11 @@ import re
 import shutil
 import subprocess
 import sys
+try:
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+except Exception:
+    pass
 import time
 from pathlib import Path
 
@@ -1075,9 +1080,9 @@ def main():
             res = cmd_render(cfg)
         else:
             raise RuntimeError(f"Perintah tidak dikenal: {args.cmd}")
-        print(json.dumps(res, ensure_ascii=False))
+        print(json.dumps(res, ensure_ascii=True))
     except Exception as e:
-        print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=True))
         sys.exit(1)
 
 
