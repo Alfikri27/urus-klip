@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
   Clapperboard,
   Cookie,
@@ -30,6 +31,7 @@ import { CookiesPanel } from "./CookiesPanel";
 import {
   analyzeUpload,
   analyzeUrl,
+  bulkDeleteJobs,
   deleteJob,
   fetchCookiesStatus,
   fetchHealth,
@@ -343,6 +345,8 @@ export function UrusKlipApp() {
 
   const [history, setHistory] = useState<JobRecord[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedHistoryIds, setSelectedHistoryIds] = useState<string[]>([]);
   const [showTranscript, setShowTranscript] = useState(false);
   const [transcriptQuery, setTranscriptQuery] = useState("");
   const [manualStart, setManualStart] = useState("");
@@ -542,6 +546,7 @@ export function UrusKlipApp() {
             setJob(null);
             setManualHighlights([]);
           }
+          setSelectedHistoryIds((prev) => prev.filter((id) => id !== j.id));
           setNotice("Job berhasil dihapus.");
           refreshHistory();
         } catch (e) {
@@ -549,6 +554,90 @@ export function UrusKlipApp() {
           throw e;
         }
       },
+    });
+  };
+
+  const failedHistoryJobs = useMemo(() => history.filter((h) => h.status === "error"), [history]);
+  const selectableHistoryIds = useMemo(
+    () => history.filter((h) => h.status !== "analyzing" && h.status !== "rendering").map((h) => h.id),
+    [history],
+  );
+  const validSelectedIds = useMemo(
+    () => selectedHistoryIds.filter((id) => selectableHistoryIds.includes(id)),
+    [selectedHistoryIds, selectableHistoryIds],
+  );
+  const allSelectableSelected = selectableHistoryIds.length > 0 && validSelectedIds.length === selectableHistoryIds.length;
+
+  const toggleSelectMode = () => {
+    setSelectMode((prev) => {
+      if (prev) setSelectedHistoryIds([]);
+      return !prev;
+    });
+  };
+
+  const toggleSelectHistoryItem = (id: string) => {
+    setSelectedHistoryIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAllHistory = () => {
+    if (allSelectableSelected) {
+      setSelectedHistoryIds([]);
+    } else {
+      setSelectedHistoryIds(selectableHistoryIds);
+    }
+  };
+
+  const runBulkDelete = async (payload: { ids?: string[]; status?: "error" | "all" }) => {
+    try {
+      const res = await bulkDeleteJobs(payload);
+      const deletedCount = res.deletedIds.length;
+      const skippedCount = res.skippedActiveIds.length;
+      if (job && res.deletedIds.includes(job.id)) {
+        setJob(null);
+        setManualHighlights([]);
+        setDrafts({});
+      }
+      setSelectedHistoryIds([]);
+      setSelectMode(false);
+      setError(null);
+      if (skippedCount > 0) {
+        setNotice(`${deletedCount} job berhasil dihapus. ${skippedCount} job aktif dilewati karena sedang diproses.`);
+      } else if (deletedCount > 0) {
+        setNotice(`${deletedCount} job berhasil dihapus.`);
+      } else {
+        setNotice("Tidak ada job yang dihapus.");
+      }
+      await refreshHistory();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Gagal menghapus job.");
+      throw e;
+    }
+  };
+
+  const askBulkDeleteFailed = () => {
+    const count = failedHistoryJobs.length;
+    if (count === 0) return;
+    setConfirm({
+      title: "Hapus semua job gagal?",
+      message: `Apakah Anda yakin ingin menghapus ${count} job terpilih? Semua file video dan klip di dalamnya akan ikut terhapus.`,
+      cancelLabel: "Batal",
+      confirmLabel: "Hapus",
+      tone: "danger",
+      onConfirm: () => runBulkDelete({ status: "error" }),
+    });
+  };
+
+  const askBulkDeleteSelected = () => {
+    const targetIds = [...validSelectedIds];
+    const count = targetIds.length;
+    if (count === 0) return;
+    setConfirm({
+      title: "Hapus job terpilih?",
+      message: `Apakah Anda yakin ingin menghapus ${count} job terpilih? Semua file video dan klip di dalamnya akan ikut terhapus.`,
+      cancelLabel: "Batal",
+      confirmLabel: "Hapus",
+      tone: "danger",
+      onConfirm: () => runBulkDelete({ ids: targetIds }),
     });
   };
 
@@ -1288,41 +1377,113 @@ export function UrusKlipApp() {
 
       {/* History */}
       <section className={`${card} mt-5 p-4 sm:p-5`}>
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-base font-bold">
-            <History className="h-4 w-4 text-[#A66E43]" /> Riwayat Job
+            <History className="h-4 w-4 shrink-0 text-[#A66E43]" /> Riwayat Job
           </h3>
-          <button type="button" onClick={refreshHistory} className={`${btnGhost} px-2.5 py-1.5 text-xs`}>
-            <RefreshCw className={`h-3.5 w-3.5 ${historyLoading ? "animate-spin" : ""}`} /> Muat ulang
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {failedHistoryJobs.length > 0 && (
+              <button
+                type="button"
+                data-testid="bulk-delete-failed"
+                onClick={askBulkDeleteFailed}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                <span>Hapus Gagal ({failedHistoryJobs.length})</span>
+              </button>
+            )}
+            {history.length > 0 && (
+              <button
+                type="button"
+                data-testid="bulk-select-toggle"
+                aria-pressed={selectMode}
+                onClick={toggleSelectMode}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                  selectMode
+                    ? "border-[#6D4C41] bg-[#6D4C41] text-white hover:bg-[#3E2723]"
+                    : "border-[#EADAC9] bg-white text-[#3E2723] hover:bg-[#F5ECE3] dark:border-[#533B32] dark:bg-[#241713] dark:text-[#FBF8F4] dark:hover:bg-[#3E2723]"
+                }`}
+              >
+                <CheckSquare className="h-3.5 w-3.5 shrink-0" />
+                <span>{selectMode ? "Selesai" : "Pilih Banyak"}</span>
+              </button>
+            )}
+            <button type="button" onClick={refreshHistory} className={`${btnGhost} px-2.5 py-1.5 text-xs`}>
+              <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${historyLoading ? "animate-spin" : ""}`} />
+              <span>Muat ulang</span>
+            </button>
+          </div>
         </div>
+        {selectMode && history.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EADAC9] bg-[#FBF8F4] px-3 py-2 dark:border-[#533B32] dark:bg-[#180F0C]">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="bulk-select-all"
+                disabled={selectableHistoryIds.length === 0}
+                onClick={toggleSelectAllHistory}
+                className={`${btnGhost} px-2.5 py-1.5 text-xs`}
+              >
+                {allSelectableSelected ? "Batal Pilih" : "Pilih Semua"}
+              </button>
+              <span className="text-xs text-[#6D4C41] dark:text-[#D7B48C]">{validSelectedIds.length} terpilih</span>
+            </div>
+            <button
+              type="button"
+              data-testid="bulk-delete-selected"
+              disabled={validSelectedIds.length === 0}
+              onClick={askBulkDeleteSelected}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+              <span>Hapus Terpilih ({validSelectedIds.length})</span>
+            </button>
+          </div>
+        )}
         {history.length === 0 ? (
           <p className="mt-3 text-sm text-[#6D4C41] dark:text-[#D7B48C]">Belum ada riwayat. Mulai analisis video pertamamu!</p>
         ) : (
           <ul className="mt-3 divide-y divide-[#EADAC9] dark:divide-[#3E2723]">
-            {history.map((h) => (
-              <li key={h.id} className="flex items-center gap-2 py-2.5">
-                <button type="button" onClick={() => openJob(h.id)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
-                  {h.meta?.thumbnail ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={h.meta.thumbnail} alt="" className="h-10 w-16 shrink-0 rounded-md object-cover" />
-                  ) : (
-                    <div className="flex h-10 w-16 shrink-0 items-center justify-center rounded-md bg-[#F5ECE3] dark:bg-[#3E2723]">
-                      <FileVideo className="h-4 w-4 text-[#A66E43]" />
-                    </div>
+            {history.map((h) => {
+              const isActive = h.status === "analyzing" || h.status === "rendering";
+              const checked = validSelectedIds.includes(h.id);
+              return (
+                <li key={h.id} className="flex items-center gap-2 py-2.5">
+                  {selectMode && (
+                    <input
+                      type="checkbox"
+                      data-testid={`history-checkbox-${h.id}`}
+                      aria-label={`Pilih job ${h.meta?.title || h.id}`}
+                      disabled={isActive}
+                      checked={checked}
+                      onChange={() => toggleSelectHistoryItem(h.id)}
+                      title={isActive ? "Job sedang diproses dan tidak bisa dihapus" : undefined}
+                      className="h-4 w-4 shrink-0 cursor-pointer accent-[#6D4C41] disabled:cursor-not-allowed disabled:opacity-40"
+                    />
                   )}
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold">{h.meta?.title || h.sourceUrl || h.id}</p>
-                    <p className="truncate text-xs text-[#6D4C41] dark:text-[#D7B48C]">
-                      {statusLabel(h.status)} · {h.highlightsCount ?? 0} rekomendasi · {h.renderedCount ?? 0} klip · {formatDateTime(h.createdAt)}
-                    </p>
-                  </div>
-                </button>
-                <button type="button" aria-label={`Hapus ${h.id}`} onClick={() => askDeleteJob(h)} className="rounded-lg p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40">
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </li>
-            ))}
+                  <button type="button" onClick={() => openJob(h.id)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                    {h.meta?.thumbnail ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={h.meta.thumbnail} alt="" className="h-10 w-16 shrink-0 rounded-md object-cover" />
+                    ) : (
+                      <div className="flex h-10 w-16 shrink-0 items-center justify-center rounded-md bg-[#F5ECE3] dark:bg-[#3E2723]">
+                        <FileVideo className="h-4 w-4 text-[#A66E43]" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold">{h.meta?.title || h.sourceUrl || h.id}</p>
+                      <p className="truncate text-xs text-[#6D4C41] dark:text-[#D7B48C]">
+                        {statusLabel(h.status)} · {h.highlightsCount ?? 0} rekomendasi · {h.renderedCount ?? 0} klip · {formatDateTime(h.createdAt)}
+                      </p>
+                    </div>
+                  </button>
+                  <button type="button" aria-label={`Hapus ${h.id}`} onClick={() => askDeleteJob(h)} className="shrink-0 rounded-lg p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40">
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

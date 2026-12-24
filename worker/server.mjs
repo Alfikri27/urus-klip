@@ -9,6 +9,7 @@
  *   POST   /api/analyze         (JSON YouTube/Drive atau multipart/form-data upload)
  *   POST   /api/render          (Render 1 atau banyak klip terpilih)
  *   GET    /api/jobs
+ *   POST   /api/jobs/bulk-delete
  *   GET    /api/jobs/:id
  *   GET    /api/jobs/:id/clips/:file  (Range streaming + ?download=1)
  *   GET    /api/jobs/:id/zip
@@ -800,6 +801,74 @@ const server = http.createServer(async (req, res) => {
           error: j.error,
         }));
       return sendJson(res, 200, { ok: true, jobs: list });
+    }
+
+    // Bulk delete jobs (registered BEFORE /api/jobs/:id)
+    if (req.method === "POST" && pathname === "/api/jobs/bulk-delete") {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || "Body JSON tidak valid." });
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return sendJson(res, 400, { ok: false, error: "Payload tidak valid." });
+      }
+
+      const ID_RE = /^[a-zA-Z0-9_-]+$/;
+      const hasIds = body.ids !== undefined;
+      let targetIds = [];
+
+      if (hasIds) {
+        if (!Array.isArray(body.ids) || !body.ids.every((id) => typeof id === "string")) {
+          return sendJson(res, 400, { ok: false, error: "Field ids harus berupa array string." });
+        }
+        for (const id of body.ids) {
+          if (!ID_RE.test(id)) {
+            return sendJson(res, 400, { ok: false, error: "Format id job tidak valid." });
+          }
+        }
+        targetIds = Array.from(new Set(body.ids));
+      } else if (body.status === "error") {
+        targetIds = Array.from(jobs.values())
+          .filter((j) => j.status === "error")
+          .map((j) => j.id);
+      } else if (body.status === "all") {
+        targetIds = Array.from(jobs.keys());
+      } else {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Payload tidak valid: sertakan ids (array string) atau status ('error' | 'all').",
+        });
+      }
+
+      const resolvedJobsDir = path.resolve(JOBS_DIR);
+      const deletedIds = [];
+      const skippedActiveIds = [];
+
+      for (const id of targetIds) {
+        if (!ID_RE.test(id)) continue;
+        const job = jobs.get(id);
+        if (!job) continue;
+        if (job.status === "analyzing" || job.status === "rendering") {
+          skippedActiveIds.push(id);
+          continue;
+        }
+        const targetDir = path.resolve(resolvedJobsDir, id);
+        const rel = path.relative(resolvedJobsDir, targetDir);
+        if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+          fs.rmSync(targetDir, { recursive: true, force: true });
+        }
+        jobs.delete(id);
+        deletedIds.push(id);
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        deletedIds,
+        skippedActiveIds,
+        remainingCount: jobs.size,
+      });
     }
 
     // Single job detail / delete

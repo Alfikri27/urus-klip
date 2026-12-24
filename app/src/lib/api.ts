@@ -126,6 +126,27 @@ export async function deleteJob(jobId: string): Promise<void> {
   await parseJson(res);
 }
 
+export interface BulkDeleteJobsPayload {
+  ids?: string[];
+  status?: "error" | "all";
+}
+
+export interface BulkDeleteJobsResult {
+  ok: boolean;
+  deletedIds: string[];
+  skippedActiveIds: string[];
+  remainingCount: number;
+}
+
+export async function bulkDeleteJobs(payload: BulkDeleteJobsPayload): Promise<BulkDeleteJobsResult> {
+  const res = await fetch(`${getWorkerUrl()}/api/jobs/bulk-delete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseJson<BulkDeleteJobsResult>(res);
+}
+
 export function zipUrlFor(jobId: string): string {
   return `${getWorkerUrl()}/api/jobs/${encodeURIComponent(jobId)}/zip`;
 }
