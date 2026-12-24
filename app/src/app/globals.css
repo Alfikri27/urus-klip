@@ -1,0 +1,38 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-cream-50: #FBF8F4;
+  --color-cream-100: #F5ECE3;
+  --color-cream-200: #EADAC9;
+  --color-sand-300: #D7B48C;
+  --color-gold-400: #C69763;
+  --color-caramel-500: #A66E43;
+  --color-caramel-600: #8D5A34;
+  --color-cocoa-600: #6D4C41;
+  --color-cocoa-800: #3E2723;
+  --color-cocoa-900: #241713;
+  --color-cocoa-950: #180F0C;
+}
+
+:root { color-scheme: light; }
+.dark { color-scheme: dark; }
+
+html, body { max-width: 100%; overflow-x: hidden; }
+
+body {
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background-color: #FBF8F4;
+  color: #3E2723;
+  -webkit-font-smoothing: antialiased;
+}
+
+.dark body { background-color: #180F0C; color: #FBF8F4; }
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #D7B48C; border-radius: 9999px; }
+.dark ::-webkit-scrollbar-thumb { background: #533B32; }
+
+@keyframes klip-pulse { 0%,100% { opacity: 1 } 50% { opacity: .45 } }
+.klip-pulse { animation: klip-pulse 1.4s ease-in-out infinite; }

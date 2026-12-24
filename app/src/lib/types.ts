@@ -1,0 +1,139 @@
+export type SourceTab = "youtube" | "gdrive" | "upload";
+export type Ratio = "9:16" | "16:9" | "1:1" | "4:5";
+export type Quality = "480p" | "720p" | "1080p";
+export type FaceFocus = "auto" | "center" | "blur_bg";
+export type SubtitleStyle = "kasual" | "tegas" | "minimal";
+export type SubtitleSize = "sm" | "md" | "lg";
+export type SubtitlePosition = "bottom" | "middle";
+export type JobStatus = "analyzing" | "ready" | "rendering" | "done" | "error" | string;
+
+export interface SubtitleLine { start: number; end: number; text: string }
+
+export interface Highlight {
+  id: string;
+  title: string;
+  reason?: string;
+  score?: number;
+  startSec: number;
+  endSec: number;
+  durationSec?: number;
+  matchedTopics?: string[];
+  excerpt?: string;
+  subtitles?: SubtitleLine[];
+  manual?: boolean;
+}
+
+export interface TranscriptSegment {
+  id: number;
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface JobMeta {
+  title?: string;
+  uploader?: string;
+  thumbnail?: string;
+  duration?: number;
+  width?: number;
+  height?: number;
+  language?: string;
+  sizeBytes?: number;
+}
+
+export interface RenderedClip {
+  id: string;
+  fileName: string;
+  title: string;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  ratio: string;
+  quality: string;
+  faceFocus?: string;
+  subtitleStyle?: string;
+  tracking?: {
+    totalSampledFrames?: number;
+    facesDetectedFrames?: number;
+    multiSpeakerFrames?: number;
+    mode?: string;
+  };
+  streamUrl: string;
+  downloadUrl: string;
+}
+
+export interface JobRecord {
+  id: string;
+  status: JobStatus;
+  stage?: string;
+  sourceType: string;
+  sourceUrl?: string;
+  focusTopics?: string;
+  targetDuration?: number;
+  downloadQuality?: string;
+  createdAt: string;
+  updatedAt?: string;
+  meta?: JobMeta | null;
+  highlights?: Highlight[];
+  transcript?: TranscriptSegment[];
+  renderedClips?: RenderedClip[];
+  logs?: string[];
+  error?: string | null;
+  zipUrl?: string | null;
+  highlightsCount?: number;
+  renderedCount?: number;
+}
+
+export interface ClipSettings {
+  ratio: Ratio;
+  quality: Quality;
+  faceFocus: FaceFocus;
+  subtitleEnabled: boolean;
+  subtitleStyle: SubtitleStyle;
+  subtitleSize: SubtitleSize;
+  subtitlePosition: SubtitlePosition;
+  showTitle: boolean;
+}
+
+export interface AppSettings extends ClipSettings {
+  targetDuration: number;
+  maxHighlights: number;
+  downloadQuality: Quality;
+  language: string;
+}
+
+export interface RenderClipPayload {
+  id: string;
+  startSec: number;
+  endSec: number;
+  title: string;
+  showTitle: boolean;
+  subtitleEnabled: boolean;
+  subtitleStyle: SubtitleStyle;
+  subtitleSize: SubtitleSize;
+  subtitlePosition: SubtitlePosition;
+  customSubtitles?: SubtitleLine[];
+  ratio: Ratio;
+  quality: Quality;
+  faceFocus: FaceFocus;
+}
+
+export interface CookiesStatus {
+  ok: boolean;
+  configured: boolean;
+  count: number;
+  updatedAt: string | null;
+  sharedWith?: string;
+}
+
+export interface ConfirmDialogConfig {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  tone?: "danger" | "primary";
+  onConfirm: () => Promise<void> | void;
+}

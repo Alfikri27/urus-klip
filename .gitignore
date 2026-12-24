@@ -12,3 +12,10 @@ hasil/
 *.webm
 *.zip
 .env*
+
+# uji lokal & berkas sementara
+uji-lokal/
+uji-ui.cjs
+shape-tmp.js
+next-start*.log
+*.tsbuildinfo

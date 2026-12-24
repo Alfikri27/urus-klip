@@ -1,0 +1,131 @@
+import type { CookiesStatus, JobRecord, RenderClipPayload, SourceTab } from "./types";
+
+export const DEFAULT_WORKER_URL = "https://klip-api.sabaksentral.com";
+
+export function getWorkerUrl(): string {
+  const env = process.env.NEXT_PUBLIC_WORKER_URL;
+  const base = (env && env.trim()) || DEFAULT_WORKER_URL;
+  return base.replace(/\/+$/, "");
+}
+
+async function parseJson<T>(res: Response): Promise<T> {
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  const obj = (data || {}) as { ok?: boolean; error?: string };
+  if (!res.ok || obj.ok === false) {
+    throw new Error(obj.error || `Permintaan gagal (HTTP ${res.status}).`);
+  }
+  return data as T;
+}
+
+export async function fetchHealth(): Promise<{ ok: boolean; cookiesConfigured?: boolean }> {
+  const res = await fetch(`${getWorkerUrl()}/health`, { cache: "no-store" });
+  return parseJson(res);
+}
+
+export async function fetchCookiesStatus(): Promise<CookiesStatus> {
+  const res = await fetch(`${getWorkerUrl()}/api/cookies/status`, { cache: "no-store" });
+  return parseJson(res);
+}
+
+export async function saveCookies(content: string): Promise<CookiesStatus> {
+  const res = await fetch(`${getWorkerUrl()}/api/cookies`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+  });
+  return parseJson(res);
+}
+
+export async function deleteCookies(): Promise<CookiesStatus> {
+  const res = await fetch(`${getWorkerUrl()}/api/cookies`, { method: "DELETE" });
+  return parseJson(res);
+}
+
+export interface AnalyzeUrlParams {
+  sourceType: Exclude<SourceTab, "upload">;
+  url: string;
+  downloadQuality: string;
+  focusTopics: string;
+  targetDuration: number;
+  maxHighlights: number;
+  language: string;
+}
+
+export async function analyzeUrl(p: AnalyzeUrlParams): Promise<{ jobId: string; job: JobRecord }> {
+  const res = await fetch(`${getWorkerUrl()}/api/analyze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(p),
+  });
+  return parseJson(res);
+}
+
+export function analyzeUpload(
+  file: File,
+  fields: { focusTopics: string; targetDuration: number; maxHighlights: number; language: string },
+  onProgress?: (percent: number) => void,
+): Promise<{ jobId: string; job: JobRecord }> {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData();
+    fd.append("file", file, file.name);
+    fd.append("focusTopics", fields.focusTopics);
+    fd.append("targetDuration", String(fields.targetDuration));
+    fd.append("maxHighlights", String(fields.maxHighlights));
+    fd.append("language", fields.language);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${getWorkerUrl()}/api/analyze`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100));
+    };
+    xhr.onload = () => {
+      try {
+        const data = JSON.parse(xhr.responseText) as { ok?: boolean; error?: string; jobId: string; job: JobRecord };
+        if (xhr.status >= 200 && xhr.status < 300 && data.ok !== false) resolve(data);
+        else reject(new Error(data.error || `Upload gagal (HTTP ${xhr.status}).`));
+      } catch {
+        reject(new Error(`Upload gagal (HTTP ${xhr.status}).`));
+      }
+    };
+    xhr.onerror = () => reject(new Error("Upload gagal: tidak bisa terhubung ke worker."));
+    xhr.send(fd);
+  });
+}
+
+export async function renderClips(
+  jobId: string,
+  clips: RenderClipPayload[],
+  deleteSourceAfter: boolean,
+): Promise<{ jobId: string; job: JobRecord }> {
+  const res = await fetch(`${getWorkerUrl()}/api/render`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jobId, clips, deleteSourceAfter }),
+  });
+  return parseJson(res);
+}
+
+export async function listJobs(): Promise<JobRecord[]> {
+  const res = await fetch(`${getWorkerUrl()}/api/jobs`, { cache: "no-store" });
+  const data = await parseJson<{ ok: boolean; jobs: JobRecord[] }>(res);
+  return data.jobs || [];
+}
+
+export async function getJob(jobId: string): Promise<JobRecord> {
+  const res = await fetch(`${getWorkerUrl()}/api/jobs/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+  const data = await parseJson<{ ok: boolean; job: JobRecord }>(res);
+  return data.job;
+}
+
+export async function deleteJob(jobId: string): Promise<void> {
+  const res = await fetch(`${getWorkerUrl()}/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+  await parseJson(res);
+}
+
+export function zipUrlFor(jobId: string): string {
+  return `${getWorkerUrl()}/api/jobs/${encodeURIComponent(jobId)}/zip`;
+}
