@@ -1,0 +1,7 @@
+tunnel: 53fc27b2-b6c1-467d-b91f-9eaebffa3950
+credentials-file: C:\Users\USER\.cloudflared\53fc27b2-b6c1-467d-b91f-9eaebffa3950.json
+
+ingress:
+  - hostname: klip-api.sabaksentral.com
+    service: http://127.0.0.1:3891
+  - service: http_status:404

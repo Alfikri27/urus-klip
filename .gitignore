@@ -1,0 +1,14 @@
+node_modules/
+.next/
+engine/.venv/
+engine/__pycache__/
+worker/jobs/
+worker/*.log
+publik/*.log
+publik/*.txt
+hasil/
+*.mp4
+*.mkv
+*.webm
+*.zip
+.env*

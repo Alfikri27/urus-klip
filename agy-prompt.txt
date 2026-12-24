@@ -1,0 +1,52 @@
+Bangun aplikasi web PWA Next.js (App Router + TypeScript + Tailwind CSS) lengkap bernama **Urus Klip** di folder `C:\kerja\urus-klip\app`.
+
+## Identitas & Tema
+- Nama aplikasi: **Urus Klip** — AI Video Clipper (Auto-Fokus Pembicara, Deteksi Poin Penting, Judul & Subtitle Kustom, Multi-Ratio).
+- Warna tema: **Coklat-Krem Modern Urus** (espresso `#3E2723`, coklat hangat `#6D4C41`, krem lembut `#FAF6F1` / `#F5ECE3`, aksen emas hangat `#C69763`) lengkap dengan tombol toggle **Dark Mode / Light Mode**.
+- Logo sudah tersedia di `public/logo-mark.png`, `public/icon-192.png`, `public/icon-512.png`, `public/apple-touch-icon.png`, `public/favicon-32.png`, `public/favicon.ico`. Tampilkan logo di header & pasang PWA `manifest.webmanifest` (`name: "Urus Klip"`, `short_name: "Urus Klip"`, `theme_color: "#3E2723"`).
+- Semua teks UI berbahasa Indonesia yang ramah, ringkas, dan jelas.
+
+## Backend Worker API
+- Base URL default: `process.env.NEXT_PUBLIC_WORKER_URL || "https://klip-api.sabaksentral.com"`.
+- Endpoint yang tersedia di worker:
+  - `GET /health`
+  - `GET /api/cookies/status` -> `{ ok, configured, count, updatedAt, sharedWith }`
+  - `POST /api/cookies` -> body `{ content }` (otomatis deteksi JSON Cookie-Editor atau Netscape cookies.txt; JANGAN pernah tampilkan/log isi cookie mentah)
+  - `DELETE /api/cookies` -> hapus cookies YouTube
+  - `POST /api/analyze` -> JSON `{ sourceType: "youtube" | "gdrive", url, downloadQuality, focusTopics, targetDuration, maxHighlights, language }` ATAU `multipart/form-data` (`file`, `focusTopics`, `targetDuration`, `maxHighlights`, `language`) untuk upload langsung
+  - `POST /api/render` -> JSON `{ jobId, clips: [{ id, startSec, endSec, title, showTitle, subtitleEnabled, subtitleStyle, subtitleSize, subtitlePosition, customSubtitles, ratio, quality, faceFocus }], deleteSourceAfter }`
+  - `GET /api/jobs` & `GET /api/jobs/:id` (polling progres analisis & render, ambil `meta`, `highlights`, `transcript`, `renderedClips`, `logs`, `zipUrl`)
+  - `GET /api/jobs/:id/clips/:file` (streaming video + `?download=1` untuk unduh)
+  - `GET /api/jobs/:id/zip` (unduh semua klip ZIP)
+  - `DELETE /api/jobs/:id` (hapus job)
+
+## Fitur UI Wajib (Adopsi Best-Practice OpusClip, Vizard, Klap, Submagic)
+1. **Header & Status Worker + Panel Cookies YouTube:**
+   - Logo `/logo-mark.png`, judul **Urus Klip**, badge status Worker (Online/Offline), toggle Dark Mode, dan tombol **"Cookies YouTube"** (indikator hijau jika `configured: true` + jumlah entri, atau kuning jika belum diatur).
+   - **Modal / Panel Cookies YouTube:**
+     - Menampilkan status sinkronisasi ("Tersinkronisasi otomatis untuk Urus Potong & Urus Klip", waktu update terakhir, jumlah cookie — JANGAN pernah menampilkan isi cookie mentah).
+     - Textarea aman (kosong saat dibuka) untuk menempel hasil ekspor **JSON Cookie-Editor** maupun **Netscape cookies.txt**, plus tombol upload file `.txt/.json`.
+     - Tombol **Simpan Cookies** dan **Hapus Cookies** — KEDUANYA WAJIB memunculkan **Dialog Konfirmasi** sebelum memanggil API!
+2. **Form Input 3 Sumber Video:**
+   - 3 Tab jelas: **Link YouTube**, **Link Google Drive** (catatan kecil: pastikan izin file "Siapa saja yang memiliki link"), dan **Upload Langsung** (drag & drop / pilih file MP4/MOV/MKV/WEBM).
+   - Input opsional **"Fokus Poin / Topik Penting"** (mis. `tips jualan, modal kecil, strategi`).
+   - Pengaturan default yang rapi:
+     - **Durasi Target Klip:** pilihan cepat `30d`, `60d` (default), `90d`, `120d` + input kustom detik.
+     - **Rasio:** `9:16` (Reels/TikTok/Shorts), `16:9` (YouTube), `1:1` (Feed), `4:5` (IG Portrait).
+     - **Kualitas:** `480p`, `720p` (default), `1080p`.
+     - **Fokus Pembicara:** `Otomatis Fokus Wajah` (`auto`), `Tengah` (`center`), `Latar Blur` (`blur_bg`).
+     - **Gaya Subtitle:** `Kasual (Kuning Sorot)`, `Tegas (Putih Bold)`, `Minimal (Kotak Gelap)`, ukuran (`sm/md/lg`), posisi (`bawah/tengah`), dan toggle **Judul Overlay**.
+   - Tombol utama **"Analisis & Cari Poin Penting"** + progress bar/stage log realtime selama analisis.
+3. **Daftar Poin Penting Rekomendasi & Editor Klip Interaktif:**
+   - Setiap kartu highlight menampilkan: **Skor AI** (badge 0-99), **Judul Hook** (bisa langsung diedit), **Alasan / Topik Cocok**, **Rentang Waktu** (`startSec` – `endSec` bisa disesuaikan manual!), dan cuplikan transkrip.
+   - Panel ekspansi per klip untuk **Edit Subtitle** (daftar baris `start`, `end`, `text` bisa diedit sebelum render!), ubah **Ratio / Kualitas / Fokus Wajah / Gaya Subtitle / Judul Overlay** khusus klip tersebut.
+   - Tombol **"Tambah Klip Manual"** dari transkrip penuh (dengan pencarian kata di transkrip!).
+   - Checkbox pilih klip + tombol **"Render Klip Ini"** dan **"Render Semua Terpilih"** + opsi centang **"Hapus video sumber setelah render (hemat disk)"**.
+4. **Hasil Klip & Riwayat Job:**
+   - Kartu video hasil render dengan player HTML5 (`video controls playsInline`) preview langsung, badge resolusi & durasi & info tracking wajah, tombol **Download MP4**, dan tombol **Download Semua (ZIP)**.
+   - Daftar **Riwayat Job** terbaru yang bisa diklik untuk dibuka ulang atau dihapus.
+5. **Dialog Konfirmasi Wajib:**
+   - Setiap aksi **Hapus Job**, **Simpan Cookies**, **Hapus Cookies**, dan **Simpan Pengaturan Default** WAJIB memakai modal dialog konfirmasi yang jelas (bukan `window.confirm`).
+6. **Kualitas & Responsivitas:**
+   - 100% responsif di HP (`360px`, `390px`) dan desktop (`1280px`), 0 horizontal overflow, 0 console error.
+   - Sertakan unit test ringan dan pastikan `npm run build` lulus bersih tanpa error TypeScript/ESLint!
