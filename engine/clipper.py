@@ -128,7 +128,7 @@ def download_youtube(url: str, job_dir: Path, quality: str = "720p") -> tuple[Pa
     out_tpl = str(job_dir / "source.%(ext)s")
     cookie_args = []
     if os.path.isfile(YOUTUBE_COOKIES_PATH):
-        cookie_args = ["--cookies", YOUTUBE_COOKIES_PATH]
+        tmp_cookie = str(job_dir / "_cookies_tmp.txt"); shutil.copyfile(YOUTUBE_COOKIES_PATH, tmp_cookie); cookie_args = ["--cookies", tmp_cookie]
         log("Menggunakan cookie YouTube lokal.")
 
     # First fetch metadata cleanly
@@ -179,6 +179,7 @@ def download_youtube(url: str, job_dir: Path, quality: str = "720p") -> tuple[Pa
         dl_proc = run_cmd(dl_cmd_fb, timeout=900)
         if dl_proc.returncode != 0:
             err_tail = (dl_proc.stderr or dl_proc.stdout or "")[-500:]
+            if "not a bot" in err_tail.lower() or "sign in to confirm" in err_tail.lower(): raise RuntimeError("Cookies YouTube sudah kedaluwarsa/di-rotasi YouTube. Buka panel Cookies YouTube, tempel cookies baru dari Tab Samaran (Incognito) lalu tutup tab-nya.")
             raise RuntimeError(f"Gagal mengunduh video YouTube: {err_tail}")
 
     mp4_path = job_dir / "source.mp4"
