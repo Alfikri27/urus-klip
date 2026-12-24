@@ -725,30 +725,148 @@ def transcribe_video(video_path: Path, language: str = "auto", model_name: str =
     }
 
 
+
+FILLER_WORDS = {
+    "eh", "oh", "nah", "jadi", "ya", "terus", "kayak", "gitu", "cuman", "cuma", "nih", "sih", "tuh",
+    "anu", "kan", "deh", "dong", "loh", "lho", "hmm", "mmm", "ehm", "emm", "yah", "trus", "terus",
+    "oke", "ok", "nah,", "gitu,", "iya", "yaudah",
+}
+TITLE_KEYWORDS = {
+    "ternyata", "diam-diam", "mark", "markup", "mark up", "bohong", "ketahuan", "rahasia", "kenapa",
+    "gimana", "bagaimana", "mengapa", "berapa", "padahal", "tapi", "akhirnya", "masalah", "uang",
+    "harga", "naik", "naikin", "dinaikin", "rugi", "untung", "penting", "jangan", "harus", "viral",
+}
+
+
+def _norm_word(w: str) -> str:
+    return re.sub(r"[^\w-]", "", (w or "").lower())
+
+
+def _strip_edge_fillers(words: list) -> list:
+    words = list(words)
+    while len(words) > 3 and _norm_word(words[0]) in (FILLER_WORDS | {"berarti"}):
+        words.pop(0)
+    while len(words) > 4 and _norm_word(words[-1]) in FILLER_WORDS:
+        words.pop()
+    return words
+
+
+def _sentence_case(s: str) -> str:
+    s = re.sub(r"\s+", " ", s).strip(" ,.-;:")
+    if not s:
+        return s
+    # Rapikan huruf kapital semua -> kecilkan dulu, lalu kapital awal
+    if s.isupper():
+        s = s.lower()
+    return s[0].upper() + s[1:]
+
+
 def make_hook_title(text: str) -> str:
-    clean = re.sub(r"\s+", " ", text).strip()
-    # Pick first sentence or clause with strong words
-    sentences = re.split(r"(?<=[.!?])\s+", clean)
-    best = sentences[0] if sentences else clean
-    for s in sentences[:4]:
-        low = s.lower()
-        if "?" in s or any(w in low for w in HOOK_WORDS):
-            best = s
-            break
-    best = best.strip(" ,.-;:")
-    if len(best) > 58:
-        words = best.split()
-        out = []
-        for w in words:
-            if len(" ".join(out + [w])) > 55:
+    """Judul hook otomatis 5-9 kata yang nyambung dengan inti klip (bukan potongan 2 kata)."""
+    clean = re.sub(r"\[[^\]]*\]", " ", text or "")
+    clean = re.sub(r"\s+", " ", clean).strip()
+    if not clean:
+        return "Momen Menarik di Podcast Ini"
+    clean = re.sub(r"(?i)(^|\s)(eh|oh|nah|anu|hmm|ehm)(?=\s|[,.!?])[,]?\s*", " ", clean)
+    clean = re.sub(r"\s+", " ", clean).strip()
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", clean) if s.strip()]
+    cands = []
+    for i, s in enumerate(sentences):
+        words = _strip_edge_fillers(s.split())
+        # kalimat sangat pendek tanpa isi (mis. "Bagus.") jangan dijadikan awal judul
+        if len(words) <= 2 and not re.search(r"\d", s):
+            continue
+        # Kalimat terlalu pendek: gabung dengan kalimat berikutnya supaya utuh
+        j = i
+        while len(words) < 5 and j + 1 < len(sentences) and len(words) < 9:
+            j += 1
+            words = words + _strip_edge_fillers(sentences[j].split())
+        if len(words) < 4:
+            continue
+        is_q = "?" in s or (j > i and "?" in sentences[j])
+        cands.append((i, words, is_q))
+    if not cands:
+        words = _strip_edge_fillers(clean.split())
+        cands = [(0, words, "?" in clean)]
+
+    def score(c):
+        i, words, is_q = c
+        low = " ".join(words).lower()
+        sc = 0.0
+        n = len(words)
+        if 5 <= n <= 11:
+            sc += 4
+        elif n > 11:
+            sc += 2
+        if is_q:
+            sc += 3.0
+        if re.search(r"\d", low):
+            sc += 2.0
+        sc += 1.5 * sum(1 for k in TITLE_KEYWORDS if k in low)
+        # kalimat yang isinya cuma basa-basi dapat penalti
+        content = [w for w in words if _norm_word(w) not in FILLER_WORDS]
+        if len(content) < 4:
+            sc -= 5
+        sc -= 0.15 * i  # sedikit preferensi bagian awal
+        return sc
+
+    best = max(cands, key=score)
+    words = list(best[1])
+    is_q = best[2]
+    if len(words) > 9:
+        # potong di 9 kata, tapi kalau ada tanda tanya lebih awal (>=5 kata) pakai itu
+        cut = 10 if (is_q and len(words) == 10) else 9
+        for k in range(4, min(9, len(words))):
+            if words[k].endswith("?"):
+                cut = k + 1
                 break
-            out.append(w)
-        best = " ".join(out).rstrip(" ,.-;:") + "..."
-    return best or "Poin Penting"
+        words = words[:cut]
+        is_q = is_q and words[-1].endswith("?")
+    words = _strip_edge_fillers(words)
+    title = " ".join(words).strip(" ,.;:-")
+    if is_q and not title.endswith("?"):
+        title = title.rstrip("!.") + "?"
+    elif not is_q:
+        title = title.rstrip(",")
+    title = _sentence_case(title)
+    if len(title.split()) < 4:
+        # fallback: ambil 5-9 kata pertama yang bermakna dari seluruh teks
+        allw = _strip_edge_fillers(clean.split())[:8]
+        title = _sentence_case(" ".join(allw))
+    return title or "Momen Menarik di Podcast Ini"
+
+
+make_clip_title = make_hook_title
+
+
+def _title_is_fragment(title: str) -> bool:
+    words = [w for w in (title or "").split() if w.strip()]
+    if len(words) <= 3:
+        return True
+    content = [w for w in words if _norm_word(w) not in FILLER_WORDS]
+    return len(content) <= 2
+
+
+
+def _split_words_proportional(text: str, start: float, end: float) -> list:
+    parts = (text or "").split()
+    if not parts:
+        return []
+    weights = [max(1, len(re.sub(r"[^\w]", "", p)) or 1) for p in parts]
+    total = float(sum(weights))
+    dur = max(0.05, end - start)
+    out = []
+    acc = 0.0
+    for p, w in zip(parts, weights):
+        s = start + dur * acc / total
+        acc += w
+        e = start + dur * acc / total
+        out.append({"start": round(s, 3), "end": round(e, 3), "word": p})
+    return out
 
 
 def build_clip_subtitles(segments: list, start_sec: float, end_sec: float, max_words: int = 5) -> list:
-    """Slice word-level (or segment-level) timestamps into punchy subtitle lines relative to clip start."""
+    """Slice word-level timestamps into subtitle lines relative to clip start (menyimpan timing per kata)."""
     all_words = []
     for seg in segments:
         if seg["end"] <= start_sec or seg["start"] >= end_sec:
@@ -763,39 +881,111 @@ def build_clip_subtitles(segments: list, start_sec: float, end_sec: float, max_w
                     "word": w["word"],
                 })
         else:
-            # Fallback split segment evenly
             s_start = max(0.0, seg["start"] - start_sec)
             s_end = min(end_sec - start_sec, seg["end"] - start_sec)
-            parts = seg["text"].split()
-            if parts and s_end > s_start:
-                step = (s_end - s_start) / len(parts)
-                for i, p in enumerate(parts):
-                    all_words.append({
-                        "start": round(s_start + i * step, 2),
-                        "end": round(s_start + (i + 1) * step, 2),
-                        "word": p,
-                    })
+            all_words.extend(_split_words_proportional(seg["text"], s_start, s_end))
 
     lines = []
     buf = []
+
+    def flush():
+        if not buf:
+            return
+        lines.append({
+            "start": round(buf[0]["start"], 2),
+            "end": round(max(buf[0]["start"] + 0.3, buf[-1]["end"]), 2),
+            "text": " ".join(x["word"] for x in buf),
+            "words": [{"start": round(x["start"], 2), "end": round(x["end"], 2), "word": x["word"]} for x in buf],
+        })
+
     for w in all_words:
         buf.append(w)
         ends_punct = bool(re.search(r"[.!?]$", w["word"]))
         dur = buf[-1]["end"] - buf[0]["start"]
         if len(buf) >= max_words or ends_punct or dur >= 2.6:
-            lines.append({
-                "start": buf[0]["start"],
-                "end": max(buf[0]["start"] + 0.3, buf[-1]["end"]),
-                "text": " ".join(x["word"] for x in buf),
-            })
+            flush()
             buf = []
-    if buf:
-        lines.append({
-            "start": buf[0]["start"],
-            "end": max(buf[0]["start"] + 0.3, buf[-1]["end"]),
-            "text": " ".join(x["word"] for x in buf),
-        })
+    flush()
     return lines
+
+
+def _norm_text(t: str) -> str:
+    return re.sub(r"[^\w]+", "", (t or "").lower())
+
+
+def resolve_subtitle_words(subtitles: list, transcript_segs: list, clip_start: float, clip_end: float) -> list:
+    """
+    Kembalikan daftar kata [{start,end,word}] (waktu relatif klip) untuk subtitle.
+    - Pakai timing kata asli bila baris masih punya 'words' dan teksnya belum diedit.
+    - Kalau tidak ada, cocokkan dengan kata transkrip pada rentang waktu baris itu.
+    - Kalau tetap tidak cocok (diedit manual), bagi durasi proporsional panjang karakter.
+    """
+    clip_dur = max(0.1, clip_end - clip_start)
+    twords = []
+    for seg in transcript_segs or []:
+        if seg.get("end", 0) <= clip_start - 0.5 or seg.get("start", 0) >= clip_end + 0.5:
+            continue
+        if seg.get("words"):
+            for w in seg["words"]:
+                twords.append({
+                    "start": float(w["start"]) - clip_start,
+                    "end": float(w["end"]) - clip_start,
+                    "word": w["word"],
+                })
+        else:
+            twords.extend(_split_words_proportional(seg.get("text", ""), float(seg["start"]) - clip_start, float(seg["end"]) - clip_start))
+    twords.sort(key=lambda w: w["start"])
+
+    out = []
+    for s in subtitles or []:
+        txt = (s.get("text") or "").strip()
+        if not txt:
+            continue
+        st = max(0.0, float(s.get("start", 0.0)))
+        en = min(clip_dur, float(s.get("end", st + 1.0)))
+        if en <= st:
+            en = min(clip_dur, st + 0.6)
+        words = None
+        sw = s.get("words")
+        if sw and _norm_text(" ".join(w.get("word", "") for w in sw)) == _norm_text(txt):
+            words = [{
+                "start": max(st, min(en, float(w.get("start", st)))),
+                "end": max(st, min(en, float(w.get("end", en)))),
+                "word": w.get("word", ""),
+            } for w in sw if (w.get("word") or "").strip()]
+        if not words and twords:
+            cand = [w for w in twords if (w["start"] + w["end"]) / 2.0 >= st - 0.15 and (w["start"] + w["end"]) / 2.0 <= en + 0.15]
+            if cand and _norm_text(" ".join(w["word"] for w in cand)) == _norm_text(txt):
+                words = [{"start": max(st, w["start"]), "end": min(en, max(w["end"], w["start"] + 0.05)), "word": w["word"]} for w in cand]
+        if not words:
+            words = _split_words_proportional(txt, st, en)
+        # buang kata non-ucapan seperti [tertawa]? tetap tampilkan apa adanya
+        for w in words:
+            out.append(w)
+    out.sort(key=lambda w: w["start"])
+    # pastikan monoton
+    for i in range(1, len(out)):
+        if out[i]["start"] < out[i - 1]["start"]:
+            out[i]["start"] = out[i - 1]["start"]
+    return out
+
+
+def group_words_for_display(words: list, max_words: int = 4, max_chars: int = 22) -> list:
+    groups = []
+    buf = []
+    for w in words:
+        if buf:
+            gap = w["start"] - buf[-1]["end"]
+            chars = len(" ".join(x["word"] for x in buf + [w]))
+            prev_punct = bool(re.search(r"[.!?]$", buf[-1]["word"]))
+            if len(buf) >= max_words or chars > max_chars or gap > 0.9 or prev_punct:
+                groups.append(buf)
+                buf = []
+        buf.append(w)
+    if buf:
+        groups.append(buf)
+    # grup 1 kata yang menggantung setelah grup penuh: biarkan (tetap terbaca)
+    return groups
 
 
 def detect_highlights(
@@ -932,6 +1122,45 @@ def detect_highlights(
                 break
         if not overlaps:
             selected.append(cand)
+
+    # Rapikan batas awal/akhir highlight agar mulai & berhenti di batas kalimat yang wajar
+    def _seg_index_at(t, key):
+        best_i, best_d = None, 1e9
+        for si, sg in enumerate(segments):
+            d = abs(float(sg[key]) - t)
+            if d < best_d:
+                best_i, best_d = si, d
+        return best_i
+
+    for c in selected:
+        try:
+            i0 = _seg_index_at(c["startSec"], "start")
+            j0 = _seg_index_at(c["endSec"], "end")
+            if i0 is None or j0 is None:
+                continue
+            limit = max_dur * 1.2
+            if i0 > 0:
+                first_words = len(segments[i0]["text"].split())
+                prev = segments[i0 - 1]
+                gap = segments[i0]["start"] - prev["end"]
+                prev_ends_sentence = bool(re.search(r"[.!?]$", prev["text"].strip()))
+                starts_lower = segments[i0]["text"][:1].islower()
+                if gap <= 1.5 and (first_words <= 3 or not prev_ends_sentence or starts_lower):
+                    if c["endSec"] - prev["start"] <= limit:
+                        i0 -= 1
+                        c["startSec"] = round(prev["start"], 2)
+            steps = 0
+            while j0 + 1 < len(segments) and steps < 3 and not re.search(r"[.!?]$", segments[j0]["text"].strip()):
+                nxt = segments[j0 + 1]
+                if nxt["start"] - segments[j0]["end"] > 1.5 or nxt["end"] - c["startSec"] > limit:
+                    break
+                j0 += 1
+                c["endSec"] = round(nxt["end"], 2)
+                steps += 1
+            c["durationSec"] = round(c["endSec"] - c["startSec"], 2)
+            c["text"] = " ".join(sg["text"] for sg in segments[i0 : j0 + 1])
+        except Exception:
+            pass
 
     # Normalize scores to 68..98
     max_raw = max(c["rawScore"] for c in selected) if selected else 100.0
@@ -1120,6 +1349,300 @@ def build_crop_x_expr(samples: list[tuple[float, float]], max_x: int) -> str:
     return f"max(0,min({max_x},{expr}))"
 
 
+
+
+def _find_yunet() -> Path:
+    here = Path(__file__).resolve().parent
+    for cand in (here / "yunet.onnx", here.parent / "engine" / "yunet.onnx", Path(r"C:\kerja\urus-klip\engine\yunet.onnx")):
+        if cand.is_file():
+            return cand
+    return here / "yunet.onnx"
+
+
+YUNET_PATH = _find_yunet()
+
+
+def _detect_faces(frame, detector, haar) -> list:
+    """Return list of (cx, cy, w, h, score) in original pixels."""
+    h, w = frame.shape[:2]
+    out = []
+    if detector is not None:
+        try:
+            detector.setInputSize((w, h))
+            _, faces = detector.detect(frame)
+            if faces is not None:
+                for f in faces:
+                    out.append((float(f[0] + f[2] / 2.0), float(f[1] + f[3] / 2.0), float(f[2]), float(f[3]), float(f[-1])))
+            return out
+        except Exception:
+            pass
+    if haar is not None:
+        scale = min(1.0, 480.0 / max(1, w))
+        small = cv2.resize(frame, (int(w * scale), int(h * scale))) if scale < 1.0 else frame
+        ge = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+        for (fx, fy, fw, fh) in haar.detectMultiScale(ge, scaleFactor=1.12, minNeighbors=6, minSize=(26, 26)):
+            out.append(((fx + fw / 2.0) / scale, (fy + fh / 2.0) / scale, fw / scale, fh / scale, 0.8))
+    return out
+
+
+def _filter_faces(faces: list, in_w: int, in_h: int) -> list:
+    """Buang false positive: logo/watermark kecil di pojok, kotak terlalu kecil/gepeng."""
+    keep = []
+    for (cx, cy, fw, fh, sc) in faces:
+        if fw < in_w * 0.024 or fh < in_h * 0.04:
+            continue
+        ar = fw / max(1.0, fh)
+        if ar < 0.45 or ar > 2.0:
+            continue
+        keep.append((cx, cy, fw, fh, sc))
+    if not keep:
+        return []
+    biggest = max(f[2] for f in keep)
+    res = []
+    for f in keep:
+        cx, cy, fw, fh, sc = f
+        near_corner = (cx < in_w * 0.12 or cx > in_w * 0.88) and cy < in_h * 0.2
+        if (near_corner and fw < biggest * 0.8) or fw < biggest * 0.4:
+            continue
+        res.append(f)
+    # gabungkan deteksi ganda pada wajah yang sama
+    res.sort(key=lambda f: f[2], reverse=True)
+    uniq = []
+    for f in res:
+        if any(abs(f[0] - u[0]) < max(f[2], u[2]) * 0.5 for u in uniq):
+            continue
+        uniq.append(f)
+    return uniq
+
+
+def plan_shots(
+    video_path: Path,
+    start_sec: float,
+    end_sec: float,
+    in_w: int,
+    in_h: int,
+    allow_split: bool = True,
+    sample_interval: float = 0.2,
+) -> tuple[list, dict]:
+    """
+    Deteksi pergantian adegan + analisis wajah per shot.
+    Return (shots, stats); tiap shot: {t0, t1, layout: 'single'|'split_2', cx | left_cx/right_cx} (waktu relatif klip).
+    """
+    dur = max(0.1, end_sec - start_sec)
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return [{"t0": 0.0, "t1": dur, "layout": "single", "cx": in_w / 2.0, "faces": 0}], {"mode": "fallback_center"}
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    detector = None
+    haar = None
+    if YUNET_PATH.is_file():
+        try:
+            detector = cv2.FaceDetectorYN.create(str(YUNET_PATH), "", (in_w, in_h), 0.6, 0.3, 500)
+        except Exception:
+            detector = None
+    if detector is None:
+        haar = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+
+    cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(start_sec * fps)))
+    prev = None
+    cuts = []
+    samples = []  # (t_rel, [faces])
+    next_sample = 0.0
+    i = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            break
+        t = i / fps
+        i += 1
+        if t > dur + 0.001:
+            break
+        small = cv2.resize(frame, (320, max(2, int(320 * in_h / max(1, in_w)))))
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], None, [32, 32], [0, 180, 0, 256])
+        cv2.normalize(hist, hist)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        if prev is not None:
+            hd = 1.0 - float(cv2.compareHist(prev[0], hist, cv2.HISTCMP_CORREL))
+            mad = float(np.mean(cv2.absdiff(prev[1], gray)))
+            if mad > 30.0 or (hd > 0.5 and mad > 15.0):
+                cuts.append(t)
+        prev = (hist, gray)
+        if t + 1e-6 >= next_sample:
+            faces = _filter_faces(_detect_faces(frame, detector, haar), in_w, in_h)
+            samples.append((t, faces))
+            next_sample += sample_interval
+    cap.release()
+
+    # Batas shot
+    bounds = [0.0]
+    for c in cuts:
+        if c - bounds[-1] >= 0.12 and dur - c >= 0.12:
+            bounds.append(c)
+    bounds.append(dur)
+    shots_raw = [(bounds[k], bounds[k + 1]) for k in range(len(bounds) - 1)]
+    # Gabungkan shot super pendek < 0.4s ke tetangga
+    merged = []
+    for (a, b) in shots_raw:
+        if merged and (b - a) < 0.4:
+            merged[-1] = (merged[-1][0], b)
+        else:
+            merged.append((a, b))
+    if len(merged) > 1 and (merged[0][1] - merged[0][0]) < 0.4:
+        merged[1] = (merged[0][0], merged[1][1])
+        merged.pop(0)
+
+    shots = []
+    faces_frames = 0
+    split_count = 0
+    for (a, b) in merged:
+        ss = [s for s in samples if a - 1e-6 <= s[0] < b - 1e-6]
+        if not ss:
+            ss = [s for s in samples if a - sample_interval <= s[0] <= b + sample_interval]
+        n = max(1, len(ss))
+        with_faces = [s for s in ss if s[1]]
+        faces_frames += len(with_faces)
+        layout = "single"
+        info = {}
+        if allow_split and with_faces:
+            # Cari pasangan wajah kiri-kanan pada frame yang sama
+            pair_frames = 0
+            lefts, rights = [], []
+            for (_, faces) in ss:
+                if len(faces) < 2:
+                    continue
+                fs = sorted(faces, key=lambda f: f[0])
+                # pasangan terjauh
+                best = None
+                for x in range(len(fs)):
+                    for y in range(x + 1, len(fs)):
+                        d = fs[y][0] - fs[x][0]
+                        if d >= in_w * 0.22 and (best is None or d > best[0]):
+                            best = (d, fs[x], fs[y])
+                if best:
+                    # ukuran kedua wajah harus sebanding (hindari false positive kecil)
+                    f_l, f_r = best[1], best[2]
+                    if min(f_l[2], f_r[2]) >= 0.5 * max(f_l[2], f_r[2]):
+                        pair_frames += 1
+                        lefts.append(f_l[0])
+                        rights.append(f_r[0])
+            if pair_frames >= max(1, int(math.ceil(0.30 * n))) and lefts:
+                layout = "split_2"
+                info = {"left_cx": float(np.median(lefts)), "right_cx": float(np.median(rights))}
+                split_count += 1
+        if layout == "single":
+            # Klaster posisi wajah; pilih klaster dominan (jumlah kemunculan x ukuran)
+            obs = []
+            for (_, faces) in with_faces:
+                for f in faces:
+                    obs.append(f)
+            if not obs:
+                info = {"cx": in_w / 2.0, "faces": 0}
+            else:
+                clusters = []  # [list of faces]
+                for f in sorted(obs, key=lambda f: f[0]):
+                    placed = False
+                    for cl in clusters:
+                        if abs(f[0] - float(np.median([g[0] for g in cl]))) < in_w * 0.12:
+                            cl.append(f)
+                            placed = True
+                            break
+                    if not placed:
+                        clusters.append([f])
+                best = max(clusters, key=lambda cl: len(cl) * float(np.median([g[2] for g in cl])))
+                info = {"cx": float(np.median([g[0] for g in best])), "faces": len(best)}
+        shot = {"t0": round(a, 3), "t1": round(b, 3), "layout": layout, **info}
+        shots.append(shot)
+
+    # Satukan shot berurutan dengan layout & posisi sama (hindari potongan tak perlu)
+    compact = []
+    for sh in shots:
+        if compact:
+            p = compact[-1]
+            same = p["layout"] == sh["layout"]
+            if same and sh["layout"] == "single" and abs(p["cx"] - sh["cx"]) < in_w * 0.04:
+                p["t1"] = sh["t1"]
+                continue
+            if same and sh["layout"] == "split_2" and abs(p["left_cx"] - sh["left_cx"]) < in_w * 0.05 and abs(p["right_cx"] - sh["right_cx"]) < in_w * 0.05:
+                p["t1"] = sh["t1"]
+                continue
+        compact.append(dict(sh))
+
+    stats = {
+        "mode": "shot_hardcut_split" if split_count else "shot_hardcut",
+        "sceneCuts": len(cuts),
+        "shots": len(compact),
+        "splitShots": sum(1 for s in compact if s["layout"] == "split_2"),
+        "sampledFrames": len(samples),
+        "facesDetectedFrames": faces_frames,
+        "detector": "yunet" if detector is not None else "haar",
+        "plan": [
+            {k: (round(v, 1) if isinstance(v, float) else v) for k, v in s.items()} for s in compact
+        ],
+    }
+    return compact, stats
+
+
+def _clamp_crop_x(cx: float, crop_w: int, in_w: int) -> int:
+    max_x = max(0, in_w - crop_w)
+    return int(round(max(0.0, min(float(max_x), cx - crop_w / 2.0))))
+
+
+def build_shot_filter_complex(
+    shots: list,
+    in_w: int,
+    in_h: int,
+    out_w: int,
+    out_h: int,
+    crop_w: int,
+    dur_sec: float,
+    ass_path: Path | None,
+) -> str:
+    """filter_complex per shot: trim + crop (single) / split+crop+vstack (2 orang) -> concat -> ass."""
+    parts = []
+    labels = []
+    half_h = out_h // 2
+    half_h -= half_h % 2
+    # crop untuk panel split: rasio out_w : half_h
+    sp_h = in_h
+    sp_w = int(round(in_h * out_w / float(half_h)))
+    sp_w -= sp_w % 2
+    if sp_w > in_w:
+        sp_w = in_w - (in_w % 2)
+        sp_h = int(round(in_w * half_h / float(out_w)))
+        sp_h -= sp_h % 2
+    n = len(shots)
+    for i, sh in enumerate(shots):
+        t0 = max(0.0, float(sh["t0"]))
+        t1 = min(dur_sec, float(sh["t1"]))
+        if i == n - 1:
+            t1 = dur_sec + 0.5
+        trim = f"trim=start={t0:.3f}:end={t1:.3f},setpts=PTS-STARTPTS"
+        if sh["layout"] == "split_2":
+            lx = _clamp_crop_x(sh["left_cx"], sp_w, in_w)
+            rx = _clamp_crop_x(sh["right_cx"], sp_w, in_w)
+            sy = max(0, (in_h - sp_h) // 2)
+            parts.append(f"[0:v]{trim},split=2[sa{i}][sb{i}]")
+            parts.append(f"[sa{i}]crop={sp_w}:{sp_h}:{lx}:{sy},scale={out_w}:{half_h}:flags=lanczos,setsar=1[tp{i}]")
+            parts.append(f"[sb{i}]crop={sp_w}:{sp_h}:{rx}:{sy},scale={out_w}:{out_h - half_h}:flags=lanczos,setsar=1[bt{i}]")
+            parts.append(f"[tp{i}][bt{i}]vstack=inputs=2,drawbox=x=0:y={half_h - 1}:w={out_w}:h=3:color=0x111111:t=fill[v{i}]")
+        else:
+            x = _clamp_crop_x(sh.get("cx", in_w / 2.0), crop_w, in_w)
+            parts.append(f"[0:v]{trim},crop={crop_w}:{in_h}:{x}:0,scale={out_w}:{out_h}:flags=lanczos,setsar=1[v{i}]")
+        labels.append(f"[v{i}]")
+    if n > 1:
+        parts.append(f"{''.join(labels)}concat=n={n}:v=1:a=0[vcat]")
+        last = "[vcat]"
+    else:
+        last = labels[0]
+    if ass_path is not None:
+        parts.append(f"{last}ass='{ffmpeg_escape_path(ass_path)}'[vout]")
+    else:
+        parts.append(f"{last}null[vout]")
+    return ";".join(parts)
+
+
+
 def sec_to_ass_time(sec: float) -> str:
     sec = max(0.0, float(sec))
     h = int(sec // 3600)
@@ -1141,7 +1664,7 @@ def escape_ass_text(text: str) -> str:
     )
 
 
-def wrap_text_lines(text: str, max_chars: int = 26) -> str:
+def wrap_text_lines(text: str, max_chars: int = 26, max_lines: int = 3) -> str:
     words = text.strip().split()
     lines = []
     cur = []
@@ -1153,7 +1676,27 @@ def wrap_text_lines(text: str, max_chars: int = 26) -> str:
             cur.append(w)
     if cur:
         lines.append(" ".join(cur))
-    return "\\N".join(lines[:3])
+    return "\\N".join(lines[:max_lines])
+
+
+
+def hex_to_ass_bgr(hex_color: str, default: str = "FFFFFF") -> str:
+    h = re.sub(r"[^0-9a-fA-F]", "", str(hex_color or ""))
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    if len(h) != 6:
+        h = default
+    r, g, b = h[0:2], h[2:4], h[4:6]
+    return (b + g + r).upper()
+
+
+ACTIVE_WORD_COLORS = {
+    "kasual": "0000D6FF",   # kuning terang #FFD600
+    "hijau": "0055FF22",    # hijau neon #22FF55
+    "viral_hijau": "0055FF22",
+    "tegas": "0000D6FF",
+    "minimal": "0000D6FF",
+}
 
 
 def generate_ass_file(
@@ -1168,39 +1711,39 @@ def generate_ass_file(
     subtitle_size: str,
     subtitle_position: str,
     subtitles: list,
+    transcript_segs: list | None = None,
+    clip_start: float = 0.0,
+    clip_end: float | None = None,
+    title_bg_color: str = "#FFF6E0",
+    title_text_color: str = "#111111",
 ):
     base_scale = out_h / 1280.0
     size_mult = {"sm": 0.82, "md": 1.0, "lg": 1.22}.get(subtitle_size or "md", 1.0)
-    sub_font = max(24, int(round(50 * base_scale * size_mult)))
+    sub_font = max(26, int(round(62 * base_scale * size_mult)))
     title_font = max(26, int(round(46 * base_scale)))
     margin_h = max(32, int(round(out_w * 0.06)))
-    margin_v_sub = int(round(out_h * (0.14 if subtitle_position != "middle" else 0.44)))
-    align_sub = 2 if subtitle_position != "middle" else 5
-    margin_v_title = int(round(out_h * 0.09))
-
-    # ASS colors are &HAABBGGRR
-    if subtitle_style == "tegas":
-        # Crisp white bold uppercase with heavy black outline
-        sub_style = (
-            f"Style: Sub,Arial,{sub_font},&H00FFFFFF,&H0000D7FF,&H00101010,&H90000000,"
-            f"-1,0,0,0,100,100,1,0,1,4.5,2,{align_sub},{margin_h},{margin_h},{margin_v_sub},1"
-        )
-    elif subtitle_style == "minimal":
-        # Clean white text inside semi-transparent dark box (BorderStyle=3)
-        sub_style = (
-            f"Style: Sub,Arial,{int(sub_font * 0.92)},&H00FFFFFF,&H00FFFFFF,&H90181412,&H90181412,"
-            f"-1,0,0,0,100,100,0,0,3,10,0,{align_sub},{margin_h},{margin_h},{margin_v_sub},1"
-        )
+    # posisi subtitle ~30% dari bawah (gaya Reels), atau tengah
+    if subtitle_position == "middle":
+        margin_v_sub = int(round(out_h * 0.46))
+        align_sub = 5
     else:
-        # "kasual": vibrant gold-yellow bold with dark brown-black outline
-        sub_style = (
-            f"Style: Sub,Arial,{sub_font},&H0026D7FF,&H00FFFFFF,&H00121826,&H90000000,"
-            f"-1,0,0,0,100,100,0,0,1,4.5,2.5,{align_sub},{margin_h},{margin_h},{margin_v_sub},1"
-        )
+        margin_v_sub = int(round(out_h * 0.27))
+        align_sub = 2
+    margin_v_title = int(round(out_h * 0.075))
+    outline = max(3, int(round(5 * base_scale)))
+    shadow = max(1, int(round(2 * base_scale)))
 
+    font_name = "Arial Black"
+    sub_style = (
+        f"Style: Sub,{font_name},{sub_font},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,"
+        f"0,0,0,0,100,100,0,0,1,{outline},{shadow},{align_sub},{margin_h},{margin_h},{margin_v_sub},1"
+    )
+    bg_bgr = hex_to_ass_bgr(title_bg_color, "E0F6FF")
+    tx_bgr = hex_to_ass_bgr(title_text_color, "111111")
+    pad = max(8, int(round(14 * base_scale)))
     title_style = (
-        f"Style: TitleHook,Arial,{title_font},&H00E3ECF5,&H00FFFFFF,&HAA1E273E,&HAA1E273E,"
-        f"-1,0,0,0,100,100,0,0,3,12,0,8,{margin_h},{margin_h},{margin_v_title},1"
+        f"Style: TitleHook,Arial,{title_font},&H00{tx_bgr},&H00{tx_bgr},&H00{bg_bgr},&H00{bg_bgr},"
+        f"-1,0,0,0,100,100,0,0,3,{pad},0,8,{margin_h},{margin_h},{margin_v_title},1"
     )
 
     lines = [
@@ -1208,7 +1751,7 @@ def generate_ass_file(
         "ScriptType: v4.00+",
         f"PlayResX: {out_w}",
         f"PlayResY: {out_h}",
-        "WrapStyle: 2",
+        "WrapStyle: 0",
         "ScaledBorderAndShadow: yes",
         "",
         "[V4+ Styles]",
@@ -1221,24 +1764,56 @@ def generate_ass_file(
     ]
 
     if show_title and title and title.strip():
-        max_c = 22 if out_w < out_h else 38
-        wrapped_title = wrap_text_lines(escape_ass_text(title.strip()), max_chars=max_c)
+        max_c = 24 if out_w < out_h else 40
+        wrapped_title = wrap_text_lines(escape_ass_text(title.strip()), max_chars=max_c, max_lines=3)
         lines.append(
             f"Dialogue: 2,0:00:00.00,{sec_to_ass_time(duration_sec)},TitleHook,,0,0,0,,{wrapped_title}"
         )
 
     if subtitle_enabled and subtitles:
-        for s in subtitles:
-            txt = (s.get("text") or "").strip()
-            if not txt:
+        active = ACTIVE_WORD_COLORS.get(subtitle_style or "kasual", "0000D6FF")
+        if clip_end is None:
+            clip_end = clip_start + duration_sec
+        words = resolve_subtitle_words(subtitles, transcript_segs or [], clip_start, clip_end)
+        groups = group_words_for_display(words)
+        events = []
+        for gi, g in enumerate(groups):
+            g_start = max(0.0, g[0]["start"])
+            g_end = max(g_start + 0.2, g[-1]["end"])
+            if gi + 1 < len(groups):
+                nxt = groups[gi + 1][0]["start"]
+                if nxt > g_end and nxt - g_end < 0.6:
+                    g_end = nxt  # tahan sampai grup berikutnya agar tidak kedip
+                g_end = min(g_end, nxt) if nxt > g_start else g_end
+            g_end = min(g_end, duration_sec)
+            # batas kata aktif
+            bounds = []
+            for wi, w in enumerate(g):
+                ws = g_start if wi == 0 else max(g_start, w["start"])
+                bounds.append(ws)
+            bounds.append(g_end)
+            for wi, w in enumerate(g):
+                ws = bounds[wi]
+                we = bounds[wi + 1]
+                if we - ws < 0.03:
+                    continue
+                pieces = []
+                for k, x in enumerate(g):
+                    token = escape_ass_text(x["word"].strip()).upper()
+                    if k == wi:
+                        pieces.append(f"{{\\c&H{active}&}}{token}{{\\c&H00FFFFFF&}}")
+                    else:
+                        pieces.append(token)
+                events.append((ws, we, " ".join(pieces)))
+        # pastikan tidak overlap
+        events.sort(key=lambda e: e[0])
+        for i in range(len(events) - 1):
+            if events[i][1] > events[i + 1][0]:
+                events[i] = (events[i][0], events[i + 1][0], events[i][2])
+        for (ws, we, txt) in events:
+            if we - ws < 0.03:
                 continue
-            if subtitle_style == "tegas":
-                txt = txt.upper()
-            st = sec_to_ass_time(float(s.get("start", 0.0)))
-            en = sec_to_ass_time(float(s.get("end", 0.5)))
-            lines.append(
-                f"Dialogue: 1,{st},{en},Sub,,0,0,0,,{escape_ass_text(txt)}"
-            )
+            lines.append(f"Dialogue: 1,{sec_to_ass_time(ws)},{sec_to_ass_time(we)},Sub,,0,0,0,,{txt}")
 
     ass_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -1434,7 +2009,12 @@ def cmd_render(cfg: dict) -> dict:
 
         face_focus = clip.get("faceFocus", "auto")
         title = clip.get("title", "")
-        show_title = bool(clip.get("showTitle", True))
+        if "showTitleOverlay" in clip and clip.get("showTitleOverlay") is not None:
+            show_title = bool(clip.get("showTitleOverlay"))
+        else:
+            show_title = bool(clip.get("showTitle", True))
+        title_bg_color = str(clip.get("titleBgColor") or "#FFF6E0")
+        title_text_color = str(clip.get("titleTextColor") or "#111111")
         subtitle_enabled = bool(clip.get("subtitleEnabled", True))
         subtitle_style = clip.get("subtitleStyle", "kasual")
         subtitle_size = clip.get("subtitleSize", "md")
@@ -1443,6 +2023,15 @@ def cmd_render(cfg: dict) -> dict:
         subtitles = clip.get("customSubtitles")
         if subtitles is None:
             subtitles = build_clip_subtitles(transcript_segs, start_sec, end_sec)
+        # Judul lama yang cuma potongan <=3 kata (mis. "150 kah?") diganti judul otomatis yang bermakna
+        if _title_is_fragment(title):
+            src_text = " ".join(sg.get("text", "") for sg in transcript_segs if (sg.get("start", 0) + sg.get("end", 0)) / 2.0 >= start_sec and (sg.get("start", 0) + sg.get("end", 0)) / 2.0 <= end_sec)
+            if not src_text.strip() and isinstance(subtitles, list):
+                src_text = " ".join((x.get("text") or "") for x in subtitles)
+            if src_text.strip():
+                new_title = make_hook_title(src_text)
+                log(f"[{clip_id}] Judul '{title}' terlalu pendek, diganti judul otomatis: '{new_title}'")
+                title = new_title
 
         ass_path = clips_dir / f"{clip_id}.ass"
         need_ass = (show_title and bool(title.strip())) or (subtitle_enabled and len(subtitles) > 0)
@@ -1459,6 +2048,11 @@ def cmd_render(cfg: dict) -> dict:
                 subtitle_size=subtitle_size,
                 subtitle_position=subtitle_position,
                 subtitles=subtitles,
+                transcript_segs=transcript_segs,
+                clip_start=start_sec,
+                clip_end=end_sec,
+                title_bg_color=title_bg_color,
+                title_text_color=title_text_color,
             )
 
         target_ar = out_w / float(out_h)
@@ -1485,15 +2079,21 @@ def cmd_render(cfg: dict) -> dict:
                 crop_w = max(2, min(in_w, crop_w))
                 max_x = max(0, in_w - crop_w)
                 if face_focus == "auto":
-                    log(f"[{clip_id}] Mendeteksi wajah & pembicara aktif ({start_sec:.1f}s - {end_sec:.1f}s)...")
-                    emit_progress(clip_pct(0.10), f"Klip {idx}/{total_clips}: mendeteksi wajah & pembicara aktif...")
-                    samples, tracking_stats = track_active_speaker_x(
-                        source_path, start_sec, end_sec, in_w, in_h, crop_w
+                    log(f"[{clip_id}] Deteksi pergantian adegan + wajah per shot ({start_sec:.1f}s - {end_sec:.1f}s)...")
+                    emit_progress(clip_pct(0.10), f"Klip {idx}/{total_clips}: mendeteksi adegan & wajah (hard cut)...")
+                    shots, tracking_stats = plan_shots(
+                        source_path, start_sec, end_sec, in_w, in_h,
+                        allow_split=ratio in ("9:16", "4:5"),
                     )
-                    x_expr = build_crop_x_expr(samples, max_x)
+                    log(f"[{clip_id}] Shot plan: {tracking_stats.get('plan')}")
+                    vf = build_shot_filter_complex(
+                        shots, in_w, in_h, out_w, out_h, crop_w, dur_sec, ass_path if need_ass else None
+                    )
+                    use_filter_complex = True
+                    crop_filter = None
                 else:
                     x_expr = str(max_x // 2)
-                crop_filter = f"crop={crop_w}:{crop_h}:x='{x_expr}':y=0"
+                    crop_filter = f"crop={crop_w}:{crop_h}:x='{x_expr}':y=0"
             elif in_ar < target_ar - 0.02:
                 # Vertical crop needed (e.g. 9:16 -> 16:9)
                 crop_w = in_w
@@ -1505,13 +2105,14 @@ def cmd_render(cfg: dict) -> dict:
             else:
                 crop_filter = None
 
-            vf_parts = []
-            if crop_filter:
-                vf_parts.append(crop_filter)
-            vf_parts.append(f"scale={out_w}:{out_h}:flags=lanczos,setsar=1")
-            if need_ass:
-                vf_parts.append(f"ass='{ffmpeg_escape_path(ass_path)}'")
-            vf = ",".join(vf_parts)
+            if not use_filter_complex:
+                vf_parts = []
+                if crop_filter:
+                    vf_parts.append(crop_filter)
+                vf_parts.append(f"scale={out_w}:{out_h}:flags=lanczos,setsar=1")
+                if need_ass:
+                    vf_parts.append(f"ass='{ffmpeg_escape_path(ass_path)}'")
+                vf = ",".join(vf_parts)
 
         stamp = int(time.time())
         file_name = f"{clip_id}_{ratio.replace(':', 'x')}_{quality}_{stamp}.mp4"

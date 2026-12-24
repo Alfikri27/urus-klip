@@ -2,12 +2,13 @@ export type SourceTab = "youtube" | "gdrive" | "upload";
 export type Ratio = "9:16" | "16:9" | "1:1" | "4:5";
 export type Quality = "480p" | "720p" | "1080p";
 export type FaceFocus = "auto" | "center" | "blur_bg";
-export type SubtitleStyle = "kasual" | "tegas" | "minimal";
+export type SubtitleStyle = "kasual" | "hijau" | "tegas" | "minimal";
 export type SubtitleSize = "sm" | "md" | "lg";
 export type SubtitlePosition = "bottom" | "middle";
 export type JobStatus = "analyzing" | "ready" | "rendering" | "done" | "error" | string;
 
-export interface SubtitleLine { start: number; end: number; text: string }
+export interface SubtitleWord { start: number; end: number; word: string }
+export interface SubtitleLine { start: number; end: number; text: string; words?: SubtitleWord[] }
 
 export interface Highlight {
   id: string;
@@ -98,6 +99,8 @@ export interface ClipSettings {
   subtitleSize: SubtitleSize;
   subtitlePosition: SubtitlePosition;
   showTitle: boolean;
+  titleBgColor?: string;
+  titleTextColor?: string;
 }
 
 export interface AppSettings extends ClipSettings {
@@ -113,6 +116,9 @@ export interface RenderClipPayload {
   endSec: number;
   title: string;
   showTitle: boolean;
+  showTitleOverlay?: boolean;
+  titleBgColor?: string;
+  titleTextColor?: string;
   subtitleEnabled: boolean;
   subtitleStyle: SubtitleStyle;
   subtitleSize: SubtitleSize;

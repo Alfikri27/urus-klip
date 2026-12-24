@@ -101,6 +101,8 @@ function pickClipSettings(s: AppSettings): ClipSettings {
     subtitleSize: s.subtitleSize,
     subtitlePosition: s.subtitlePosition,
     showTitle: s.showTitle,
+    titleBgColor: s.titleBgColor || "#FFF6E0",
+    titleTextColor: s.titleTextColor || "#111111",
   };
 }
 
@@ -158,6 +160,7 @@ const FOCUS_OPTS: { value: FaceFocus; label: string }[] = [
 ];
 const STYLE_OPTS: { value: SubtitleStyle; label: string }[] = [
   { value: "kasual", label: "Kasual (Kuning Sorot)" },
+  { value: "hijau", label: "Viral (Hijau Sorot)" },
   { value: "tegas", label: "Tegas (Putih Bold)" },
   { value: "minimal", label: "Minimal (Kotak Gelap)" },
 ];
@@ -215,8 +218,79 @@ function ClipSettingsEditor({ value, onChange }: { value: ClipSettings; onChange
             checked={value.showTitle}
             onChange={(e) => onChange({ ...value, showTitle: e.target.checked })}
           />
-          Judul Overlay
+
+          Tampilkan judul di video
         </label>
+      </div>
+      {value.showTitle && (
+        <div className="sm:col-span-2">
+          <TitleColorEditor value={value} onChange={onChange} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+const TITLE_COLOR_PRESETS: { label: string; bg: string; text: string }[] = [
+  { label: "Krem", bg: "#FFF6E0", text: "#111111" },
+  { label: "Kuning", bg: "#FFD600", text: "#111111" },
+  { label: "Hijau", bg: "#22C55E", text: "#FFFFFF" },
+  { label: "Merah", bg: "#EF4444", text: "#FFFFFF" },
+  { label: "Putih", bg: "#FFFFFF", text: "#111111" },
+  { label: "Hitam", bg: "#111827", text: "#FFD600" },
+  { label: "Cokelat", bg: "#8D5B3E", text: "#FFF6E0" },
+];
+
+function TitleColorEditor({ value, onChange }: { value: ClipSettings; onChange: (v: ClipSettings) => void }) {
+  const bg = value.titleBgColor || "#FFF6E0";
+  const text = value.titleTextColor || "#111111";
+  return (
+    <div className="rounded-xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C]">
+      <span className={labelCls}>Warna judul (banner tetap di atas video)</span>
+      <div className="flex flex-wrap gap-2">
+        {TITLE_COLOR_PRESETS.map((p) => {
+          const active = bg.toLowerCase() === p.bg.toLowerCase() && text.toLowerCase() === p.text.toLowerCase();
+          return (
+            <button
+              key={p.label}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onChange({ ...value, titleBgColor: p.bg, titleTextColor: p.text })}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold shadow-sm transition ${active ? "ring-2 ring-[#6D4C41] ring-offset-1" : ""}`}
+              style={{ backgroundColor: p.bg, color: p.text, borderColor: "rgba(0,0,0,0.15)" }}
+            >
+              {p.label}
+            </button>
+          );
+        })}
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-4">
+        <label className="inline-flex items-center gap-2 text-sm">
+          <input
+            type="color"
+            aria-label="Warna latar judul"
+            className="h-9 w-12 cursor-pointer rounded-md border border-[#EADAC9] bg-transparent p-0.5 dark:border-[#533B32]"
+            value={bg}
+            onChange={(e) => onChange({ ...value, titleBgColor: e.target.value })}
+          />
+          Latar judul
+        </label>
+        <label className="inline-flex items-center gap-2 text-sm">
+          <input
+            type="color"
+            aria-label="Warna teks judul"
+            className="h-9 w-12 cursor-pointer rounded-md border border-[#EADAC9] bg-transparent p-0.5 dark:border-[#533B32]"
+            value={text}
+            onChange={(e) => onChange({ ...value, titleTextColor: e.target.value })}
+          />
+          Teks judul
+        </label>
+        <span
+          className="inline-block max-w-full break-words rounded-md px-3 py-1.5 text-sm font-extrabold shadow-sm"
+          style={{ backgroundColor: bg, color: text }}
+        >
+          Contoh judul klip
+        </span>
       </div>
     </div>
   );
@@ -513,6 +587,9 @@ export function UrusKlipApp() {
       title: d.title.trim() || h.title,
       customSubtitles: d.subtitles,
       ...d.settings,
+      showTitleOverlay: d.settings.showTitle,
+      titleBgColor: d.settings.titleBgColor || "#FFF6E0",
+      titleTextColor: d.settings.titleTextColor || "#111111",
     };
   };
 

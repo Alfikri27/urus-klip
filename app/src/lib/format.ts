@@ -13,6 +13,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   subtitleSize: "md",
   subtitlePosition: "bottom",
   showTitle: true,
+  titleBgColor: "#FFF6E0",
+  titleTextColor: "#111111",
 };
 
 export function formatTime(sec: number | undefined | null): string {
