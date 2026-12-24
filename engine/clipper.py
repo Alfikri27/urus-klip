@@ -35,6 +35,55 @@ YTDLP_PATHS = [
 ]
 YOUTUBE_COOKIES_PATH = r"C:\kerja\urus-potong\secrets\youtube-cookies.txt"
 
+FIREFOX_YT_PROFILE = os.environ.get("URUS_YT_FIREFOX_PROFILE", r"C:\kerja\firefox-yt-profile")
+YT_LOGIN_COOKIE_NAMES = ("SID", "__Secure-1PSID", "__Secure-3PSID", "LOGIN_INFO")
+
+
+def firefox_profile_has_youtube_login(profile_dir: str = FIREFOX_YT_PROFILE) -> bool:
+    """Cek apakah profil Firefox punya cookie login YouTube. Tidak pernah membaca/mencetak nilai cookie."""
+    import sqlite3
+    import tempfile
+
+    db = os.path.join(profile_dir, "cookies.sqlite")
+    if not os.path.isfile(db):
+        return False
+    tmp = tempfile.mkdtemp(prefix="urus-ff-ck-")
+    try:
+        # Salin db + wal/shm agar cookie terbaru (masih di WAL saat Firefox terbuka) ikut terbaca.
+        for suffix in ("", "-wal", "-shm"):
+            src = db + suffix
+            if os.path.isfile(src):
+                shutil.copyfile(src, os.path.join(tmp, "cookies.sqlite" + suffix))
+        con = sqlite3.connect(os.path.join(tmp, "cookies.sqlite"))
+        try:
+            placeholders = ",".join("?" for _ in YT_LOGIN_COOKIE_NAMES)
+            row = con.execute(
+                "SELECT 1 FROM moz_cookies WHERE host LIKE '%youtube.com%' AND name IN (" + placeholders + ") LIMIT 1",
+                YT_LOGIN_COOKIE_NAMES,
+            ).fetchone()
+            return row is not None
+        finally:
+            con.close()
+    except Exception:
+        return False
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def get_yt_cookie_args(job_dir) -> list:
+    """Prioritas: profil Firefox khusus YouTube bila sudah login, lalu salinan temp cookies file."""
+    mode = os.environ.get("URUS_YT_COOKIE_MODE", "").strip().lower()
+    db = os.path.join(FIREFOX_YT_PROFILE, "cookies.sqlite")
+    if mode != "file" and os.path.isfile(db) and (mode == "firefox" or firefox_profile_has_youtube_login()):
+        log("Menggunakan cookies otomatis dari profil Firefox YouTube.")
+        return ["--cookies-from-browser", "firefox:" + FIREFOX_YT_PROFILE]
+    if os.path.isfile(YOUTUBE_COOKIES_PATH):
+        tmp_cookie = str(Path(job_dir) / "_cookies_tmp.txt")
+        shutil.copyfile(YOUTUBE_COOKIES_PATH, tmp_cookie)
+        log("Menggunakan cookie YouTube lokal.")
+        return ["--cookies", tmp_cookie]
+    return []
+
 HOOK_WORDS = {
     # Indonesian
     "penting", "kuncinya", "kunci", "rahasia", "tips", "cara", "jangan", "harus",
@@ -126,13 +175,10 @@ def download_youtube(url: str, job_dir: Path, quality: str = "720p") -> tuple[Pa
         f"best[height<={height_limit}]/best"
     )
     out_tpl = str(job_dir / "source.%(ext)s")
-    cookie_args = []
-    if os.path.isfile(YOUTUBE_COOKIES_PATH):
-        tmp_cookie = str(job_dir / "_cookies_tmp.txt"); shutil.copyfile(YOUTUBE_COOKIES_PATH, tmp_cookie); cookie_args = ["--cookies", tmp_cookie]
-        log("Menggunakan cookie YouTube lokal.")
+    cookie_args = get_yt_cookie_args(job_dir)
 
     # First fetch metadata cleanly
-    meta_cmd = [ytdlp, "--js-runtimes", "node", "--remote-components", "ejs:github", "--no-playlist", "--dump-json", "--no-warnings", *cookie_args, url]
+    meta_cmd = [ytdlp, "--js-runtimes", "node", "--remote-components", "ejs:github", "--sleep-requests", "1", "--no-playlist", "--dump-json", "--no-warnings", *cookie_args, url]
     meta_proc = run_cmd(meta_cmd, timeout=90)
     meta = {}
     if meta_proc.returncode == 0 and meta_proc.stdout.strip():
@@ -152,7 +198,7 @@ def download_youtube(url: str, job_dir: Path, quality: str = "720p") -> tuple[Pa
     # Download video with concurrent fragments
     dl_cmd = [
         ytdlp,
-        "--js-runtimes", "node", "--remote-components", "ejs:github", "--no-playlist",
+        "--js-runtimes", "node", "--remote-components", "ejs:github", "--sleep-requests", "1", "--no-playlist",
         "--concurrent-fragments", "8",
         "--merge-output-format", "mp4",
         "-f", fmt,
@@ -167,7 +213,7 @@ def download_youtube(url: str, job_dir: Path, quality: str = "720p") -> tuple[Pa
         log("Percobaan pertama gagal, mencoba fallback player_client=android,web...")
         dl_cmd_fb = [
             ytdlp,
-            "--js-runtimes", "node", "--remote-components", "ejs:github", "--no-playlist",
+            "--js-runtimes", "node", "--remote-components", "ejs:github", "--sleep-requests", "1", "--no-playlist",
             "--concurrent-fragments", "8",
             "--extractor-args", "youtube:player_client=android,web",
             "--merge-output-format", "mp4",
