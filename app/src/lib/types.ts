@@ -38,6 +38,7 @@ export interface JobMeta {
   width?: number;
   height?: number;
   language?: string;
+  transcriptSource?: string;
   sizeBytes?: number;
 }
 
@@ -69,6 +70,7 @@ export interface JobRecord {
   id: string;
   status: JobStatus;
   stage?: string;
+  progress?: number;
   sourceType: string;
   sourceUrl?: string;
   focusTopics?: string;

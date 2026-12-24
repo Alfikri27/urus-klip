@@ -222,6 +222,18 @@ function ClipSettingsEditor({ value, onChange }: { value: ClipSettings; onChange
   );
 }
 
+function transcriptSourceLabel(job: JobRecord | null | undefined): string {
+  if (!job) return "";
+  const src = job.meta?.transcriptSource;
+  if (src === "youtube_subtitles") return "Transkrip: Subtitle YouTube Instan";
+  if (src === "whisper") return "Transkrip: Whisper AI";
+  const stage = job.stage || "";
+  if (/subtitle youtube/i.test(stage)) return "Transkrip: Subtitle YouTube Instan";
+  if (/transkripsi audio|whisper/i.test(stage)) return "Transkrip: Whisper AI";
+  if (job.sourceType === "youtube") return "";
+  return "Transkrip: Whisper AI";
+}
+
 export function UrusKlipApp() {
   const [dark, setDark] = useState(false);
   const [workerOnline, setWorkerOnline] = useState<boolean | null>(null);
@@ -557,6 +569,7 @@ export function UrusKlipApp() {
 
   const selectedIds = highlights.filter((h) => drafts[h.id]?.selected).map((h) => h.id);
   const processing = job?.status === "analyzing" || job?.status === "rendering";
+  const jobProgress = Math.max(0, Math.min(100, Math.round(Number(job?.progress ?? 0) || 0)));
   const canEdit = job && (job.status === "ready" || job.status === "done" || (job.status === "error" && (job.highlights || []).length > 0));
   const rendered = job?.renderedClips || [];
 
@@ -862,12 +875,40 @@ export function UrusKlipApp() {
 
           {processing && (
             <div className="mt-4 rounded-xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C]">
-              <div className="flex items-center gap-2 text-sm font-medium">
-                <Loader2 className="h-4 w-4 animate-spin text-[#A66E43]" />
-                <span className="min-w-0 break-words">{job.stage || "Memproses..."}</span>
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-2 text-sm font-medium">
+                  <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-[#A66E43]" />
+                  <span className="min-w-0 break-words">{job.stage || "Memproses..."}</span>
+                </div>
+                <span
+                  className="shrink-0 text-2xl font-bold leading-none tabular-nums text-[#6D4C41] dark:text-[#E8C9A0] sm:text-3xl"
+                  aria-live="polite"
+                  data-testid="job-progress-pct"
+                >
+                  {jobProgress}%
+                </span>
               </div>
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#EADAC9] dark:bg-[#3E2723]">
-                <div className="klip-pulse h-full w-2/3 rounded-full bg-gradient-to-r from-[#C69763] to-[#6D4C41]" />
+              <div
+                className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-[#EADAC9] dark:bg-[#3E2723]"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={jobProgress}
+              >
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#C69763] to-[#6D4C41] transition-all duration-300 ease-out"
+                  style={{ width: `${Math.max(3, jobProgress)}%` }}
+                />
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="rounded-full bg-[#EADAC9]/70 px-2 py-0.5 font-semibold text-[#6D4C41] dark:bg-[#3E2723] dark:text-[#E8C9A0]">
+                  {job.status === "rendering" ? "Render klip" : "Analisis video"}
+                </span>
+                {job.status === "analyzing" && transcriptSourceLabel(job) && (
+                  <span className="rounded-full border border-[#D7B48C] px-2 py-0.5 font-medium text-[#6D4C41] dark:border-[#6D4C41] dark:text-[#D7B48C]">
+                    {transcriptSourceLabel(job)}
+                  </span>
+                )}
               </div>
               {(job.logs || []).length > 0 && (
                 <ul className="mt-2 max-h-32 space-y-0.5 overflow-y-auto font-mono text-[11px] text-[#6D4C41] dark:text-[#D7B48C]">
@@ -885,6 +926,14 @@ export function UrusKlipApp() {
             <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span className="min-w-0 break-words">{job.error}</span>
+            </div>
+          )}
+
+          {!processing && job.meta?.transcriptSource && (job.status === "ready" || job.status === "done") && (
+            <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
+              <span className="rounded-full border border-[#D7B48C] bg-[#FBF8F4] px-2 py-0.5 font-medium text-[#6D4C41] dark:border-[#6D4C41] dark:bg-[#180F0C] dark:text-[#D7B48C]">
+                {job.meta.transcriptSource === "youtube_subtitles" ? "Transkrip: Subtitle YouTube Instan" : "Transkrip: Whisper AI"}
+              </span>
             </div>
           )}
 

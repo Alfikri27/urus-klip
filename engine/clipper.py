@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Urus Klip â€” Engine AI Video Clipper
+Urus Klip — Engine AI Video Clipper
 Mendukung:
 - Input: Link YouTube (yt-dlp + cookie otomatis), Link Google Drive (gdown), Upload Lokal
 - Analisis: Transkripsi faster-whisper (word timestamps) + Deteksi Poin Penting + Fokus Topik
@@ -105,6 +105,75 @@ RATIO_DIMS = {
 }
 
 
+_PROGRESS_LAST = {"pct": -1}
+
+
+def emit_progress(pct, stage: str):
+    """Kirim progres real-time ke worker lewat stderr: PROGRESS|<pct>|<stage>."""
+    try:
+        pct = int(round(float(pct)))
+    except Exception:
+        pct = 0
+    pct = max(0, min(100, pct))
+    # Jangan pernah mundur dalam satu proses.
+    if pct < _PROGRESS_LAST["pct"] and pct != 0:
+        pct = _PROGRESS_LAST["pct"]
+    _PROGRESS_LAST["pct"] = pct
+    stage = re.sub(r"\s+", " ", str(stage)).replace("|", "/").strip()
+    print(f"PROGRESS|{pct}|{stage}", file=sys.stderr, flush=True)
+
+
+def _fmt_clock(sec: float) -> str:
+    sec = max(0, int(sec or 0))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def run_stream_lines(cmd, timeout=900):
+    """Jalankan proses dan baca stdout+stderr baris demi baris (real-time). Return (returncode, lines)."""
+    import threading
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+    lines = []
+    timer = threading.Timer(timeout, proc.kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        buf = ""
+        while True:
+            chunk = proc.stdout.read(1)
+            if chunk == "":
+                break
+            if chunk in ("\r", "\n"):
+                if buf.strip():
+                    lines.append(buf)
+                    yield_line = buf
+                    buf = ""
+                    _STREAM_CB[0](yield_line) if _STREAM_CB[0] else None
+                continue
+            buf += chunk
+        if buf.strip():
+            lines.append(buf)
+            if _STREAM_CB[0]:
+                _STREAM_CB[0](buf)
+    finally:
+        timer.cancel()
+        rc = proc.wait()
+    return rc, lines
+
+
+_STREAM_CB = [None]
+
+
 def log(msg: str):
     print(f"[urus-klip] {msg}", file=sys.stderr, flush=True)
 
@@ -177,6 +246,7 @@ def download_youtube(url: str, job_dir: Path, quality: str = "720p") -> tuple[Pa
     out_tpl = str(job_dir / "source.%(ext)s")
     cookie_args = get_yt_cookie_args(job_dir)
 
+    emit_progress(2, "Membaca info video YouTube...")
     # First fetch metadata cleanly
     meta_cmd = [ytdlp, "--js-runtimes", "node", "--remote-components", "ejs:github", "--sleep-requests", "1", "--no-playlist", "--dump-json", "--no-warnings", *cookie_args, url]
     meta_proc = run_cmd(meta_cmd, timeout=90)
@@ -191,42 +261,86 @@ def download_youtube(url: str, job_dir: Path, quality: str = "720p") -> tuple[Pa
                 "thumbnail": info.get("thumbnail") or "",
                 "sourceUrl": url,
                 "webpageUrl": info.get("webpage_url") or url,
+                "duration": float(info.get("duration") or 0),
             }
+            # Simpan info lengkap (termasuk daftar subtitle) agar pengambilan subtitle tidak perlu request ulang.
+            try:
+                (job_dir / "_yt_info.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
         except Exception:
             pass
 
-    # Download video with concurrent fragments
-    dl_cmd = [
+    dl_state = {"stream": 0, "last_raw": -1.0, "last_emit": 0.0}
+
+    def on_line(line: str):
+        if line.startswith("[download] Destination:"):
+            if dl_state["last_raw"] >= 0:
+                dl_state["stream"] += 1
+            dl_state["last_raw"] = -1.0
+            return
+        m = re.search(r"\[download\]\s+(\d+(?:\.\d+)?)%", line)
+        if not m:
+            return
+        raw = float(m.group(1))
+        dl_state["last_raw"] = max(dl_state["last_raw"], raw)
+        now = time.time()
+        if now - dl_state["last_emit"] < 0.4 and raw < 100:
+            return
+        dl_state["last_emit"] = now
+        # Video lalu audio: stream pertama 0-85%, stream kedua 85-100% dari bagian unduh.
+        if dl_state["stream"] == 0:
+            frac = raw / 100.0 * 0.85
+        else:
+            frac = 0.85 + raw / 100.0 * 0.15
+        mapped = 5 + frac * 40
+        extra = ""
+        sp = re.search(r"at\s+(\S+/s)", line)
+        eta = re.search(r"ETA\s+([\d:]+)", line)
+        if sp:
+            extra += f" {sp.group(1)}"
+        if eta:
+            extra += f" ETA {eta.group(1)}"
+        emit_progress(mapped, f"Mengunduh YouTube ({raw:.0f}%{extra})...")
+
+    base = [
         ytdlp,
         "--js-runtimes", "node", "--remote-components", "ejs:github", "--sleep-requests", "1", "--no-playlist",
         "--concurrent-fragments", "8",
+        "--newline",
+        "--progress",
         "--merge-output-format", "mp4",
         "-f", fmt,
         "-o", out_tpl,
-        *cookie_args,
-        url,
     ]
     log(f"Mengunduh YouTube ({quality})...")
-    dl_proc = run_cmd(dl_cmd, timeout=900)
-    if dl_proc.returncode != 0:
-        # Fallback with android,web player_client
-        log("Percobaan pertama gagal, mencoba fallback player_client=android,web...")
-        dl_cmd_fb = [
-            ytdlp,
-            "--js-runtimes", "node", "--remote-components", "ejs:github", "--sleep-requests", "1", "--no-playlist",
-            "--concurrent-fragments", "8",
-            "--extractor-args", "youtube:player_client=android,web",
-            "--merge-output-format", "mp4",
-            "-f", fmt,
-            "-o", out_tpl,
-            *cookie_args,
-            url,
-        ]
-        dl_proc = run_cmd(dl_cmd_fb, timeout=900)
-        if dl_proc.returncode != 0:
-            err_tail = (dl_proc.stderr or dl_proc.stdout or "")[-500:]
-            if "not a bot" in err_tail.lower() or "sign in to confirm" in err_tail.lower(): raise RuntimeError("Cookies YouTube sudah kedaluwarsa/di-rotasi YouTube. Buka panel Cookies YouTube, tempel cookies baru dari Tab Samaran (Incognito) lalu tutup tab-nya.")
-            raise RuntimeError(f"Gagal mengunduh video YouTube: {err_tail}")
+    emit_progress(5, f"Mengunduh YouTube ({quality})...")
+    _STREAM_CB[0] = on_line
+    try:
+        rc, lines = run_stream_lines([*base, *cookie_args, url], timeout=900)
+        if rc != 0:
+            # Fallback with android,web player_client
+            log("Percobaan pertama gagal, mencoba fallback player_client=android,web...")
+            dl_state.update({"stream": 0, "last_raw": -1.0})
+            rc, lines = run_stream_lines(
+                [*base, "--extractor-args", "youtube:player_client=android,web", *cookie_args, url], timeout=900
+            )
+            if rc != 0:
+                # Fallback 3: sebagian trek audio DASH (mis. trek bahasa asli) ditolak YouTube (HTTP 403),
+                # sedangkan format gabungan progresif (mis. 18) masih bisa. Ambil video terbaik yang sudah
+                # terunduh (bila ada) + audio dari format progresif, lalu gabungkan tanpa encode ulang.
+                log("Unduhan format terpisah gagal, mencoba format gabungan progresif...")
+                emit_progress(39, "Mencoba format cadangan YouTube...")
+                if _download_progressive_fallback(ytdlp, url, job_dir, cookie_args, height_limit):
+                    rc = 0
+            if rc != 0:
+                err_tail = "\n".join(lines)[-500:]
+                if "not a bot" in err_tail.lower() or "sign in to confirm" in err_tail.lower():
+                    raise RuntimeError("Sesi login YouTube ditolak YouTube. Buka shortcut 'Firefox YouTube (Urus Potong & Klip)' di CPU Box lalu login ulang YouTube sekali, atau tempel cookies baru di panel Cookies YouTube.")
+                raise RuntimeError(f"Gagal mengunduh video YouTube: {err_tail}")
+    finally:
+        _STREAM_CB[0] = None
+    emit_progress(45, "Unduhan YouTube selesai.")
 
     mp4_path = job_dir / "source.mp4"
     if not mp4_path.is_file():
@@ -237,6 +351,66 @@ def download_youtube(url: str, job_dir: Path, quality: str = "720p") -> tuple[Pa
         mp4_path = candidates[0]
 
     return mp4_path, meta
+
+
+def _download_progressive_fallback(ytdlp: str, url: str, job_dir: Path, cookie_args: list, height_limit: int) -> bool:
+    prog_tpl = str(job_dir / "progressive.%(ext)s")
+    cmd = [
+        ytdlp,
+        "--js-runtimes", "node", "--remote-components", "ejs:github", "--sleep-requests", "1", "--no-playlist",
+        "--concurrent-fragments", "8", "--newline", "--progress",
+        "-f", "best[acodec!=none][vcodec!=none]/best[acodec!=none]/18",
+        "-o", prog_tpl,
+        *cookie_args,
+        url,
+    ]
+    rc, _lines = run_stream_lines(cmd, timeout=900)
+    prog = [p for p in job_dir.glob("progressive.*") if p.suffix.lower() in {".mp4", ".mkv", ".webm"} and p.stat().st_size > 10_000]
+    if rc != 0 or not prog:
+        return False
+    prog_path = prog[0]
+    try:
+        prog_has_audio = ffprobe_info(str(prog_path))["hasAudio"]
+    except Exception:
+        prog_has_audio = False
+    if not prog_has_audio:
+        return False
+    # Video terpisah yang sudah terunduh penuh (lebih tinggi dari progresif) -> gabungkan.
+    partials = [
+        p for p in job_dir.glob("source.f*.*")
+        if p.suffix.lower() in {".mp4", ".mkv", ".webm"} and not p.name.endswith(".part")
+    ]
+    best_video = None
+    best_h = 0
+    for p in partials:
+        try:
+            info = ffprobe_info(str(p))
+        except Exception:
+            continue
+        if info["height"] > best_h:
+            best_h, best_video = info["height"], p
+    out = job_dir / "source.mp4"
+    if best_video is not None and best_video.suffix.lower() == ".mp4":
+        emit_progress(43, f"Menggabungkan video {best_h}p dengan audio...")
+        m = run_cmd([
+            "ffmpeg", "-y", "-i", str(best_video), "-i", str(prog_path),
+            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", str(out),
+        ], timeout=600)
+        if m.returncode == 0 and out.is_file():
+            best_video.unlink(missing_ok=True)
+            prog_path.unlink(missing_ok=True)
+            log(f"Video {best_h}p digabung dengan audio dari format cadangan.")
+            return True
+    # Pakai file progresif langsung.
+    if prog_path.suffix.lower() == ".mp4":
+        shutil.move(str(prog_path), str(out))
+    else:
+        m = run_cmd(["ffmpeg", "-y", "-i", str(prog_path), "-c", "copy", str(out)], timeout=600)
+        if m.returncode != 0:
+            return False
+        prog_path.unlink(missing_ok=True)
+    log("Memakai format gabungan progresif YouTube.")
+    return out.is_file()
 
 
 def download_gdrive(url: str, job_dir: Path) -> tuple[Path, dict]:
@@ -276,6 +450,205 @@ def download_gdrive(url: str, job_dir: Path) -> tuple[Path, dict]:
     return final_path, {"title": "Video Google Drive", "sourceUrl": url}
 
 
+def _clean_caption_text(t: str) -> str:
+    import html
+
+    t = re.sub(r"<[^>]+>", "", t or "")
+    t = html.unescape(t)
+    t = t.replace("\u200b", "").replace("\xa0", " ")
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _parse_json3(path: Path) -> list:
+    data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    words = []
+    plain_events = []
+    for ev in data.get("events", []) or []:
+        segs = ev.get("segs")
+        if not segs:
+            continue
+        t0 = float(ev.get("tStartMs") or 0)
+        dur = float(ev.get("dDurationMs") or 0)
+        if ev.get("aAppend"):
+            continue  # baris '\n' pemisah rolling caption
+        has_offsets = any("tOffsetMs" in s for s in segs[1:])
+        if has_offsets or len(segs) > 1:
+            for s in segs:
+                txt = _clean_caption_text(s.get("utf8", ""))
+                if not txt:
+                    continue
+                st = (t0 + float(s.get("tOffsetMs") or 0)) / 1000.0
+                words.append({"start": st, "text": txt})
+        else:
+            txt = _clean_caption_text("".join(s.get("utf8", "") for s in segs))
+            if txt:
+                plain_events.append({"start": t0 / 1000.0, "end": (t0 + dur) / 1000.0, "text": txt})
+    if words:
+        words.sort(key=lambda w: w["start"])
+        out_words = []
+        for i, w in enumerate(words):
+            nxt = words[i + 1]["start"] if i + 1 < len(words) else w["start"] + 1.5
+            end = min(nxt, w["start"] + 3.0) if nxt > w["start"] else w["start"] + 0.3
+            out_words.append({"start": round(w["start"], 2), "end": round(max(end, w["start"] + 0.1), 2), "word": w["text"]})
+        return _group_words_into_segments(out_words)
+    return _dedupe_rolling_segments(plain_events)
+
+
+def _group_words_into_segments(words: list, max_words: int = 12, max_dur: float = 6.0) -> list:
+    segs = []
+    buf = []
+    for w in words:
+        if buf and (w["start"] - buf[-1]["end"] > 1.5):
+            segs.append(buf)
+            buf = []
+        buf.append(w)
+        if len(buf) >= max_words or re.search(r"[.!?]$", w["word"]) or (buf[-1]["end"] - buf[0]["start"]) >= max_dur:
+            segs.append(buf)
+            buf = []
+    if buf:
+        segs.append(buf)
+    out = []
+    for i, b in enumerate(segs):
+        text = " ".join(x["word"] for x in b).strip()
+        if not text:
+            continue
+        out.append({
+            "id": len(out) + 1,
+            "start": b[0]["start"],
+            "end": max(b[0]["start"] + 0.3, b[-1]["end"]),
+            "text": text,
+            "words": b,
+        })
+    return out
+
+
+def _dedupe_rolling_segments(items: list) -> list:
+    """Bersihkan auto-caption bergulir: buang baris yang hanya mengulang baris sebelumnya."""
+    cleaned = []
+    for it in items:
+        text = it["text"]
+        if not text:
+            continue
+        if cleaned:
+            prev = cleaned[-1]
+            if text == prev["text"]:
+                prev["end"] = max(prev["end"], it["end"])
+                continue
+            if prev["text"].endswith(text) or text in prev["text"]:
+                continue
+        cleaned.append(dict(it))
+    # Rolling caption: baris baru = baris lama + tambahan; potong bagian yang sudah muncul.
+    out = []
+    prev_text = ""
+    for it in cleaned:
+        text = it["text"]
+        if prev_text and text.startswith(prev_text + " "):
+            text = text[len(prev_text):].strip()
+        prev_text = it["text"]
+        if text:
+            out.append({**it, "text": text})
+    segs = []
+    for it in out:
+        parts = it["text"].split()
+        st, en = it["start"], max(it["end"], it["start"] + 0.3)
+        step = (en - st) / max(1, len(parts))
+        words = [{"start": round(st + i * step, 2), "end": round(st + (i + 1) * step, 2), "word": p} for i, p in enumerate(parts)]
+        segs.append({"id": len(segs) + 1, "start": round(st, 2), "end": round(en, 2), "text": it["text"], "words": words})
+    return segs
+
+
+def _vtt_time(s: str) -> float:
+    s = s.strip().replace(",", ".")
+    parts = s.split(":")
+    parts = [float(x) for x in parts]
+    if len(parts) == 3:
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    return parts[0]
+
+
+def _parse_vtt_srt(path: Path) -> list:
+    txt = path.read_text(encoding="utf-8", errors="replace")
+    items = []
+    blocks = re.split(r"\n\s*\n", txt.replace("\r\n", "\n"))
+    for b in blocks:
+        lines = [l for l in b.split("\n")]
+        idx = next((i for i, l in enumerate(lines) if "-->" in l), None)
+        if idx is None:
+            continue
+        m = re.match(r"\s*([\d:.,]+)\s*-->\s*([\d:.,]+)", lines[idx])
+        if not m:
+            continue
+        raw = " ".join(lines[idx + 1:])
+        text = _clean_caption_text(raw)
+        if text:
+            items.append({"start": _vtt_time(m.group(1)), "end": _vtt_time(m.group(2)), "text": text})
+    return _dedupe_rolling_segments(items)
+
+
+def _subtitle_lang_rank(name: str, language: str) -> tuple:
+    # name contoh: sub.id.json3, sub.id-orig.vtt
+    parts = name.split(".")
+    lang = parts[1] if len(parts) >= 3 else ""
+    ext = parts[-1]
+    prefs = ["id", "id-orig", "en", "en-orig"]
+    if language and language != "auto":
+        prefs = [language, language + "-orig"] + [p for p in prefs if not p.startswith(language)]
+    lr = prefs.index(lang) if lang in prefs else (len(prefs) if not lang.endswith("-orig") else len(prefs) + 1)
+    er = {"json3": 0, "vtt": 1, "srt": 2}.get(ext, 3)
+    return (lr, er)
+
+
+def fetch_youtube_subtitles(url: str, job_dir: Path, cookie_args: list, language: str = "auto"):
+    """Ambil subtitle/auto-caption YouTube tanpa mengunduh video. Return dict transcript atau None."""
+    ytdlp = find_ytdlp()
+    subs_dir = job_dir / "subs"
+    subs_dir.mkdir(parents=True, exist_ok=True)
+    emit_progress(46, "Mengambil subtitle YouTube...")
+    cmd = [
+        ytdlp,
+        "--js-runtimes", "node", "--remote-components", "ejs:github",
+        "--skip-download", "--write-sub", "--write-auto-sub",
+        "--sub-langs", "id,id-orig,en,en-orig,.*",
+        "--sub-format", "json3/vtt/srt",
+        "--no-playlist", "--sleep-requests", "1", "--no-warnings",
+        "-o", str(subs_dir / "sub.%(ext)s"),
+    ]
+    info_path = job_dir / "_yt_info.json"
+    cmd += list(cookie_args)
+    if info_path.is_file():
+        cmd += ["--load-info-json", str(info_path)]
+    else:
+        cmd += [url]
+    try:
+        proc = run_cmd(cmd, timeout=180)
+    except Exception as e:
+        log(f"Subtitle YouTube gagal diambil ({e}); pakai Whisper.")
+        return None
+    files = [p for p in subs_dir.iterdir() if p.suffix.lower() in {".json3", ".vtt", ".srt"} and p.stat().st_size > 0]
+    if not files:
+        tail = ((proc.stderr or "") + (proc.stdout or ""))[-200:]
+        log("Video tidak punya subtitle YouTube yang bisa dipakai; pakai Whisper.")
+        return None
+    files.sort(key=lambda p: _subtitle_lang_rank(p.name, language))
+    for f in files:
+        try:
+            segs = _parse_json3(f) if f.suffix.lower() == ".json3" else _parse_vtt_srt(f)
+        except Exception as e:
+            log(f"Gagal membaca subtitle {f.name}: {e}")
+            continue
+        total_chars = sum(len(s["text"]) for s in segs)
+        if len(segs) >= 5 and total_chars >= 80:
+            parts = f.name.split(".")
+            lang = parts[1] if len(parts) >= 3 else (language if language != "auto" else "id")
+            lang = lang.replace("-orig", "") or "id"
+            log(f"Subtitle YouTube terbaca instan ({len(segs)} segmen, bahasa {lang}).")
+            return {"language": lang, "languageProbability": 1.0, "source": "youtube_subtitles", "segments": segs}
+    log("Subtitle YouTube terlalu pendek/kosong; pakai Whisper.")
+    return None
+
+
 def extract_audio_16k(video_path: Path) -> np.ndarray:
     cmd = [
         "ffmpeg", "-y", "-i", str(video_path),
@@ -288,22 +661,41 @@ def extract_audio_16k(video_path: Path) -> np.ndarray:
     return np.frombuffer(proc.stdout, dtype=np.float32)
 
 
-def transcribe_video(video_path: Path, language: str = "auto", model_name: str = "base") -> dict:
+def transcribe_video(video_path: Path, language: str = "auto", model_name: str = "base", total_duration: float = 0.0) -> dict:
+    emit_progress(50, "Mengekstrak audio 16kHz mono...")
     log("Mengekstrak audio 16kHz mono...")
     audio_np = extract_audio_16k(video_path)
+    if not total_duration or total_duration <= 0:
+        total_duration = len(audio_np) / 16000.0
+    emit_progress(52, f"Memuat model Whisper AI ({model_name})...")
     log(f"Memuat model faster-whisper ({model_name}, int8)...")
-    model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    threads = max(4, os.cpu_count() or 4)
+    model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=threads)
     lang_arg = None if (not language or language == "auto") else language
     log("Menjalankan transkripsi audio...")
+    emit_progress(55, "Transkripsi audio (0%)...")
     segments_gen, info = model.transcribe(
         audio_np,
         language=lang_arg,
         word_timestamps=True,
         vad_filter=True,
+        beam_size=1,
         vad_parameters={"min_silence_duration_ms": 400},
     )
     segments = []
+    last_pct = 0.0
     for idx, seg in enumerate(segments_gen):
+        try:
+            done = min(1.0, float(seg.end) / max(1.0, float(total_duration)))
+            raw_pct = done * 100.0
+            if raw_pct - last_pct >= 2.0 or idx == 0:
+                last_pct = raw_pct
+                emit_progress(
+                    55 + done * 33,
+                    f"Transkripsi audio ({raw_pct:.0f}% — {_fmt_clock(seg.end)} / {_fmt_clock(total_duration)})...",
+                )
+        except Exception:
+            pass
         words = []
         if seg.words:
             for w in seg.words:
@@ -324,9 +716,11 @@ def transcribe_video(video_path: Path, language: str = "auto", model_name: str =
             "text": text,
             "words": words,
         })
+    emit_progress(88, f"Transkripsi audio selesai ({len(segments)} segmen).")
     return {
         "language": getattr(info, "language", lang_arg or "id"),
         "languageProbability": round(float(getattr(info, "language_probability", 0.0)), 3),
+        "source": "whisper",
         "segments": segments,
     }
 
@@ -420,7 +814,7 @@ def detect_highlights(
         return [{
             "id": "clip-1",
             "title": "Klip Utama",
-            "reason": "Tidak ada transkrip terdeteksi â€” klip otomatis dari awal video",
+            "reason": "Tidak ada transkrip terdeteksi — klip otomatis dari awal video",
             "score": 70,
             "startSec": 0.0,
             "endSec": round(end_s, 2),
@@ -553,7 +947,7 @@ def detect_highlights(
         highlights.append({
             "id": f"clip-{idx}",
             "title": make_hook_title(c["text"]),
-            "reason": " â€¢ ".join(dict.fromkeys(c["reasons"]))[:120],
+            "reason": " • ".join(dict.fromkeys(c["reasons"]))[:120],
             "score": norm,
             "startSec": c["startSec"],
             "endSec": c["endSec"],
@@ -865,10 +1259,13 @@ def cmd_analyze(cfg: dict) -> dict:
     quality = cfg.get("downloadQuality", "720p")
     meta = {}
 
+    emit_progress(1, "Memulai analisis video...")
     if source_type == "youtube":
         source_path, meta = download_youtube(cfg["url"], job_dir, quality=quality)
     elif source_type == "gdrive":
+        emit_progress(5, "Mengunduh video dari Google Drive...")
         source_path, meta = download_gdrive(cfg["url"], job_dir)
+        emit_progress(45, "Unduhan Google Drive selesai.")
     elif source_type == "upload":
         src = Path(cfg["filePath"])
         if not src.is_file():
@@ -881,12 +1278,30 @@ def cmd_analyze(cfg: dict) -> dict:
         raise RuntimeError(f"sourceType tidak dikenal: {source_type}")
 
     vinfo = ffprobe_info(str(source_path))
-    transcript = transcribe_video(
-        source_path,
-        language=cfg.get("language", "auto"),
-        model_name=cfg.get("whisperModel", "base"),
-    )
+    language = cfg.get("language", "auto")
+    transcript = None
+    if source_type == "youtube":
+        try:
+            transcript = fetch_youtube_subtitles(
+                cfg["url"], job_dir, get_yt_cookie_args(job_dir), language=language
+            )
+        except Exception as e:
+            log(f"Subtitle YouTube gagal ({e}); pakai Whisper.")
+            transcript = None
+        if transcript:
+            emit_progress(
+                85,
+                f"Subtitle YouTube terbaca instan ({len(transcript['segments'])} segmen), mencari poin penting...",
+            )
+    if not transcript:
+        transcript = transcribe_video(
+            source_path,
+            language=language,
+            model_name=cfg.get("whisperModel", "base"),
+            total_duration=vinfo["duration"],
+        )
 
+    emit_progress(92, "Menganalisis poin penting & rekomendasi klip...")
     highlights = detect_highlights(
         transcript["segments"],
         video_duration=vinfo["duration"],
@@ -912,6 +1327,7 @@ def cmd_analyze(cfg: dict) -> dict:
             "hasAudio": vinfo["hasAudio"],
             "sizeBytes": vinfo["sizeBytes"],
             "language": transcript["language"],
+            "transcriptSource": transcript.get("source", "whisper"),
         },
         "focusTopics": cfg.get("focusTopics", ""),
         "targetDuration": int(cfg.get("targetDuration", 60)),
@@ -922,7 +1338,49 @@ def cmd_analyze(cfg: dict) -> dict:
     (job_dir / "analysis.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    emit_progress(100, "Analisis selesai")
     return result
+
+
+def run_ffmpeg_with_progress(cmd: list, duration: float, on_frac, timeout: int = 900):
+    """Jalankan ffmpeg dengan -progress pipe:1 dan laporkan fraksi 0..1. Return (returncode, stderr_text)."""
+    import threading
+
+    full = [cmd[0], "-progress", "pipe:1", "-nostats", *cmd[1:]]
+    proc = subprocess.Popen(full, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    err_chunks = []
+
+    def drain():
+        try:
+            for line in proc.stderr:
+                err_chunks.append(line)
+        except Exception:
+            pass
+
+    t = threading.Thread(target=drain, daemon=True)
+    t.start()
+    timer = threading.Timer(timeout, proc.kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        for line in proc.stdout:
+            line = line.strip()
+            us = None
+            if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+                try:
+                    us = float(line.split("=", 1)[1])
+                except Exception:
+                    us = None
+            if us is not None and duration > 0:
+                try:
+                    on_frac(max(0.0, min(1.0, (us / 1_000_000.0) / duration)))
+                except Exception:
+                    pass
+    finally:
+        timer.cancel()
+        rc = proc.wait()
+        t.join(timeout=5)
+    return rc, "".join(err_chunks)
 
 
 def cmd_render(cfg: dict) -> dict:
@@ -946,7 +1404,16 @@ def cmd_render(cfg: dict) -> dict:
             transcript_segs = []
 
     rendered = []
-    for idx, clip in enumerate(cfg.get("clips", []), start=1):
+    clips_cfg = cfg.get("clips", []) or []
+    total_clips = max(1, len(clips_cfg))
+    emit_progress(2, f"Menyiapkan render {len(clips_cfg)} klip...")
+    for idx, clip in enumerate(clips_cfg, start=1):
+        clip_base = (idx - 1) / total_clips * 100.0
+        clip_span = 100.0 / total_clips
+
+        def clip_pct(local: float) -> float:
+            return clip_base + max(0.0, min(1.0, local)) * clip_span
+
         clip_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(clip.get("id") or f"clip-{idx}")) or f"clip-{idx}"
         start_sec = max(0.0, float(clip.get("startSec", 0.0)))
         end_sec = min(vinfo["duration"], float(clip.get("endSec", min(vinfo["duration"], start_sec + 60.0))))
@@ -1019,6 +1486,7 @@ def cmd_render(cfg: dict) -> dict:
                 max_x = max(0, in_w - crop_w)
                 if face_focus == "auto":
                     log(f"[{clip_id}] Mendeteksi wajah & pembicara aktif ({start_sec:.1f}s - {end_sec:.1f}s)...")
+                    emit_progress(clip_pct(0.10), f"Klip {idx}/{total_clips}: mendeteksi wajah & pembicara aktif...")
                     samples, tracking_stats = track_active_speaker_x(
                         source_path, start_sec, end_sec, in_w, in_h, crop_w
                     )
@@ -1074,9 +1542,19 @@ def cmd_render(cfg: dict) -> dict:
         ]
 
         log(f"[{clip_id}] Merender {out_w}x{out_h} ({ratio} {quality}, focus={face_focus})...")
-        proc = run_cmd(cmd, timeout=900)
-        if proc.returncode != 0 or not out_path.is_file():
-            err_tail = (proc.stderr or "")[-600:]
+        emit_progress(clip_pct(0.40), f"Klip {idx}/{total_clips}: merender {out_w}x{out_h} (0%)...")
+        enc_state = {"last": 0.0}
+
+        def on_enc(frac: float, _i=idx, _b=clip_pct):
+            now = time.time()
+            if now - enc_state["last"] < 0.5 and frac < 0.999:
+                return
+            enc_state["last"] = now
+            emit_progress(_b(0.40 + frac * 0.55), f"Klip {_i}/{total_clips}: merender video ({frac * 100:.0f}%)...")
+
+        rc, err_text = run_ffmpeg_with_progress(cmd, dur_sec, on_enc, timeout=900)
+        if rc != 0 or not out_path.is_file():
+            err_tail = (err_text or "")[-600:]
             raise RuntimeError(f"FFmpeg gagal merender {clip_id}: {err_tail}")
 
         out_info = ffprobe_info(str(out_path))
@@ -1097,6 +1575,7 @@ def cmd_render(cfg: dict) -> dict:
             "subtitleStyle": subtitle_style if subtitle_enabled else "off",
             "tracking": tracking_stats,
         })
+        emit_progress(clip_pct(1.0) if idx < total_clips else 99, f"Klip {idx}/{total_clips} selesai dirender.")
 
     if cfg.get("deleteSourceAfter", False):
         try:
@@ -1105,6 +1584,7 @@ def cmd_render(cfg: dict) -> dict:
         except Exception:
             pass
 
+    emit_progress(100, f"Selesai merender {len(rendered)} klip")
     return {"ok": True, "clips": rendered}
 
 

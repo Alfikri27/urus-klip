@@ -266,7 +266,7 @@ async function parseMultipartUpload(req, jobDir) {
   return { fields, uploadedFile, originalName };
 }
 
-function runPythonClipper(subcmd, cfgObj, onLog) {
+function runPythonClipper(subcmd, cfgObj, onLog, onProgress) {
   return new Promise((resolve, reject) => {
     const cfgPath = path.join(cfgObj.jobDir, `${subcmd}-${Date.now()}.json`);
     fs.writeFileSync(cfgPath, JSON.stringify(cfgObj, null, 2), "utf-8");
@@ -281,15 +281,28 @@ function runPythonClipper(subcmd, cfgObj, onLog) {
     child.stdout.on("data", (d) => {
       stdout += d.toString("utf-8");
     });
+    let errBuf = "";
+    const handleErrLine = (line) => {
+      const t = line.trim();
+      if (!t) return;
+      const pm = t.match(/^PROGRESS\|(\d+(?:\.\d+)?)\|(.*)$/);
+      if (pm) {
+        if (onProgress) onProgress(Number(pm[1]), pm[2].trim());
+        return; // jangan masukkan baris PROGRESS mentah ke log
+      }
+      if (onLog) onLog(t);
+    };
     child.stderr.on("data", (d) => {
       const s = d.toString("utf-8");
       stderr += s;
-      if (onLog) {
-        for (const line of s.split(/\r?\n/)) {
-          const t = line.trim();
-          if (t) onLog(t);
-        }
-      }
+      errBuf += s;
+      const parts = errBuf.split(/\r?\n/);
+      errBuf = parts.pop() || "";
+      for (const line of parts) handleErrLine(line);
+    });
+    child.stderr.on("end", () => {
+      if (errBuf) handleErrLine(errBuf);
+      errBuf = "";
     });
     child.on("error", (err) => reject(err));
     child.on("close", (code) => {
@@ -303,6 +316,22 @@ function runPythonClipper(subcmd, cfgObj, onLog) {
       }
     });
   });
+}
+
+const progressWriteAt = new Map();
+function applyProgress(job, pct, stage) {
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  job.progress = Math.max(Number(job.progress) || 0, p);
+  if (stage) job.stage = stage;
+  const now = Date.now();
+  const last = progressWriteAt.get(job.id) || 0;
+  if (p >= 100 || now - last >= 500) {
+    progressWriteAt.set(job.id, now);
+    saveJob(job);
+  } else {
+    job.updatedAt = new Date().toISOString();
+    jobs.set(job.id, job);
+  }
 }
 
 function formatClipUrls(jobId, clips) {
@@ -322,6 +351,7 @@ async function startAnalyzeJob(params, waitSync = false) {
     id: jobId,
     status: "analyzing",
     stage: "Memulai analisis video...",
+    progress: 0,
     sourceType: params.sourceType || "youtube",
     sourceUrl: params.url || "",
     focusTopics: params.focusTopics || "",
@@ -358,10 +388,12 @@ async function startAnalyzeJob(params, waitSync = false) {
       job.logs.push(job.stage);
       if (job.logs.length > 40) job.logs.shift();
       saveJob(job);
-    }
+    },
+    (pct, stage) => applyProgress(job, pct, stage)
   )
     .then((res) => {
       job.status = "ready";
+      job.progress = 100;
       job.stage = "Analisis selesai — pilih poin penting untuk dirender";
       job.sourcePath = res.sourcePath;
       job.meta = res.meta;
@@ -395,6 +427,7 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
   }
 
   job.status = "rendering";
+  job.progress = 0;
   job.stage = `Merender ${clips.length} klip...`;
   job.error = null;
   saveJob(job);
@@ -412,7 +445,8 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
       job.logs.push(job.stage);
       if (job.logs.length > 60) job.logs.shift();
       saveJob(job);
-    }
+    },
+    (pct, stage) => applyProgress(job, pct, stage)
   )
     .then((res) => {
       const newClips = formatClipUrls(jobId, res.clips);
@@ -425,6 +459,7 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
       }
       job.renderedClips = existing;
       job.status = "done";
+      job.progress = 100;
       job.stage = `Selesai merender ${newClips.length} klip!`;
       saveJob(job);
       return { job, newClips };
