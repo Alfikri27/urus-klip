@@ -1,6 +1,6 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """
-Urus Klip — Engine AI Video Clipper
+Urus Klip â€” Engine AI Video Clipper
 Mendukung:
 - Input: Link YouTube (yt-dlp + cookie otomatis), Link Google Drive (gdown), Upload Lokal
 - Analisis: Transkripsi faster-whisper (word timestamps) + Deteksi Poin Penting + Fokus Topik
@@ -368,7 +368,7 @@ def detect_highlights(
         return [{
             "id": "clip-1",
             "title": "Klip Utama",
-            "reason": "Tidak ada transkrip terdeteksi — klip otomatis dari awal video",
+            "reason": "Tidak ada transkrip terdeteksi â€” klip otomatis dari awal video",
             "score": 70,
             "startSec": 0.0,
             "endSec": round(end_s, 2),
@@ -501,7 +501,7 @@ def detect_highlights(
         highlights.append({
             "id": f"clip-{idx}",
             "title": make_hook_title(c["text"]),
-            "reason": " • ".join(dict.fromkeys(c["reasons"]))[:120],
+            "reason": " â€¢ ".join(dict.fromkeys(c["reasons"]))[:120],
             "score": norm,
             "startSec": c["startSec"],
             "endSec": c["endSec"],
