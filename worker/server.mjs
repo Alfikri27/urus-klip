@@ -17,12 +17,15 @@
  *   POST   /api/music/import-url (JSON { url, name? } -> yt-dlp + ffmpeg mp3 192k)
  *   POST   /api/music/defaults  (JSON { musicEnabled, musicId, musicVolume })
  *   DELETE /api/music/:id
- *   GET    /api/jobs
+ *   GET    /api/jobs            (?limit=20&page=1 atau ?offset=0)
  *   POST   /api/jobs/bulk-delete
  *   GET    /api/jobs/:id
  *   GET    /api/jobs/:id/clips/:file  (Range streaming + ?download=1)
  *   GET    /api/jobs/:id/zip
  *   DELETE /api/jobs/:id
+ *   GET    /api/storage
+ *   POST   /api/storage/retention
+ *   POST   /api/storage/cleanup
  *   POST   /mcp  &  GET /mcp    (Streamable HTTP JSON-RPC 2.0 MCP)
  */
 
@@ -44,6 +47,16 @@ import {
   resolveMusicSelectionForClip,
   validateMusicId,
 } from "./music-niche.mjs";
+import {
+  CLEANUP_INTERVAL_MS,
+  STARTUP_CLEANUP_DELAY_MS,
+  getStorageSummary,
+  loadRetentionSettings,
+  runRetentionCleanup,
+  saveRetentionSettings,
+  validateRetentionDays,
+} from "./retention.mjs";
+import { paginateJobsList } from "./jobs-pagination.mjs";
 
 const PORT = Number(process.env.URUS_KLIP_PORT || 3891);
 const PUBLIC_BASE = process.env.URUS_KLIP_PUBLIC_BASE || "https://klip-api.sabaksentral.com";
@@ -51,6 +64,7 @@ const ROOT_DIR = "C:\\kerja\\urus-klip";
 const PYTHON_EXE = path.join(ROOT_DIR, "engine", ".venv", "Scripts", "python.exe");
 const CLIPPER_PY = path.join(ROOT_DIR, "engine", "clipper.py");
 const JOBS_DIR = path.join(ROOT_DIR, "worker", "jobs");
+const RETENTION_SETTINGS_PATH = path.join(ROOT_DIR, "worker", "retention-settings.json");
 const MUSIC_DIR = path.join(ROOT_DIR, "worker", "music");
 const MUSIC_INDEX_PATH = path.join(MUSIC_DIR, "index.json");
 const MUSIC_DEFAULTS_PATH = path.join(MUSIC_DIR, "music-defaults.json");
@@ -69,7 +83,6 @@ const ALLOWED_GEMINI_MODELS = new Set([
   "gemini-flash-latest",
   "gemini-flash-lite-latest",
 ]);
-const MAX_JOB_AGE_MS = 24 * 60 * 60 * 1000;
 
 fs.mkdirSync(JOBS_DIR, { recursive: true });
 fs.mkdirSync(MUSIC_DIR, { recursive: true });
@@ -114,23 +127,35 @@ function saveJob(job) {
   jobs.set(job.id, job);
 }
 
-function cleanupOldJobs() {
-  const now = Date.now();
-  for (const [id, job] of jobs.entries()) {
-    const t = Date.parse(job.updatedAt || job.createdAt || 0);
-    if (t && now - t > MAX_JOB_AGE_MS) {
-      try {
-        fs.rmSync(path.join(JOBS_DIR, id), { recursive: true, force: true });
-        jobs.delete(id);
-      } catch {
-        // ignore
-      }
+let nextCleanupAt = null;
+
+function runScheduledRetentionCleanup() {
+  try {
+    const settings = loadRetentionSettings(RETENTION_SETTINGS_PATH);
+    if (settings.retentionDays > 0) {
+      runRetentionCleanup({
+        jobsDir: JOBS_DIR,
+        settingsPath: RETENTION_SETTINGS_PATH,
+        jobsMap: jobs,
+        manual: false,
+      });
     }
+  } catch {
+    // Jangan ganggu worker bila terjadi error IO saat cleanup terjadwal
+  } finally {
+    const cur = loadRetentionSettings(RETENTION_SETTINGS_PATH);
+    nextCleanupAt = cur.retentionDays > 0 ? new Date(Date.now() + CLEANUP_INTERVAL_MS).toISOString() : null;
   }
 }
 
 loadExistingJobs();
-setInterval(cleanupOldJobs, 60 * 60 * 1000).unref();
+
+// Jalankan pembersihan retensi sekali setelah startup (ditunda agar tidak mengganggu startup), lalu berkala setiap 6 jam
+const initialRetention = loadRetentionSettings(RETENTION_SETTINGS_PATH);
+nextCleanupAt =
+  initialRetention.retentionDays > 0 ? new Date(Date.now() + STARTUP_CLEANUP_DELAY_MS).toISOString() : null;
+setTimeout(runScheduledRetentionCleanup, STARTUP_CLEANUP_DELAY_MS).unref();
+setInterval(runScheduledRetentionCleanup, CLEANUP_INTERVAL_MS).unref();
 
 // --- Gemini AI Secret Storage Helpers (NEVER return or log raw GEMINI_API_KEY) ---
 function readGeminiEnvFile() {
@@ -1010,12 +1035,37 @@ function normalizeRenderClip(clip) {
 function formatClipUrls(jobId, clips) {
   return (clips || []).map((c) => ({
     ...c,
+    fileAvailable: c.fileAvailable !== undefined ? Boolean(c.fileAvailable) : true,
     streamUrl: `${PUBLIC_BASE}/api/jobs/${jobId}/clips/${encodeURIComponent(c.fileName)}`,
     downloadUrl: `${PUBLIC_BASE}/api/jobs/${jobId}/clips/${encodeURIComponent(c.fileName)}?download=1`,
     ...(c.thumbnailFileName
       ? { thumbnailUrl: `${PUBLIC_BASE}/api/jobs/${jobId}/clips/${encodeURIComponent(c.thumbnailFileName)}` }
       : {}),
   }));
+}
+
+function enrichJobClipsForResponse(job) {
+  const jobDir = path.join(JOBS_DIR, job.id);
+  const rawClips = Array.isArray(job.renderedClips) ? job.renderedClips : [];
+  const clips = rawClips.map((c) => {
+    const base = c && c.fileName ? path.basename(String(c.fileName)) : "";
+    const clipPath = base ? path.join(jobDir, "clips", base) : "";
+    const existsOnDisk = Boolean(clipPath && fs.existsSync(clipPath));
+    return {
+      ...c,
+      fileAvailable: existsOnDisk,
+    };
+  });
+  const hasAnyAvailableClip = clips.some((c) => c.fileAvailable);
+  const fileStatus = job.fileStatus || "active";
+  return {
+    ...job,
+    fileStatus,
+    filesCleanedAt: job.filesCleanedAt || null,
+    renderedClips: clips,
+    sourcePath: undefined,
+    zipUrl: fileStatus !== "expired" && hasAnyAvailableClip ? `${PUBLIC_BASE}/api/jobs/${job.id}/zip` : null,
+  };
 }
 
 async function startAnalyzeJob(params, waitSync = false) {
@@ -1038,6 +1088,8 @@ async function startAnalyzeJob(params, waitSync = false) {
     targetDuration: Number(params.targetDuration || 60),
     downloadQuality: params.downloadQuality || "720p",
     analysisSource: undefined,
+    fileStatus: "active",
+    filesCleanedAt: null,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     meta: null,
@@ -1114,6 +1166,9 @@ async function startAnalyzeJob(params, waitSync = false) {
 async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync = false, requestMusic = {}) {
   const job = jobs.get(jobId);
   if (!job) throw new Error(`Job tidak ditemukan: ${jobId}`);
+  if (job.fileStatus === "expired") {
+    throw new Error("File video sumber sudah dibersihkan otomatis, riwayat tetap tersimpan. Analisis ulang video untuk merender lagi.");
+  }
   if (!job.sourcePath || !fs.existsSync(job.sourcePath)) {
     throw new Error("File video sumber sudah tidak ada (kemungkinan sudah dibersihkan). Analisis ulang video.");
   }
@@ -1174,6 +1229,8 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
         else existing.push(nc);
       }
       job.renderedClips = existing;
+      job.fileStatus = "active";
+      job.filesCleanedAt = null;
       job.status = "done";
       job.progress = 100;
       job.stage = `Selesai merender ${newClips.length} klip!`;
@@ -1267,6 +1324,11 @@ const MCP_TOOLS = [
       properties: { jobId: { type: "string" } },
       required: ["jobId"],
     },
+  },
+  {
+    name: "urus_klip_storage",
+    description: "Ringkasan penggunaan penyimpanan file video aktif, jumlah riwayat tersimpan, dan pengaturan retensi auto-hapus (read-only).",
+    inputSchema: { type: "object", properties: {} },
   },
 ];
 
@@ -1373,19 +1435,22 @@ async function handleMcpCall(body) {
       } else if (toolName === "urus_klip_status") {
         const job = jobs.get(args.jobId);
         if (!job) throw new Error(`Job ${args.jobId} tidak ditemukan`);
+        const enriched = enrichJobClipsForResponse(job);
         out = {
-          id: job.id,
-          status: job.status,
-          stage: job.stage,
-          analysisSource: job.analysisSource || job.meta?.analysisSource,
-          error: job.error,
-          meta: job.meta,
-          highlightsCount: (job.highlights || []).length,
-          highlights: (job.highlights || []).map((h) => ({
+          id: enriched.id,
+          status: enriched.status,
+          stage: enriched.stage,
+          fileStatus: enriched.fileStatus,
+          filesCleanedAt: enriched.filesCleanedAt,
+          analysisSource: enriched.analysisSource || enriched.meta?.analysisSource,
+          error: enriched.error,
+          meta: enriched.meta,
+          highlightsCount: (enriched.highlights || []).length,
+          highlights: (enriched.highlights || []).map((h) => ({
             id: h.id, title: h.title, niche: h.niche || "umum", score: h.score, startSec: h.startSec, endSec: h.endSec, reason: h.reason,
           })),
-          renderedClips: job.renderedClips,
-          zipUrl: (job.renderedClips || []).length > 0 ? `${PUBLIC_BASE}/api/jobs/${job.id}/zip` : null,
+          renderedClips: enriched.renderedClips,
+          zipUrl: enriched.zipUrl,
         };
       } else if (toolName === "urus_klip_list") {
         out = Array.from(jobs.values())
@@ -1394,6 +1459,8 @@ async function handleMcpCall(body) {
           .map((j) => ({
             id: j.id,
             status: j.status,
+            fileStatus: j.fileStatus || "active",
+            filesCleanedAt: j.filesCleanedAt || null,
             sourceType: j.sourceType,
             title: j.meta?.title || j.sourceUrl || j.id,
             highlightsCount: (j.highlights || []).length,
@@ -1406,6 +1473,13 @@ async function handleMcpCall(body) {
         fs.rmSync(path.join(JOBS_DIR, args.jobId), { recursive: true, force: true });
         jobs.delete(args.jobId);
         out = { ok: true, deleted: args.jobId };
+      } else if (toolName === "urus_klip_storage") {
+        out = getStorageSummary({
+          jobsDir: JOBS_DIR,
+          settingsPath: RETENTION_SETTINGS_PATH,
+          jobsMap: jobs,
+          nextCleanupAt,
+        });
       } else {
         throw new Error(`Tool tidak dikenal: ${toolName}`);
       }
@@ -1702,7 +1776,67 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, jobId: resData.job.id, status: resData.job.status, job: resData.job });
     }
 
-    // List jobs
+    // Storage & Retention API
+    if (req.method === "GET" && pathname === "/api/storage") {
+      return sendJson(
+        res,
+        200,
+        getStorageSummary({
+          jobsDir: JOBS_DIR,
+          settingsPath: RETENTION_SETTINGS_PATH,
+          jobsMap: jobs,
+          nextCleanupAt,
+        })
+      );
+    }
+
+    if (req.method === "POST" && pathname === "/api/storage/retention") {
+      let body;
+      try {
+        body = await readJsonBody(req, 64 * 1024);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || "Body JSON tidak valid." });
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return sendJson(res, 400, { ok: false, error: "Payload pengaturan retensi tidak valid." });
+      }
+      try {
+        const validDays = validateRetentionDays(body.retentionDays);
+        saveRetentionSettings(RETENTION_SETTINGS_PATH, { retentionDays: validDays });
+        nextCleanupAt = validDays > 0 ? new Date(Date.now() + CLEANUP_INTERVAL_MS).toISOString() : null;
+        const summary = getStorageSummary({
+          jobsDir: JOBS_DIR,
+          settingsPath: RETENTION_SETTINGS_PATH,
+          jobsMap: jobs,
+          nextCleanupAt,
+        });
+        return sendJson(res, 200, summary);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || "Nilai retentionDays tidak valid." });
+      }
+    }
+
+    if (req.method === "POST" && pathname === "/api/storage/cleanup") {
+      try {
+        const result = runRetentionCleanup({
+          jobsDir: JOBS_DIR,
+          settingsPath: RETENTION_SETTINGS_PATH,
+          jobsMap: jobs,
+          manual: true,
+        });
+        const summary = getStorageSummary({
+          jobsDir: JOBS_DIR,
+          settingsPath: RETENTION_SETTINGS_PATH,
+          jobsMap: jobs,
+          nextCleanupAt,
+        });
+        return sendJson(res, 200, { ...result, summary });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: err.message || "Gagal menjalankan pembersihan penyimpanan." });
+      }
+    }
+
+    // List jobs (supports optional ?limit=20&page=1 or ?offset=0)
     if (req.method === "GET" && pathname === "/api/jobs") {
       const list = Array.from(jobs.values())
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
@@ -1710,6 +1844,8 @@ const server = http.createServer(async (req, res) => {
           id: j.id,
           status: j.status,
           stage: j.stage,
+          fileStatus: j.fileStatus || "active",
+          filesCleanedAt: j.filesCleanedAt || null,
           sourceType: j.sourceType,
           sourceUrl: j.sourceUrl,
           focusTopics: j.focusTopics,
@@ -1721,7 +1857,26 @@ const server = http.createServer(async (req, res) => {
           updatedAt: j.updatedAt,
           error: j.error,
         }));
-      return sendJson(res, 200, { ok: true, jobs: list });
+      const paged = paginateJobsList(list, urlObj.searchParams);
+      if (!paged.paginated) {
+        return sendJson(res, 200, {
+          ok: true,
+          jobs: paged.jobs,
+          total: paged.total,
+          hasMore: false,
+          failedCount: paged.failedCount,
+        });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        jobs: paged.jobs,
+        total: paged.total,
+        page: paged.page,
+        limit: paged.limit,
+        offset: paged.offset,
+        hasMore: paged.hasMore,
+        failedCount: paged.failedCount,
+      });
     }
 
     // Bulk delete jobs (registered BEFORE /api/jobs/:id)
@@ -1801,11 +1956,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === "GET") {
         return sendJson(res, 200, {
           ok: true,
-          job: {
-            ...job,
-            sourcePath: undefined,
-            zipUrl: (job.renderedClips || []).length > 0 ? `${PUBLIC_BASE}/api/jobs/${job.id}/zip` : null,
-          },
+          job: enrichJobClipsForResponse(job),
         });
       }
       if (req.method === "DELETE") {
@@ -1819,9 +1970,25 @@ const server = http.createServer(async (req, res) => {
     const clipMatch = pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)\/clips\/([^/]+)$/);
     if (req.method === "GET" && clipMatch) {
       const jobId = clipMatch[1];
-      const fileName = path.basename(decodeURIComponent(clipMatch[2]));
+      let decodedName;
+      try {
+        decodedName = decodeURIComponent(clipMatch[2]);
+      } catch {
+        return sendJson(res, 400, { ok: false, error: "Nama file klip tidak valid." });
+      }
+      const fileName = path.basename(decodedName);
       const filePath = path.join(JOBS_DIR, jobId, "clips", fileName);
-      if (!fs.existsSync(filePath)) return sendJson(res, 404, { ok: false, error: "File klip tidak ditemukan." });
+      if (!fs.existsSync(filePath)) {
+        const job = jobs.get(jobId);
+        if (job && (job.fileStatus === "expired" || Boolean(job.filesCleanedAt))) {
+          return sendJson(res, 410, {
+            ok: false,
+            expired: true,
+            error: "File sudah dibersihkan otomatis, riwayat tetap tersimpan.",
+          });
+        }
+        return sendJson(res, 404, { ok: false, error: "File klip tidak ditemukan." });
+      }
 
       const stat = fs.statSync(filePath);
       const total = stat.size;
@@ -1869,10 +2036,36 @@ const server = http.createServer(async (req, res) => {
     const zipMatch = pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)\/zip$/);
     if (req.method === "GET" && zipMatch) {
       const jobId = zipMatch[1];
+      const job = jobs.get(jobId);
+      if (job && job.fileStatus === "expired") {
+        return sendJson(res, 410, {
+          ok: false,
+          expired: true,
+          error: "File sudah dibersihkan otomatis, riwayat tetap tersimpan.",
+        });
+      }
       const clipsDir = path.join(JOBS_DIR, jobId, "clips");
-      if (!fs.existsSync(clipsDir)) return sendJson(res, 404, { ok: false, error: "Belum ada klip." });
+      if (!fs.existsSync(clipsDir)) {
+        if (job && job.filesCleanedAt) {
+          return sendJson(res, 410, {
+            ok: false,
+            expired: true,
+            error: "File sudah dibersihkan otomatis, riwayat tetap tersimpan.",
+          });
+        }
+        return sendJson(res, 404, { ok: false, error: "Belum ada klip." });
+      }
       const mp4s = fs.readdirSync(clipsDir).filter((f) => f.endsWith(".mp4"));
-      if (mp4s.length === 0) return sendJson(res, 404, { ok: false, error: "Belum ada klip MP4." });
+      if (mp4s.length === 0) {
+        if (job && (job.fileStatus === "expired" || job.filesCleanedAt)) {
+          return sendJson(res, 410, {
+            ok: false,
+            expired: true,
+            error: "File sudah dibersihkan otomatis, riwayat tetap tersimpan.",
+          });
+        }
+        return sendJson(res, 404, { ok: false, error: "Belum ada klip MP4." });
+      }
 
       const zipPath = path.join(JOBS_DIR, jobId, `urus-klip-${jobId}.zip`);
       if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);

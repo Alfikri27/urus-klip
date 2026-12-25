@@ -10,10 +10,14 @@ import {
   clampMusicVolume,
   clampRange,
   formatBytes,
+  formatRetentionRule,
+  formatStorageSize,
   formatTime,
   isDriveUrl,
+  isJobFilesExpired,
   isYouTubeUrl,
   makeManualHighlight,
+  mergeUniqueJobs,
   normalizeAppSettings,
   normalizeMusicDefaults,
   normalizeMusicNiches,
@@ -312,4 +316,37 @@ test("resolveMusicForClip resolves auto_niche, umum fallback, default musicId fa
   assert.equal(rOverride.musicId, "mus-clip");
   assert.equal(rOverride.musicVolume, 31);
   assert.equal(rOverride.source, "manual_override");
+});
+
+test("storage formatting, retention rules, expired job detection, and unique job merge", () => {
+  assert.equal(formatStorageSize(0), "0 MB");
+  assert.equal(formatStorageSize(512), "512 B");
+  assert.equal(formatStorageSize(2048), "2 KB");
+  assert.equal(formatStorageSize(10 * 1024 * 1024), "10.00 MB");
+  assert.equal(formatStorageSize(2.5 * 1024 * 1024 * 1024), "2.50 GB");
+  assert.equal(formatBytes(2.5 * 1024 * 1024 * 1024), "2.50 GB");
+
+  assert.match(formatRetentionRule(7), /7 hari.*catatan riwayat tetap disimpan/i);
+  assert.match(formatRetentionRule(14), /14 hari/i);
+  assert.match(formatRetentionRule(0), /nonaktif/i);
+
+  assert.equal(isJobFilesExpired({ fileStatus: "expired" }), true);
+  assert.equal(isJobFilesExpired({ fileStatus: "active" }), false);
+  assert.equal(isJobFilesExpired(null), false);
+
+  const page1 = [
+    { id: "job-1", status: "done", sourceType: "youtube", createdAt: "2026-12-25T10:00:00Z" },
+    { id: "job-2", status: "done", sourceType: "youtube", createdAt: "2026-12-25T09:00:00Z" },
+  ];
+  const page2 = [
+    { id: "job-2", status: "done", fileStatus: "expired", sourceType: "youtube", createdAt: "2026-12-25T09:00:00Z" },
+    { id: "job-3", status: "error", sourceType: "youtube", createdAt: "2026-12-25T08:00:00Z" },
+  ];
+  const merged = mergeUniqueJobs(page1, page2);
+  assert.equal(merged.length, 3);
+  assert.deepEqual(
+    merged.map((j) => j.id),
+    ["job-1", "job-2", "job-3"],
+  );
+  assert.equal(merged[1].fileStatus, "expired");
 });

@@ -10,6 +10,8 @@ export type TitleSize = "small" | "medium" | "large";
 export type AnalysisSource = "gemini" | "local";
 export type MusicMode = "auto_niche" | "manual";
 export type JobStatus = "analyzing" | "ready" | "rendering" | "done" | "error" | string;
+export type FileStatus = "active" | "expired" | string;
+export type RetentionDays = 0 | 3 | 7 | 14;
 
 export interface AiSettingsStatus {
   ok?: boolean;
@@ -116,6 +118,7 @@ export interface RenderedClip {
   };
   streamUrl: string;
   downloadUrl: string;
+  fileAvailable?: boolean;
 }
 
 export interface JobRecord {
@@ -123,6 +126,8 @@ export interface JobRecord {
   status: JobStatus;
   stage?: string;
   progress?: number;
+  fileStatus?: FileStatus;
+  filesCleanedAt?: string | null;
   sourceType: string;
   sourceUrl?: string;
   focusTopics?: string;
@@ -220,4 +225,44 @@ export interface ConfirmDialogConfig {
   cancelLabel?: string;
   tone?: "danger" | "primary";
   onConfirm: () => Promise<void> | void;
+}
+
+export interface StorageCleanupResult {
+  ok?: boolean;
+  skipped?: boolean;
+  reason?: string;
+  deletedFiles: number;
+  freedBytes: number;
+  freedMB: number;
+  cleanedJobs: number;
+  retentionDaysUsed?: number;
+  manual?: boolean;
+  note?: string;
+  ranAt?: string;
+}
+
+export interface StorageSummary {
+  ok: boolean;
+  activeFileCount: number;
+  activeBytes: number;
+  activeMB: number;
+  historyCount: number;
+  retentionDays: RetentionDays;
+  retentionEnabled: boolean;
+  lastActiveRetentionDays?: number;
+  lastCleanupAt: string | null;
+  lastCleanupResult: StorageCleanupResult | null;
+  nextCleanupAt?: string | null;
+  cleanedJobsCount: number;
+}
+
+export interface JobsPageResponse {
+  ok: boolean;
+  jobs: JobRecord[];
+  total: number;
+  page: number;
+  limit: number;
+  offset?: number;
+  hasMore: boolean;
+  failedCount: number;
 }

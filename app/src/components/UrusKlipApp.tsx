@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { ConfirmModal } from "./ConfirmModal";
 import { CookiesPanel } from "./CookiesPanel";
+import { StoragePanel } from "./StoragePanel";
 import {
   ChipGroup,
   ClipRenderSettings,
@@ -48,12 +49,15 @@ import {
   fetchCookiesStatus,
   fetchHealth,
   fetchMusicLibrary,
+  fetchStorageSummary,
   getJob,
   importMusicUrl,
-  listJobs,
+  listJobsPage,
   renderClips,
+  runStorageCleanup,
   saveAiSettings,
   saveMusicDefaults,
+  updateStorageRetention,
   uploadMusicFile,
   zipUrlFor,
 } from "@/lib/api";
@@ -68,10 +72,14 @@ import {
   cloneBuiltInNiches,
   formatBytes,
   formatDateTime,
+  formatRetentionRule,
+  formatStorageSize,
   formatTime,
   isDriveUrl,
+  isJobFilesExpired,
   isYouTubeUrl,
   makeManualHighlight,
+  mergeUniqueJobs,
   normalizeAppSettings,
   normalizeMusicDefaults,
   normalizeMusicMode,
@@ -107,11 +115,14 @@ import type {
   MusicNicheConfig,
   Quality,
   RenderClipPayload,
+  RetentionDays,
   SourceTab,
+  StorageSummary,
 } from "@/lib/types";
 
 const SETTINGS_KEY = "urus-klip-settings";
 const THEME_KEY = "urus-klip-theme";
+const HISTORY_PAGE_SIZE = 20;
 
 const card = "rounded-2xl border border-[#EADAC9] bg-white shadow-sm dark:border-[#3E2723] dark:bg-[#241713]";
 const inputCls =
@@ -192,9 +203,20 @@ export function UrusKlipApp() {
   const [rendering, setRendering] = useState(false);
 
   const [history, setHistory] = useState<JobRecord[]>([]);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [historyFailedCount, setHistoryFailedCount] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
+  const loadedHistoryPagesRef = useRef(1);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedHistoryIds, setSelectedHistoryIds] = useState<string[]>([]);
+
+  const [storageSummary, setStorageSummary] = useState<StorageSummary | null>(null);
+  const [storageLoading, setStorageLoading] = useState(false);
+  const [storageBusy, setStorageBusy] = useState(false);
+  const [storageNotice, setStorageNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [showTranscript, setShowTranscript] = useState(false);
   const [transcriptQuery, setTranscriptQuery] = useState("");
   const [manualStart, setManualStart] = useState("");
@@ -316,10 +338,45 @@ export function UrusKlipApp() {
     }
   }, [applyMusicDefaultsToState]);
 
+  const refreshStorage = useCallback(async () => {
+    setStorageLoading(true);
+    try {
+      const summary = await fetchStorageSummary();
+      setStorageSummary(summary);
+    } catch {
+      // worker offline atau belum mendukung endpoint storage
+    } finally {
+      setStorageLoading(false);
+    }
+  }, []);
+
   const refreshHistory = useCallback(async () => {
     setHistoryLoading(true);
     try {
-      setHistory(await listJobs());
+      const pagesToFetch = Math.max(1, loadedHistoryPagesRef.current);
+      let merged: JobRecord[] = [];
+      let total = 0;
+      let hasMore = false;
+      let failedCount = 0;
+      let lastLoadedPage = 1;
+
+      for (let p = 1; p <= pagesToFetch; p++) {
+        const res = await listJobsPage(p, HISTORY_PAGE_SIZE);
+        merged = mergeUniqueJobs(merged, res.jobs);
+        total = res.total;
+        hasMore = res.hasMore;
+        failedCount = res.failedCount;
+        lastLoadedPage = p;
+        if (!res.hasMore || res.jobs.length === 0) break;
+      }
+
+      loadedHistoryPagesRef.current = lastLoadedPage;
+      setHistory(merged);
+      setHistoryTotal(total);
+      setHistoryPage(lastLoadedPage);
+      setHistoryHasMore(hasMore);
+      setHistoryFailedCount(failedCount);
+      setSelectedHistoryIds((prev) => prev.filter((id) => merged.some((j) => j.id === id)));
     } catch {
       // worker offline
     } finally {
@@ -327,13 +384,33 @@ export function UrusKlipApp() {
     }
   }, []);
 
+  const loadMoreHistory = async () => {
+    if (historyLoadingMore || !historyHasMore) return;
+    setHistoryLoadingMore(true);
+    try {
+      const nextPage = historyPage + 1;
+      const res = await listJobsPage(nextPage, HISTORY_PAGE_SIZE);
+      setHistory((prev) => mergeUniqueJobs(prev, res.jobs));
+      setHistoryPage(nextPage);
+      loadedHistoryPagesRef.current = nextPage;
+      setHistoryTotal(res.total);
+      setHistoryHasMore(res.hasMore);
+      setHistoryFailedCount(res.failedCount);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Gagal memuat riwayat berikutnya.");
+    } finally {
+      setHistoryLoadingMore(false);
+    }
+  };
+
   useEffect(() => {
     refreshStatus();
     refreshHistory();
     refreshMusic();
+    refreshStorage();
     const t = setInterval(refreshStatus, 30000);
     return () => clearInterval(t);
-  }, [refreshStatus, refreshHistory, refreshMusic]);
+  }, [refreshStatus, refreshHistory, refreshMusic, refreshStorage]);
 
   const toggleTheme = () => {
     const next = !dark;
@@ -358,6 +435,7 @@ export function UrusKlipApp() {
         if (j.status !== "analyzing" && j.status !== "rendering") {
           setRendering(false);
           refreshHistory();
+          refreshStorage();
           if (j.status === "error") setError(j.error || "Proses gagal.");
         }
       } catch {}
@@ -367,7 +445,7 @@ export function UrusKlipApp() {
       cancelled = true;
       clearInterval(t);
     };
-  }, [jobId, jobStatus, refreshHistory]);
+  }, [jobId, jobStatus, refreshHistory, refreshStorage]);
 
   const highlights = useMemo<Highlight[]>(() => [...(job?.highlights || []), ...manualHighlights], [job?.highlights, manualHighlights]);
 
@@ -483,6 +561,7 @@ export function UrusKlipApp() {
           setSelectedHistoryIds((prev) => prev.filter((id) => id !== j.id));
           setNotice("Job berhasil dihapus.");
           refreshHistory();
+          refreshStorage();
         } catch (e) {
           setError(e instanceof Error ? e.message : "Gagal menghapus job.");
           throw e;
@@ -492,6 +571,7 @@ export function UrusKlipApp() {
   };
 
   const failedHistoryJobs = useMemo(() => history.filter((h) => h.status === "error"), [history]);
+  const totalFailedJobs = Math.max(historyFailedCount, failedHistoryJobs.length);
   const selectableHistoryIds = useMemo(
     () => history.filter((h) => h.status !== "analyzing" && h.status !== "rendering").map((h) => h.id),
     [history],
@@ -542,6 +622,7 @@ export function UrusKlipApp() {
         setNotice("Tidak ada job yang dihapus.");
       }
       await refreshHistory();
+      refreshStorage();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Gagal menghapus job.");
       throw e;
@@ -549,15 +630,97 @@ export function UrusKlipApp() {
   };
 
   const askBulkDeleteFailed = () => {
-    const count = failedHistoryJobs.length;
+    const count = totalFailedJobs;
     if (count === 0) return;
     setConfirm({
       title: "Hapus semua job gagal?",
-      message: `Apakah Anda yakin ingin menghapus ${count} job terpilih? Semua file video dan klip di dalamnya akan ikut terhapus.`,
+      message: `Apakah Anda yakin ingin menghapus ${count} job gagal? Semua file video dan klip di dalamnya akan ikut terhapus.`,
       cancelLabel: "Batal",
       confirmLabel: "Hapus",
       tone: "danger",
       onConfirm: () => runBulkDelete({ status: "error" }),
+    });
+  };
+
+  const askSaveRetention = (days: RetentionDays) => {
+    const ruleDesc = formatRetentionRule(days);
+    setConfirm({
+      title: "Simpan pengaturan retensi?",
+      message: `Apakah Anda yakin ingin menyimpan pengaturan retensi? ${ruleDesc}.`,
+      cancelLabel: "Batal",
+      confirmLabel: "Ya, Simpan",
+      tone: "primary",
+      onConfirm: async () => {
+        setStorageBusy(true);
+        setStorageNotice(null);
+        try {
+          const updated = await updateStorageRetention(days);
+          setStorageSummary(updated);
+          const msg =
+            updated.retentionDays > 0
+              ? `Pengaturan retensi disimpan: auto-hapus file video setelah ${updated.retentionDays} hari.`
+              : "Pengaturan retensi disimpan: auto-hapus dinonaktifkan.";
+          setStorageNotice({ tone: "ok", text: msg });
+          setNotice(msg);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "Gagal menyimpan pengaturan retensi.";
+          setStorageNotice({ tone: "err", text: msg });
+          throw e;
+        } finally {
+          setStorageBusy(false);
+        }
+      },
+    });
+  };
+
+  const askCleanupStorageNow = () => {
+    const daysHint =
+      storageSummary && storageSummary.retentionDays > 0
+        ? storageSummary.retentionDays
+        : storageSummary?.lastActiveRetentionDays || 7;
+    const extraInfo =
+      storageSummary && storageSummary.retentionDays === 0
+        ? `Auto-hapus sedang nonaktif, pembersihan manual akan memakai batas ${daysHint} hari. Catatan riwayat teks tetap disimpan.`
+        : `File video yang lebih lama dari ${daysHint} hari akan dihapus, sedangkan catatan riwayat teks tetap disimpan.`;
+    setConfirm({
+      title: "Bersihkan file video lama sekarang?",
+      message: `Apakah Anda yakin ingin menghapus file video lama? ${extraInfo}`,
+      cancelLabel: "Batal",
+      confirmLabel: "Ya, Bersihkan",
+      tone: "danger",
+      onConfirm: async () => {
+        setStorageBusy(true);
+        setStorageNotice(null);
+        try {
+          const res = await runStorageCleanup();
+          if (res.summary) {
+            setStorageSummary(res.summary);
+          } else {
+            await refreshStorage();
+          }
+          await refreshHistory();
+          if (job?.id) {
+            try {
+              const freshJob = await getJob(job.id);
+              setJob(freshJob);
+            } catch {
+              // abaikan bila job sudah dihapus
+            }
+          }
+          const summaryMsg =
+            res.deletedFiles > 0
+              ? `Pembersihan selesai: ${res.deletedFiles} file dihapus, hemat ${formatStorageSize(res.freedBytes)} (${res.cleanedJobs} job dibersihkan).`
+              : `Tidak ada file video lama yang melewati batas ${res.retentionDaysUsed ?? daysHint} hari.`;
+          setStorageNotice({ tone: "ok", text: summaryMsg });
+          setNotice(summaryMsg);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "Gagal membersihkan file video lama.";
+          setStorageNotice({ tone: "err", text: msg });
+          throw e;
+        } finally {
+          setStorageBusy(false);
+        }
+      },
     });
   };
 
@@ -946,6 +1109,8 @@ export function UrusKlipApp() {
   const jobProgress = Math.max(0, Math.min(100, Math.round(Number(job?.progress ?? 0) || 0)));
   const canEdit = job && (job.status === "ready" || job.status === "done" || (job.status === "error" && (job.highlights || []).length > 0));
   const rendered = job?.renderedClips || [];
+  const jobFilesExpired = isJobFilesExpired(job);
+  const anyRenderedClipAvailable = !jobFilesExpired && rendered.some((c) => c.fileAvailable !== false);
   const hasGeminiKey = Boolean(aiSettings?.hasGeminiKey);
   const jobAnalysisSource = job?.analysisSource || job?.meta?.analysisSource;
 
@@ -1329,7 +1494,15 @@ export function UrusKlipApp() {
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {jobFilesExpired && (
+                <span
+                  data-testid="job-expired-badge"
+                  className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
+                >
+                  File dibersihkan (riwayat tersimpan)
+                </span>
+              )}
               <span
                 className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
                   job.status === "error"
@@ -1346,6 +1519,19 @@ export function UrusKlipApp() {
               </button>
             </div>
           </div>
+
+          {jobFilesExpired && (
+            <div
+              data-testid="job-expired-notice"
+              className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-200"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="min-w-0 break-words">
+                File video mentah &amp; klip untuk job ini sudah dibersihkan otomatis
+                {job.filesCleanedAt ? ` pada ${formatDateTime(job.filesCleanedAt)}` : ""}. Catatan riwayat teks, transkrip, dan daftar klip tetap tersimpan.
+              </span>
+            </div>
+          )}
 
           {processing && (
             <div className="mt-4 rounded-xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C]">
@@ -1599,7 +1785,8 @@ export function UrusKlipApp() {
                         <button
                           type="button"
                           onClick={() => doRender([h.id])}
-                          disabled={rendering || Boolean(processing)}
+                          disabled={rendering || Boolean(processing) || jobFilesExpired}
+                          title={jobFilesExpired ? "File video sumber sudah dibersihkan otomatis" : undefined}
                           className="inline-flex items-center gap-1.5 rounded-xl bg-[#3E2723] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#241713] disabled:opacity-50"
                         >
                           <Clapperboard className="h-3.5 w-3.5" /> Render Klip Ini
@@ -1729,7 +1916,8 @@ export function UrusKlipApp() {
                 <button
                   type="button"
                   onClick={() => doRender(selectedIds)}
-                  disabled={rendering || Boolean(processing) || selectedIds.length === 0}
+                  disabled={rendering || Boolean(processing) || selectedIds.length === 0 || jobFilesExpired}
+                  title={jobFilesExpired ? "File video sumber sudah dibersihkan otomatis" : undefined}
                   className={btnPrimary}
                 >
                   {rendering || job.status === "rendering" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Clapperboard className="h-4 w-4" />}
@@ -1795,64 +1983,120 @@ export function UrusKlipApp() {
                 <h4 className="flex items-center gap-2 text-base font-bold">
                   <CheckCircle2 className="h-4 w-4 text-emerald-600" /> Hasil Klip ({rendered.length})
                 </h4>
-                <a href={job.zipUrl || zipUrlFor(job.id)} className={btnGhost} download>
-                  <Download className="h-4 w-4" /> Download Semua (ZIP)
-                </a>
+                {anyRenderedClipAvailable ? (
+                  <a href={job.zipUrl || zipUrlFor(job.id)} className={btnGhost} download>
+                    <Download className="h-4 w-4" /> Download Semua (ZIP)
+                  </a>
+                ) : (
+                  <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                    File dibersihkan (riwayat tersimpan)
+                  </span>
+                )}
               </div>
               <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {rendered.map((c) => (
-                  <div key={c.fileName} className="rounded-2xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C]">
-                    <div className="flex justify-center overflow-hidden rounded-xl bg-black">
-                      <video
-                        src={c.streamUrl}
-                        poster={c.thumbnailUrl}
-                        controls
-                        playsInline
-                        preload="metadata"
-                        className="max-h-[420px] w-full object-contain"
-                      />
-                    </div>
-                    <p className="mt-2 line-clamp-2 text-sm font-semibold">{c.title}</p>
-                    <div className="mt-1.5 flex flex-wrap gap-1 text-[11px]">
-                      <span className="rounded-md bg-[#F5ECE3] px-1.5 py-0.5 dark:bg-[#3E2723]">{c.ratio}</span>
-                      <span className="rounded-md bg-[#F5ECE3] px-1.5 py-0.5 dark:bg-[#3E2723]">
-                        {c.width}×{c.height}
-                      </span>
-                      <span className="rounded-md bg-[#F5ECE3] px-1.5 py-0.5 dark:bg-[#3E2723]">{Math.round(c.durationSec)}d</span>
-                      <span className="rounded-md bg-[#F5ECE3] px-1.5 py-0.5 dark:bg-[#3E2723]">{formatBytes(c.sizeBytes)}</span>
-                      {c.tracking?.mode && (
+                {rendered.map((c) => {
+                  const clipExpired = jobFilesExpired || c.fileAvailable === false;
+                  return (
+                    <div key={c.fileName} className="rounded-2xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C]">
+                      {clipExpired ? (
+                        c.thumbnailUrl ? (
+                          <div className="relative flex justify-center overflow-hidden rounded-xl bg-black/90">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={c.thumbnailUrl}
+                              alt={c.title}
+                              className="max-h-[320px] w-full object-contain opacity-75"
+                            />
+                            <span className="absolute bottom-2 left-2 right-2 rounded-lg bg-black/75 px-2.5 py-1 text-center text-[11px] font-medium text-amber-200">
+                              File dibersihkan (riwayat tersimpan)
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="flex min-h-[120px] flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#D7B48C] bg-[#F5ECE3]/70 p-4 text-center dark:border-[#533B32] dark:bg-[#241713]">
+                            <FileVideo className="h-6 w-6 text-[#A66E43]" />
+                            <span className="text-xs font-semibold text-[#6D4C41] dark:text-[#D7B48C]">
+                              File dibersihkan (riwayat tersimpan)
+                            </span>
+                          </div>
+                        )
+                      ) : (
+                        <div className="flex justify-center overflow-hidden rounded-xl bg-black">
+                          <video
+                            src={c.streamUrl}
+                            poster={c.thumbnailUrl}
+                            controls
+                            playsInline
+                            preload="metadata"
+                            className="max-h-[420px] w-full object-contain"
+                          />
+                        </div>
+                      )}
+                      <p className="mt-2 line-clamp-2 text-sm font-semibold">{c.title}</p>
+                      <div className="mt-1.5 flex flex-wrap gap-1 text-[11px]">
+                        <span className="rounded-md bg-[#F5ECE3] px-1.5 py-0.5 dark:bg-[#3E2723]">{c.ratio}</span>
                         <span className="rounded-md bg-[#F5ECE3] px-1.5 py-0.5 dark:bg-[#3E2723]">
-                          Wajah {c.tracking.facesDetectedFrames ?? 0}/{c.tracking.totalSampledFrames ?? 0} frame
+                          {c.width}×{c.height}
                         </span>
+                        <span className="rounded-md bg-[#F5ECE3] px-1.5 py-0.5 dark:bg-[#3E2723]">{Math.round(c.durationSec)}d</span>
+                        <span className="rounded-md bg-[#F5ECE3] px-1.5 py-0.5 dark:bg-[#3E2723]">{formatBytes(c.sizeBytes)}</span>
+                        {c.tracking?.mode && (
+                          <span className="rounded-md bg-[#F5ECE3] px-1.5 py-0.5 dark:bg-[#3E2723]">
+                            Wajah {c.tracking.facesDetectedFrames ?? 0}/{c.tracking.totalSampledFrames ?? 0} frame
+                          </span>
+                        )}
+                      </div>
+                      {clipExpired ? (
+                        <p className="mt-3 rounded-xl border border-[#EADAC9] bg-white px-3 py-2 text-xs leading-relaxed text-[#6D4C41] dark:border-[#533B32] dark:bg-[#241713] dark:text-[#D7B48C]">
+                          File sudah dibersihkan otomatis, riwayat tetap tersimpan.
+                        </p>
+                      ) : (
+                        <a href={c.downloadUrl} download className={`${btnPrimary} mt-3 w-full`}>
+                          <Download className="h-4 w-4" /> Download MP4
+                        </a>
                       )}
                     </div>
-                    <a href={c.downloadUrl} download className={`${btnPrimary} mt-3 w-full`}>
-                      <Download className="h-4 w-4" /> Download MP4
-                    </a>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
         </section>
       )}
 
+      {/* Storage panel */}
+      <StoragePanel
+        summary={storageSummary}
+        loading={storageLoading}
+        busy={storageBusy}
+        notice={storageNotice}
+        onRefresh={refreshStorage}
+        onSaveRetention={askSaveRetention}
+        onCleanupNow={askCleanupStorageNow}
+      />
+
       {/* History */}
       <section className={`${card} mt-5 p-4 sm:p-5`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="flex items-center gap-2 text-base font-bold">
-            <History className="h-4 w-4 shrink-0 text-[#A66E43]" /> Riwayat Job
-          </h3>
+          <div className="min-w-0">
+            <h3 className="flex items-center gap-2 text-base font-bold">
+              <History className="h-4 w-4 shrink-0 text-[#A66E43]" /> Riwayat Job
+            </h3>
+            {historyTotal > 0 && (
+              <p data-testid="history-count-info" className="mt-0.5 text-xs text-[#6D4C41] dark:text-[#D7B48C]">
+                Menampilkan {history.length} dari {historyTotal}
+              </p>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            {failedHistoryJobs.length > 0 && (
+            {totalFailedJobs > 0 && (
               <button
                 type="button"
                 data-testid="bulk-delete-failed"
                 onClick={askBulkDeleteFailed}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
+                className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
               >
                 <Trash2 className="h-3.5 w-3.5 shrink-0" />
-                <span>Hapus Gagal ({failedHistoryJobs.length})</span>
+                <span>Hapus Gagal ({totalFailedJobs})</span>
               </button>
             )}
             {history.length > 0 && (
@@ -1861,7 +2105,7 @@ export function UrusKlipApp() {
                 data-testid="bulk-select-toggle"
                 aria-pressed={selectMode}
                 onClick={toggleSelectMode}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
                   selectMode
                     ? "border-[#6D4C41] bg-[#6D4C41] text-white hover:bg-[#3E2723]"
                     : "border-[#EADAC9] bg-white text-[#3E2723] hover:bg-[#F5ECE3] dark:border-[#533B32] dark:bg-[#241713] dark:text-[#FBF8F4] dark:hover:bg-[#3E2723]"
@@ -1871,7 +2115,7 @@ export function UrusKlipApp() {
                 <span>{selectMode ? "Selesai" : "Pilih Banyak"}</span>
               </button>
             )}
-            <button type="button" onClick={refreshHistory} className={`${btnGhost} px-2.5 py-1.5 text-xs`}>
+            <button type="button" onClick={refreshHistory} className={`${btnGhost} min-h-[36px] px-2.5 py-1.5 text-xs`}>
               <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${historyLoading ? "animate-spin" : ""}`} />
               <span>Muat ulang</span>
             </button>
@@ -1906,47 +2150,77 @@ export function UrusKlipApp() {
         {history.length === 0 ? (
           <p className="mt-3 text-sm text-[#6D4C41] dark:text-[#D7B48C]">Belum ada riwayat. Mulai analisis video pertamamu!</p>
         ) : (
-          <ul className="mt-3 divide-y divide-[#EADAC9] dark:divide-[#3E2723]">
-            {history.map((h) => {
-              const isActive = h.status === "analyzing" || h.status === "rendering";
-              const checked = validSelectedIds.includes(h.id);
-              return (
-                <li key={h.id} className="flex items-center gap-2 py-2.5">
-                  {selectMode && (
-                    <input
-                      type="checkbox"
-                      data-testid={`history-checkbox-${h.id}`}
-                      aria-label={`Pilih job ${h.meta?.title || h.id}`}
-                      disabled={isActive}
-                      checked={checked}
-                      onChange={() => toggleSelectHistoryItem(h.id)}
-                      title={isActive ? "Job sedang diproses dan tidak bisa dihapus" : undefined}
-                      className="h-4 w-4 shrink-0 cursor-pointer accent-[#6D4C41] disabled:cursor-not-allowed disabled:opacity-40"
-                    />
-                  )}
-                  <button type="button" onClick={() => openJob(h.id)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
-                    {h.meta?.thumbnail ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={h.meta.thumbnail} alt="" className="h-10 w-16 shrink-0 rounded-md object-cover" />
-                    ) : (
-                      <div className="flex h-10 w-16 shrink-0 items-center justify-center rounded-md bg-[#F5ECE3] dark:bg-[#3E2723]">
-                        <FileVideo className="h-4 w-4 text-[#A66E43]" />
-                      </div>
+          <>
+            <ul className="mt-3 divide-y divide-[#EADAC9] dark:divide-[#3E2723]">
+              {history.map((h) => {
+                const isActive = h.status === "analyzing" || h.status === "rendering";
+                const checked = validSelectedIds.includes(h.id);
+                const expired = isJobFilesExpired(h);
+                return (
+                  <li key={h.id} className="flex items-center gap-2 py-2.5">
+                    {selectMode && (
+                      <input
+                        type="checkbox"
+                        data-testid={`history-checkbox-${h.id}`}
+                        aria-label={`Pilih job ${h.meta?.title || h.id}`}
+                        disabled={isActive}
+                        checked={checked}
+                        onChange={() => toggleSelectHistoryItem(h.id)}
+                        title={isActive ? "Job sedang diproses dan tidak bisa dihapus" : undefined}
+                        className="h-4 w-4 shrink-0 cursor-pointer accent-[#6D4C41] disabled:cursor-not-allowed disabled:opacity-40"
+                      />
                     )}
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold">{h.meta?.title || h.sourceUrl || h.id}</p>
-                      <p className="truncate text-xs text-[#6D4C41] dark:text-[#D7B48C]">
-                        {statusLabel(h.status)} · {h.highlightsCount ?? 0} rekomendasi · {h.renderedCount ?? 0} klip · {formatDateTime(h.createdAt)}
-                      </p>
-                    </div>
+                    <button type="button" onClick={() => openJob(h.id)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                      {h.meta?.thumbnail ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={h.meta.thumbnail} alt="" className="h-10 w-16 shrink-0 rounded-md object-cover" />
+                      ) : (
+                        <div className="flex h-10 w-16 shrink-0 items-center justify-center rounded-md bg-[#F5ECE3] dark:bg-[#3E2723]">
+                          <FileVideo className="h-4 w-4 text-[#A66E43]" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold">{h.meta?.title || h.sourceUrl || h.id}</p>
+                        <p className="truncate text-xs text-[#6D4C41] dark:text-[#D7B48C]">
+                          {statusLabel(h.status)} · {h.highlightsCount ?? 0} rekomendasi · {h.renderedCount ?? 0} klip · {formatDateTime(h.createdAt)}
+                        </p>
+                        {expired && (
+                          <span
+                            data-testid={`history-expired-${h.id}`}
+                            className="mt-1 inline-block max-w-full truncate rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
+                          >
+                            File dibersihkan (riwayat tersimpan)
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                    <button type="button" aria-label={`Hapus ${h.id}`} onClick={() => askDeleteJob(h)} className="shrink-0 rounded-lg p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40">
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            {(historyTotal > 0 || historyHasMore) && (
+              <div className="mt-3 flex flex-col items-center justify-between gap-2 border-t border-[#EADAC9] pt-3 sm:flex-row dark:border-[#3E2723]">
+                <p className="text-xs text-[#6D4C41] dark:text-[#D7B48C]">
+                  Menampilkan {history.length} dari {historyTotal || history.length}
+                </p>
+                {historyHasMore && (
+                  <button
+                    type="button"
+                    data-testid="history-load-more"
+                    disabled={historyLoadingMore}
+                    onClick={loadMoreHistory}
+                    className={`${btnGhost} min-h-[40px] w-full px-4 py-2 text-xs font-semibold sm:w-auto`}
+                  >
+                    {historyLoadingMore ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                    <span>{historyLoadingMore ? "Memuat..." : "Muat Lebih Banyak"}</span>
                   </button>
-                  <button type="button" aria-label={`Hapus ${h.id}`} onClick={() => askDeleteJob(h)} className="shrink-0 rounded-lg p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40">
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                )}
+              </div>
+            )}
+          </>
         )}
       </section>
 

@@ -2,11 +2,15 @@ import type {
   AiSettingsStatus,
   CookiesStatus,
   JobRecord,
+  JobsPageResponse,
   MusicDefaults,
   MusicItem,
   MusicLibraryResponse,
   RenderClipPayload,
+  RetentionDays,
   SourceTab,
+  StorageCleanupResult,
+  StorageSummary,
 } from "./types";
 
 export const DEFAULT_WORKER_URL = "https://klip-api.sabaksentral.com";
@@ -173,6 +177,53 @@ export async function listJobs(): Promise<JobRecord[]> {
   const res = await fetch(`${getWorkerUrl()}/api/jobs`, { cache: "no-store" });
   const data = await parseJson<{ ok: boolean; jobs: JobRecord[] }>(res);
   return data.jobs || [];
+}
+
+export async function listJobsPage(page = 1, limit = 20): Promise<JobsPageResponse> {
+  const safePage = Math.max(1, Math.floor(page) || 1);
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit) || 20));
+  const res = await fetch(`${getWorkerUrl()}/api/jobs?limit=${safeLimit}&page=${safePage}`, { cache: "no-store" });
+  const data = await parseJson<Partial<JobsPageResponse> & { ok: boolean; jobs?: JobRecord[] }>(res);
+  const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+  const total = typeof data.total === "number" ? data.total : jobs.length;
+  const failedCount =
+    typeof data.failedCount === "number"
+      ? data.failedCount
+      : jobs.filter((j) => j.status === "error").length;
+  const hasMore = typeof data.hasMore === "boolean" ? data.hasMore : safePage * safeLimit < total;
+  return {
+    ok: true,
+    jobs,
+    total,
+    page: typeof data.page === "number" ? data.page : safePage,
+    limit: typeof data.limit === "number" ? data.limit : safeLimit,
+    offset: typeof data.offset === "number" ? data.offset : (safePage - 1) * safeLimit,
+    hasMore,
+    failedCount,
+  };
+}
+
+export async function fetchStorageSummary(): Promise<StorageSummary> {
+  const res = await fetch(`${getWorkerUrl()}/api/storage`, { cache: "no-store" });
+  return parseJson<StorageSummary>(res);
+}
+
+export async function updateStorageRetention(retentionDays: RetentionDays): Promise<StorageSummary> {
+  const res = await fetch(`${getWorkerUrl()}/api/storage/retention`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ retentionDays }),
+  });
+  return parseJson<StorageSummary>(res);
+}
+
+export async function runStorageCleanup(): Promise<StorageCleanupResult & { summary?: StorageSummary }> {
+  const res = await fetch(`${getWorkerUrl()}/api/storage/cleanup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  return parseJson<StorageCleanupResult & { summary?: StorageSummary }>(res);
 }
 
 export async function getJob(jobId: string): Promise<JobRecord> {

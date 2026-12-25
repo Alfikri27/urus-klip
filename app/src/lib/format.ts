@@ -2,10 +2,12 @@ import type {
   AppSettings,
   ClipSettings,
   Highlight,
+  JobRecord,
   MusicDefaults,
   MusicItem,
   MusicMode,
   MusicNicheConfig,
+  RetentionDays,
   SubtitleLine,
   TitleFormat,
   TitleSize,
@@ -511,7 +513,62 @@ export function formatBytes(bytes: number | undefined | null): string {
   const b = Number(bytes) || 0;
   if (b < 1024) return `${b} B`;
   if (b < 1024 * 1024) return `${(b / 1024).toFixed(0)} KB`;
-  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export const RETENTION_OPTIONS: readonly { value: RetentionDays; label: string; shortLabel: string }[] = [
+  { value: 3, label: "3 hari", shortLabel: "3 hari" },
+  { value: 7, label: "7 hari", shortLabel: "7 hari" },
+  { value: 14, label: "14 hari", shortLabel: "14 hari" },
+  { value: 0, label: "Nonaktif", shortLabel: "Nonaktif" },
+];
+
+export function formatStorageSize(bytes: number | undefined | null): string {
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b === 0) return "0 MB";
+  const gb = 1024 * 1024 * 1024;
+  if (b >= gb) return `${(b / gb).toFixed(2)} GB`;
+  const mb = 1024 * 1024;
+  if (b >= mb) return `${(b / mb).toFixed(2)} MB`;
+  if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+  return `${b} B`;
+}
+
+export function formatRetentionRule(retentionDays: number | undefined | null): string {
+  const d = Number(retentionDays);
+  if (!Number.isFinite(d) || d <= 0) {
+    return "Auto-hapus nonaktif; file video disimpan hingga dihapus manual dan catatan riwayat tetap disimpan";
+  }
+  return `Auto-hapus file video setelah ${Math.round(d)} hari; catatan riwayat tetap disimpan`;
+}
+
+export function isJobFilesExpired(job: Pick<JobRecord, "fileStatus"> | null | undefined): boolean {
+  return Boolean(job && job.fileStatus === "expired");
+}
+
+export function mergeUniqueJobs(existing: JobRecord[], incoming: JobRecord[]): JobRecord[] {
+  const out: JobRecord[] = [];
+  const indexById = new Map<string, number>();
+  for (const item of existing) {
+    if (!item || !item.id) continue;
+    if (indexById.has(item.id)) {
+      out[indexById.get(item.id)!] = item;
+    } else {
+      indexById.set(item.id, out.length);
+      out.push(item);
+    }
+  }
+  for (const item of incoming) {
+    if (!item || !item.id) continue;
+    if (indexById.has(item.id)) {
+      out[indexById.get(item.id)!] = item;
+    } else {
+      indexById.set(item.id, out.length);
+      out.push(item);
+    }
+  }
+  return out;
 }
 
 export function formatDateTime(iso: string | undefined | null): string {
