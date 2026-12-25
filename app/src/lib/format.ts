@@ -1,10 +1,18 @@
-import type { AppSettings, ClipSettings, Highlight, SubtitleLine, TitleFormat, TranscriptSegment } from "./types";
+import type { AppSettings, ClipSettings, Highlight, SubtitleLine, TitleFormat, TitleSize, TranscriptSegment } from "./types";
 
 export const DEFAULT_TITLE_ACCENTS: Record<TitleFormat, string> = {
   bottom_white_card: "#C81E1E",
   top_quote: "#FFD600",
   none: "#C81E1E",
 };
+
+export const VALID_TITLE_SIZES: readonly TitleSize[] = ["small", "medium", "large"];
+
+export function normalizeTitleSize(raw: unknown): TitleSize {
+  return typeof raw === "string" && (VALID_TITLE_SIZES as readonly string[]).includes(raw)
+    ? (raw as TitleSize)
+    : "medium";
+}
 
 export const DEFAULT_SETTINGS: AppSettings = {
   targetDuration: 60,
@@ -20,6 +28,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   subtitlePosition: "bottom",
   showTitle: true,
   titleFormat: "bottom_white_card",
+  titleSize: "medium",
   titleBgColor: "#FFFFFF",
   titleTextColor: "#111111",
   titleAccentColor: "#C81E1E",
@@ -39,16 +48,18 @@ export function normalizeAppSettings(raw: Partial<AppSettings> | null | undefine
     titleFormat = raw?.showTitle === false ? "none" : "bottom_white_card";
   }
   const showTitle = titleFormat !== "none";
-  const titleBgColor =
-    !raw?.titleFormat && merged.titleBgColor?.toUpperCase() === "#FFF6E0"
-      ? "#FFFFFF"
-      : merged.titleBgColor || "#FFFFFF";
+  const rawBg = typeof merged.titleBgColor === "string" ? merged.titleBgColor.trim() : "";
+  const upperBg = rawBg.toUpperCase();
+  const isLegacyBannerBg = !raw?.titleFormat && (upperBg === "#FFF6E0" || upperBg === "#FFD600");
+  const titleBgColor = !rawBg || isLegacyBannerBg ? "#FFFFFF" : rawBg;
   const titleAccentColor = merged.titleAccentColor || resolveDefaultAccentColor(titleFormat);
+  const titleSize = normalizeTitleSize(raw?.titleSize ?? merged.titleSize);
   const frameEnabled = raw?.frameEnabled !== undefined ? Boolean(raw.frameEnabled) : true;
   const frameColor = merged.frameColor || "#047857";
   return {
     ...merged,
     titleFormat,
+    titleSize,
     showTitle,
     titleBgColor,
     titleTextColor: merged.titleTextColor || "#111111",
@@ -69,7 +80,9 @@ export function switchTitleFormat(settings: ClipSettings, nextFormat: TitleForma
   return {
     ...settings,
     titleFormat: nextFormat,
+    titleSize: normalizeTitleSize(settings.titleSize),
     showTitle: nextFormat !== "none",
+    titleBgColor: settings.titleBgColor || "#FFFFFF",
     titleAccentColor: nextAccent,
   };
 }

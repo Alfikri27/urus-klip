@@ -56,6 +56,7 @@ import {
   isYouTubeUrl,
   makeManualHighlight,
   normalizeAppSettings,
+  normalizeTitleSize,
   parseTime,
   scoreTone,
   statusLabel,
@@ -108,6 +109,7 @@ function pickClipSettings(s: AppSettings): ClipSettings {
     subtitlePosition: s.subtitlePosition,
     showTitle: s.titleFormat !== "none",
     titleFormat: s.titleFormat || "bottom_white_card",
+    titleSize: normalizeTitleSize(s.titleSize),
     titleBgColor: s.titleBgColor || "#FFFFFF",
     titleTextColor: s.titleTextColor || "#111111",
     titleAccentColor: s.titleAccentColor || (s.titleFormat === "top_quote" ? "#FFD600" : "#C81E1E"),
@@ -532,6 +534,7 @@ export function UrusKlipApp() {
       customSubtitles: d.subtitles,
       ...d.settings,
       titleFormat,
+      titleSize: normalizeTitleSize(d.settings.titleSize),
       showTitle,
       showTitleOverlay: showTitle,
       titleBgColor: d.settings.titleBgColor || "#FFFFFF",
@@ -1411,7 +1414,7 @@ export function UrusKlipApp() {
             role="dialog"
             aria-modal="true"
             aria-label="Pengaturan default"
-            className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-t-3xl border border-[#EADAC9] bg-white p-5 shadow-2xl sm:rounded-3xl dark:border-[#533B32] dark:bg-[#241713]"
+            className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl border border-[#EADAC9] bg-white p-5 shadow-2xl sm:rounded-3xl dark:border-[#533B32] dark:bg-[#241713]"
             onClick={(e) => e.stopPropagation()}
           >
             <h2 className="flex items-center gap-2 text-lg font-semibold">

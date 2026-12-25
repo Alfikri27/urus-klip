@@ -6,6 +6,7 @@ export type SubtitleStyle = "kasual" | "hijau" | "tegas" | "minimal";
 export type SubtitleSize = "sm" | "md" | "lg";
 export type SubtitlePosition = "bottom" | "middle";
 export type TitleFormat = "bottom_white_card" | "top_quote" | "none";
+export type TitleSize = "small" | "medium" | "large";
 export type JobStatus = "analyzing" | "ready" | "rendering" | "done" | "error" | string;
 
 export interface SubtitleWord { start: number; end: number; word: string }
@@ -51,6 +52,7 @@ export interface RenderedClip {
   thumbnailUrl?: string;
   title: string;
   titleFormat?: TitleFormat | string;
+  titleSize?: TitleSize | string;
   frameEnabled?: boolean;
   frameColor?: string;
   startSec: number;
@@ -106,6 +108,7 @@ export interface ClipSettings {
   subtitlePosition: SubtitlePosition;
   showTitle: boolean;
   titleFormat: TitleFormat;
+  titleSize: TitleSize;
   titleBgColor: string;
   titleTextColor: string;
   titleAccentColor: string;
@@ -131,6 +134,7 @@ export interface RenderClipPayload {
   showTitle: boolean;
   showTitleOverlay?: boolean;
   titleFormat: TitleFormat;
+  titleSize?: TitleSize;
   titleBgColor?: string;
   titleTextColor?: string;
   titleAccentColor?: string;

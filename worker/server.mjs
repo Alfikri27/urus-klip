@@ -336,6 +336,7 @@ function applyProgress(job, pct, stage) {
 }
 
 const VALID_TITLE_FORMATS = new Set(["bottom_white_card", "top_quote", "none"]);
+const VALID_TITLE_SIZES = new Set(["small", "medium", "large"]);
 
 function normalizeRenderClip(clip) {
   const c = clip && typeof clip === "object" ? { ...clip } : {};
@@ -353,6 +354,9 @@ function normalizeRenderClip(clip) {
   if (rawShow === false && !c.titleFormat) {
     titleFormat = "none";
   }
+  const titleSize = typeof c.titleSize === "string" && VALID_TITLE_SIZES.has(c.titleSize)
+    ? c.titleSize
+    : "medium";
   const showTitle = titleFormat !== "none";
   const defaultAccent = titleFormat === "top_quote" ? "#FFD600" : "#C81E1E";
   return {
@@ -360,6 +364,7 @@ function normalizeRenderClip(clip) {
     showTitle,
     showTitleOverlay: showTitle,
     titleFormat,
+    titleSize,
     titleBgColor: c.titleBgColor || "#FFFFFF",
     titleTextColor: c.titleTextColor || "#111111",
     titleAccentColor: c.titleAccentColor || defaultAccent,
@@ -551,6 +556,7 @@ const MCP_TOOLS = [
         subtitleStyle: { type: "string", enum: ["hijau", "kasual", "tegas", "minimal"], description: "Gaya subtitle (default hijau)" },
         showTitle: { type: "boolean", description: "Tampilkan judul overlay di video (default true)" },
         titleFormat: { type: "string", enum: ["bottom_white_card", "top_quote", "none"], description: "Format judul (default bottom_white_card)" },
+        titleSize: { type: "string", enum: ["small", "medium", "large"], description: "Ukuran judul (default medium)" },
         titleBgColor: { type: "string", description: "Warna latar kotak judul hex (default #FFFFFF)" },
         titleTextColor: { type: "string", description: "Warna teks utama judul hex (default #111111)" },
         titleAccentColor: { type: "string", description: "Warna aksen/badge kutip hex (default #C81E1E / #FFD600)" },
@@ -658,6 +664,7 @@ async function handleMcpCall(body) {
             customTitle: args.customTitle || "",
             showTitle: args.showTitle !== false,
             titleFormat: args.titleFormat || (args.showTitle === false ? "none" : "bottom_white_card"),
+            titleSize: args.titleSize || "medium",
             titleBgColor: args.titleBgColor || "#FFFFFF",
             titleTextColor: args.titleTextColor || "#111111",
             titleAccentColor: args.titleAccentColor,

@@ -41,6 +41,13 @@ MONTSERRAT_EXTRABOLD_CANDIDATES = ["Montserrat-ExtraBold.ttf", "Poppins-ExtraBol
 
 VALID_TITLE_FORMATS = ("bottom_white_card", "top_quote", "none")
 DEFAULT_TITLE_FORMAT = "bottom_white_card"
+VALID_TITLE_SIZES = ("small", "medium", "large")
+DEFAULT_TITLE_SIZE = "medium"
+TITLE_SIZE_SCALE = {
+    "small": 0.78,
+    "medium": 1.0,
+    "large": 1.24,
+}
 DEFAULT_FRAME_COLOR = "#047857"
 DEFAULT_TITLE_BG_COLOR = "#FFFFFF"
 DEFAULT_TITLE_TEXT_COLOR = "#111111"
@@ -488,7 +495,283 @@ def download_gdrive(url: str, job_dir: Path) -> tuple[Path, dict]:
     return final_path, {"title": "Video Google Drive", "sourceUrl": url}
 
 
+MUSIC_SYMBOL_RE = re.compile(r"[\u2669-\u266F\U0001F3B5\U0001F3B6\U0001F3BC]+")
+
+NON_SPEECH_PHRASES = (
+    "tepuk tangan", "bertepuk tangan", "menghela napas", "hela napas",
+    "tanpa suara", "tidak terdengar", "tak terdengar", "tidak jelas", "tak jelas",
+    "efek suara", "bahasa asing", "tidak diketahui", "langkah kaki",
+    "musik latar", "musik intro", "musik outro", "musik pembuka", "musik penutup",
+    "musik ceria", "musik sedih", "musik dramatis", "musik lembut",
+    "tertawa kecil", "tertawa keras", "tertawa bersama", "tertawa terbahak",
+    "sambil tertawa", "sambil menangis", "sambil tersenyum",
+    "blank audio", "no audio", "sound effect", "sound effects",
+    "clears throat", "clearing throat", "throat clearing", "heavy breathing",
+    "foreign language", "speaking foreign", "audio cuts out",
+    "background music", "upbeat music", "soft music", "dramatic music",
+    "music playing", "playing music", "phone ringing", "crowd cheering",
+    "audience laughing", "audience cheering", "audience applauding",
+    "dog barking", "car horn", "door slams", "door opens", "door closes",
+    "loud laughter", "light laughter", "soft laughter", "nervous laughter",
+    "deep breath", "sighs heavily", "chuckles softly",
+)
+
+NON_SPEECH_PREFIX_RE = re.compile(
+    r"^(?:suara|bunyi|efek suara|sfx|musik|lagu|tertawa|tawa|ketawa|tepuk tangan|"
+    r"sambil tertawa|sambil menangis|sound of|sounds of|sound|music|laughter|"
+    r"laughing|applause|crowd|audience)\b",
+    re.IGNORECASE,
+)
+
+NON_SPEECH_CORE_WORDS = {
+    # Indonesian
+    "tertawa", "tawa", "ketawa", "ngakak", "terkekeh", "cekikikan",
+    "musik", "lagu", "instrumen", "instrumental", "nyanyi", "bernyanyi", "menyanyi",
+    "bersenandung", "senandung", "backsound", "bgm", "jingle", "intro", "outro",
+    "sorak", "sorakan", "bersorak", "teriak", "teriakan", "berteriak",
+    "batuk", "bersin", "mendesah", "desahan", "menangis", "tangis", "tangisan",
+    "isak", "terisak", "menjerit", "jeritan", "menguap", "berbisik", "bisikan",
+    "bergumam", "gumaman", "mendengus", "mendengkur", "cegukan", "berdeham",
+    "berdehem", "dehaman", "hening", "senyap", "jeda", "diam", "sfx", "bel",
+    "dering", "klakson", "sirine", "ketukan", "ledakan", "tembakan", "petir",
+    "guntur", "statis", "noise", "bising", "gaduh", "riuh", "bip", "beep",
+    "sensor", "disensor", "asing", "hahaha", "haha", "hehe", "hehehe",
+    "wkwk", "wkwkwk", "gubrak", "brak", "prok",
+    # English
+    "laughter", "laugh", "laughs", "laughing", "chuckle", "chuckles", "chuckling",
+    "giggle", "giggles", "giggling", "snicker", "snickers", "cackle", "chortle",
+    "music", "singing", "song", "humming", "hum", "whistling", "whistle",
+    "applause", "applauding", "clapping", "claps", "clap", "cheering", "cheers",
+    "cheer", "booing", "boos", "shouting", "yelling", "screaming", "scream",
+    "cough", "coughs", "coughing", "sneeze", "sneezes", "sneezing", "sigh",
+    "sighs", "sighing", "gasp", "gasps", "gasping", "groan", "groans", "moan",
+    "yawn", "yawning", "sniff", "sniffle", "sniffling", "sniffles", "snort",
+    "cry", "crying", "sobbing", "sobs", "weeping", "whisper", "whispering",
+    "whispers", "mumbling", "mumbles", "murmuring", "panting", "breathing",
+    "exhales", "inhales", "silence", "silent", "pause", "blank_audio", "inaudible",
+    "unintelligible", "indistinct", "crosstalk", "overlapping", "foreign", "static",
+    "buzz", "buzzing", "bleep", "ringing", "chime", "alarm", "siren", "knock",
+    "knocking", "footsteps", "clicking", "click", "crash", "explosion", "gunshot",
+    "thunder", "barking", "meowing", "censored", "whoosh", "boom", "ding",
+}
+
+NON_SPEECH_MODIFIERS = {
+    "kecil", "keras", "pelan", "lembut", "panjang", "singkat", "sebentar",
+    "bersama", "ramai", "meriah", "latar", "belakang", "pembuka", "penutup",
+    "ceria", "sedih", "tegang", "dramatis", "santai", "sambil", "dengan",
+    "di", "dari", "yang", "dan", "lagi", "masih", "berhenti", "berlanjut",
+    "mulai", "selesai", "penonton", "hadirin", "semua", "orang", "terbahak",
+    "bahak", "ringan", "berat", "dalam", "loud", "soft", "softly", "light",
+    "lightly", "quiet", "quietly", "upbeat", "slow", "fast", "dramatic",
+    "sad", "happy", "background", "playing", "plays", "fades", "fading",
+    "continues", "stops", "starts", "in", "the", "and", "of", "with",
+    "audience", "crowd", "all", "people", "nervous", "brief", "long",
+    "heavy", "deep", "faint", "distant", "muffled", "offscreen",
+}
+
+SPOKEN_BRACKET_GUARD_WORDS = {
+    "aku", "saya", "gue", "gua", "kamu", "lu", "lo", "kita", "kami", "anda",
+    "mereka", "dia", "kalian", "karena", "kalau", "kalo", "tapi", "sebab",
+    "misalnya", "contohnya", "artinya", "maksudnya", "sekitar", "kurang", "lebih",
+    "i", "you", "we", "they", "he", "she", "because", "means", "example",
+}
+
+
+def _is_non_speech_cue(inner: str, bracket_type: str = "[") -> bool:
+    """Deteksi apakah isi tanda kurung [...] atau (...) merupakan keterangan non-ucapan."""
+    raw = MUSIC_SYMBOL_RE.sub(" ", inner or "")
+    s_clean = re.sub(r"[_\-\s.,:;!?~*/\\]+", " ", raw).strip().lower()
+    if not s_clean:
+        return True
+    words = s_clean.split()
+    if len(words) <= 6 and any(ph in s_clean for ph in NON_SPEECH_PHRASES):
+        return True
+    if len(words) <= 6 and NON_SPEECH_PREFIX_RE.match(s_clean):
+        return True
+    has_core = any(w in NON_SPEECH_CORE_WORDS for w in words)
+    if has_core:
+        if bracket_type == "[":
+            return True
+        # Untuk kurung bulat (...), hanya buang bila benar-benar tag non-ucapan, bukan kalimat ucapan biasa
+        if len(words) <= 4 and all(w in NON_SPEECH_CORE_WORDS or w in NON_SPEECH_MODIFIERS for w in words):
+            return True
+    if bracket_type == "[" and 1 <= len(words) <= 5:
+        if not any(w in SPOKEN_BRACKET_GUARD_WORDS for w in words):
+            return True
+    return False
+
+
+def strip_non_speech_tags(text: str) -> str:
+    """
+    Hapus tag non-ucapan ([Tertawa], [Musik], [Tepuk tangan], (tertawa), (musik), simbol nada ♪♫, dll)
+    tanpa merusak teks ucapan biasa yang kebetulan memakai tanda kurung.
+    """
+    if not text:
+        return ""
+    s = str(text)
+    had_leading_tag = False
+
+    # 1. Hapus simbol nada musik
+    if MUSIC_SYMBOL_RE.search(s):
+        if re.match(r"^\s*[\u2669-\u266F\U0001F3B5\U0001F3B6\U0001F3BC]+", s):
+            had_leading_tag = True
+        s = MUSIC_SYMBOL_RE.sub(" ", s)
+
+    # 2. Hapus tag kurung siku ganda [[...]] & tunggal [...] non-ucapan
+    def _repl_square(m: re.Match) -> str:
+        nonlocal had_leading_tag
+        if _is_non_speech_cue(m.group(1), "["):
+            if m.start() == 0 or not s[: m.start()].strip():
+                had_leading_tag = True
+            return " "
+        return m.group(0)
+
+    s = re.sub(r"\[\[([^\[\]]*)\]\]", _repl_square, s)
+    s = re.sub(r"\[([^\[\]]*)\]", _repl_square, s)
+
+    # 3. Hapus tag kurung bulat (...) khusus keterangan non-ucapan saja
+    def _repl_paren(m: re.Match) -> str:
+        nonlocal had_leading_tag
+        if _is_non_speech_cue(m.group(1), "("):
+            if m.start() == 0 or not s[: m.start()].strip():
+                had_leading_tag = True
+            return " "
+        return m.group(0)
+
+    s = re.sub(r"\(([^()]*)\)", _repl_paren, s)
+
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\s+([,.;:!?])", r"\1", s)
+    if had_leading_tag:
+        s = re.sub(r"^[,;:\-–—]+\s*", "", s).strip()
+    # Jika tersisa tanda baca/simbol kosong tanpa karakter alfanumerik -> kosong
+    if not re.search(r"[a-zA-Z0-9\u00C0-\u024F]", s):
+        return ""
+    return s
+
+
+def _clean_word_items(words: list, word_key: str = "word") -> list:
+    """Bersihkan daftar token kata dari tag non-ucapan (termasuk tag multi-token seperti '[Tepuk' + 'tangan]')."""
+    if not words:
+        return []
+    cleaned = []
+    i = 0
+    n = len(words)
+    while i < n:
+        item = words[i]
+        raw_w = str(item.get(word_key) or "").strip()
+        if not raw_w:
+            i += 1
+            continue
+        matched_span = False
+        for opener, closer in (("[", "]"), ("(", ")")):
+            pos_open = raw_w.find(opener)
+            if pos_open != -1 and closer not in raw_w[pos_open + 1 :]:
+                max_j = min(n, i + 8)
+                for j in range(i + 1, max_j):
+                    jw = str(words[j].get(word_key) or "").strip()
+                    if closer in jw:
+                        combined = " ".join(str(words[k].get(word_key) or "").strip() for k in range(i, j + 1))
+                        combined_norm = re.sub(r"\s+", " ", combined).strip()
+                        stripped = strip_non_speech_tags(combined_norm)
+                        if stripped != combined_norm:
+                            if stripped:
+                                parts = stripped.split()
+                                st = float(words[i].get("start", 0.0))
+                                en = float(words[j].get("end", st + 0.2))
+                                if "end" in words[i]:
+                                    for pw in _split_words_proportional(stripped, st, max(en, st + 0.05)):
+                                        cleaned.append({**item, word_key: pw["word"], "start": pw["start"], "end": pw["end"]})
+                                else:
+                                    step = max(0.05, (en - st) / max(1, len(parts)))
+                                    for pi, p in enumerate(parts):
+                                        cleaned.append({**item, word_key: p, "start": round(st + pi * step, 2)})
+                            i = j + 1
+                            matched_span = True
+                        break
+                if matched_span:
+                    break
+        if matched_span:
+            continue
+
+        sw = strip_non_speech_tags(raw_w)
+        if not sw:
+            i += 1
+            continue
+        parts = sw.split()
+        if len(parts) == 1:
+            new_item = dict(item)
+            new_item[word_key] = parts[0]
+            cleaned.append(new_item)
+        else:
+            st = float(item.get("start", 0.0))
+            if "end" in item:
+                en = max(float(item.get("end", st + 0.2)), st + 0.05)
+                for pw in _split_words_proportional(sw, st, en):
+                    cleaned.append({**item, word_key: pw["word"], "start": pw["start"], "end": pw["end"]})
+            else:
+                for p in parts:
+                    cleaned.append({**item, word_key: p})
+        i += 1
+    return cleaned
+
+
+def sanitize_subtitle_entries(subtitles: list) -> list:
+    """Bersihkan daftar baris subtitle (termasuk customSubtitles) dan buang baris yang menjadi kosong."""
+    out = []
+    for s in subtitles or []:
+        if not isinstance(s, dict):
+            continue
+        txt = strip_non_speech_tags(s.get("text") or "")
+        if not txt:
+            continue
+        item = dict(s)
+        item["text"] = txt
+        if isinstance(s.get("words"), list):
+            cw = _clean_word_items(s["words"], word_key="word")
+            if cw:
+                item["words"] = cw
+            else:
+                item.pop("words", None)
+        out.append(item)
+    return out
+
+
+def sanitize_transcript_segments(segments: list) -> list:
+    """Bersihkan segmen transkrip dari tag non-ucapan dan buang segmen kosong."""
+    out = []
+    for seg in segments or []:
+        if not isinstance(seg, dict):
+            continue
+        cw = _clean_word_items(seg.get("words") or [], word_key="word") if isinstance(seg.get("words"), list) else []
+        txt = strip_non_speech_tags(seg.get("text") or "")
+        if not txt and cw:
+            txt = strip_non_speech_tags(" ".join(w["word"] for w in cw))
+        if not txt:
+            continue
+        item = dict(seg)
+        item["id"] = len(out) + 1
+        item["text"] = txt
+        if cw:
+            item["words"] = cw
+        elif "words" in item:
+            item["words"] = []
+        out.append(item)
+    return out
+
+
 def _clean_caption_text(t: str) -> str:
+    import html
+
+    t = re.sub(r"<[^>]+>", "", t or "")
+    t = html.unescape(t)
+    t = t.replace("\u200b", "").replace("\xa0", " ")
+    t = re.sub(r"\s+", " ", t).strip()
+    return strip_non_speech_tags(t)
+
+
+def _clean_caption_raw(t: str) -> str:
+    """Bersihkan markup HTML/whitespace tanpa membuang kurung agar tag multi-segmen json3 bisa dideteksi."""
     import html
 
     t = re.sub(r"<[^>]+>", "", t or "")
@@ -512,7 +795,7 @@ def _parse_json3(path: Path) -> list:
         has_offsets = any("tOffsetMs" in s for s in segs[1:])
         if has_offsets or len(segs) > 1:
             for s in segs:
-                txt = _clean_caption_text(s.get("utf8", ""))
+                txt = _clean_caption_raw(s.get("utf8", ""))
                 if not txt:
                     continue
                 st = (t0 + float(s.get("tOffsetMs") or 0)) / 1000.0
@@ -523,6 +806,7 @@ def _parse_json3(path: Path) -> list:
                 plain_events.append({"start": t0 / 1000.0, "end": (t0 + dur) / 1000.0, "text": txt})
     if words:
         words.sort(key=lambda w: w["start"])
+        words = _clean_word_items(words, word_key="text")
         out_words = []
         for i, w in enumerate(words):
             nxt = words[i + 1]["start"] if i + 1 < len(words) else w["start"] + 1.5
@@ -744,11 +1028,12 @@ def transcribe_video(video_path: Path, language: str = "auto", model_name: str =
                         "end": round(float(w.end), 2),
                         "word": txt,
                     })
-        text = (seg.text or "").strip()
+            words = _clean_word_items(words, word_key="word")
+        text = strip_non_speech_tags((seg.text or "").strip())
         if not text:
             continue
         segments.append({
-            "id": idx + 1,
+            "id": len(segments) + 1,
             "start": round(float(seg.start), 2),
             "end": round(float(seg.end), 2),
             "text": text,
@@ -811,7 +1096,53 @@ DANGLING_START_WORDS = {
     "dan", "atau", "tapi", "tetapi", "namun", "karena", "sehingga", "makanya", "maka", "lalu",
     "terus", "trus", "yang", "padahal", "kalau", "nah", "jadi", "ya", "kan", "eh", "e", "ee",
     "em", "hmm", "anu", "oh", "ah", "oke", "ok", "sih", "nih", "tuh", "dong", "lho", "gitu",
+    "sebenernya", "sebenarnya", "emang", "memang", "hanya", "cuma", "cuman", "kayak",
 }
+MID_CLAUSE_FILLERS = {
+    "e", "ee", "eee", "eh", "ehh", "em", "emm", "hm", "hmm", "mmm",
+    "uh", "uhh", "um", "umm", "oh", "ohh", "ah", "ahh",
+    "anu", "sih", "nih", "tuh", "tu", "ni", "dong", "lho", "loh", "deh",
+    "aja", "ya", "yah", "iya", "kan", "gitu", "nah", "kok", "mah", "kek",
+    "terus", "trus", "hanya", "cuma", "cuman", "kayak", "kayaknya", "banget", "bgt",
+    "yaudah",
+}
+KAYA_KEEP_PREV = {"orang", "makin", "semakin", "lebih", "jadi", "menjadi", "sangat", "super", "terlalu", "paling"}
+KAYA_KEEP_NEXT = {"raya", "mendadak", "protein", "serat", "vitamin", "nutrisi", "manfaat", "gizi", "mineral", "antioksidan", "omega", "kalsium", "zat"}
+JADI_KEEP_PREV = {"bisa", "dapat", "tidak", "tak", "jangan", "akan", "mau", "ingin", "sudah", "telah", "belum", "harus", "wajib"}
+SPOKEN_NYA_ROOTS = {
+    "tidur", "makan", "minum", "kerja", "modal", "harga", "omzet", "untung", "rugi",
+    "gaji", "uang", "waktu", "biaya", "hasil", "risiko", "dampak", "efek", "stres",
+    "gula", "lemak", "kalori", "protein", "berat", "tubuh", "badan", "otak", "jantung",
+    "kulit", "rambut", "mata", "darah", "tekanan", "suhu", "usia", "umur", "jarak",
+    "durasi", "porsi", "dosis", "target", "nilai", "skor", "kualitas", "performa",
+    "penjualan", "pembeli", "pelanggan", "bisnis", "usaha", "produk", "stok", "pasar",
+    "tren", "iklan", "konten", "video", "suara", "gambar", "layar", "baterai", "sinyal",
+    "koneksi", "olahraga", "istirahat", "fokus", "konsentrasi", "imun", "energi",
+}
+HEADLINE_OPENERS = {
+    "rahasia", "fakta", "bahaya", "dampak", "risiko", "cara", "tips", "trik", "strategi",
+    "solusi", "kesalahan", "penyebab", "akibat", "alasan", "kunci", "kuncinya", "kenapa",
+    "mengapa", "bagaimana", "berapa", "siapa", "kapan", "jangan", "wajib", "harus",
+    "ternyata", "inilah", "begini", "waspada", "penting", "hati-hati", "stop", "cukup",
+    "pahami", "kenali", "bongkar", "terungkap", "terbongkar", "pembersihan",
+}
+PROBLEM_SIGNALS = {
+    "kurang", "buruk", "rusak", "sakit", "stres", "lelah", "lemah", "turun", "anjlok",
+    "rugi", "gagal", "salah", "telat", "parah", "berlebih", "berlebihan", "habis",
+    "bocor", "bangkrut", "drop", "kacau", "fatal", "berbahaya", "bisulan", "radang",
+    "infeksi", "insomnia", "begadang", "diabetes", "kanker", "obesitas", "penyakit",
+    "kecanduan", "keracunan",
+}
+HABIT_HEALTH_SUBJECTS = {
+    "tidur", "makan", "minum", "begadang", "stres", "gula", "lemak", "garam", "kalori",
+    "olahraga", "istirahat", "kerja", "darah", "kolesterol", "rokok", "kopi", "kafein",
+    "puasa", "diet", "tubuh", "badan", "otak", "jantung",
+}
+RANGE_UNITS = (
+    "jam|menit|detik|hari|minggu|bulan|tahun|kali|orang|persen|%|"
+    "ribu|juta|miliar|milyar|triliun|ribuan|jutaan|gr|gram|kg|mg|ml|liter|"
+    "cm|km|meter|rupiah|rp|gelas|porsi|butir|sendok|kotak|buah|pcs|langkah|poin|tahap"
+)
 SLANG_REPLACEMENTS = {
     "gimana": "bagaimana",
     "nggak": "tidak",
@@ -820,11 +1151,8 @@ SLANG_REPLACEMENTS = {
     "ga": "tidak",
     "biar": "agar",
     "bikin": "membuat",
-    "banget": "sangat",
     "dikit": "sedikit",
     "udah": "sudah",
-    "cuman": "hanya",
-    "cuma": "hanya",
     "sebenernya": "sebenarnya",
     "emangnya": "memangnya",
     "emang": "memang",
@@ -903,14 +1231,114 @@ def _sentence_case(s: str) -> str:
     return " ".join(out)
 
 
+def _parse_num_token(tok: str) -> float | None:
+    try:
+        return float(tok.replace(",", "."))
+    except Exception:
+        return None
+
+
+def _normalize_number_ranges(text: str) -> str:
+    """Rapikan rentang angka termasuk urutan terbalik, mis. '3 sampai 2 jam' -> '2-3 jam'."""
+    s = text or ""
+
+    def _fmt_range(a_str: str, b_str: str, unit: str | None, swap_if_desc: bool) -> str:
+        va = _parse_num_token(a_str)
+        vb = _parse_num_token(b_str)
+        lo_s, hi_s = a_str, b_str
+        if swap_if_desc and va is not None and vb is not None and va > vb and vb > 0:
+            lo_s, hi_s = b_str, a_str
+        return f"{lo_s}-{hi_s} {unit}" if unit else f"{lo_s}-{hi_s}"
+
+    # 1. Pola dengan satuan berulang: "3 jam sampai 2 jam" -> "2-3 jam"
+    def _repl_dup_unit(m: re.Match) -> str:
+        a, u1, b, u2 = m.group(1), m.group(2), m.group(3), m.group(4)
+        if u1.lower() != u2.lower():
+            return m.group(0)
+        return _fmt_range(a, b, u1, swap_if_desc=True)
+
+    s = re.sub(
+        rf"(?i)\b(\d+(?:[.,]\d+)?)\s*({RANGE_UNITS})\s*(?:sampai(?:\s+dengan)?|sampe|hingga|s/d|sd)\s*(\d+(?:[.,]\d+)?)\s*({RANGE_UNITS})\b",
+        _repl_dup_unit,
+        s,
+    )
+
+    # 2. Pola "3 sampai 2 jam" / "3 hingga 2 hari" / "2 sampai 3 jam"
+    def _repl_sampai(m: re.Match) -> str:
+        prefix = s[max(0, m.start() - 24) : m.start()].lower()
+        is_drop = bool(re.search(r"\b(?:dari|turun|jatuh|anjlok|berkurang|mundur|hitung)\s*$", prefix))
+        a, b, unit = m.group(1), m.group(2), m.group(3)
+        return _fmt_range(a, b, unit, swap_if_desc=not is_drop)
+
+    s = re.sub(
+        rf"(?i)\b(\d+(?:[.,]\d+)?)\s*(?:sampai(?:\s+dengan)?|sampe|hingga|s/d|sd)\s*(\d+(?:[.,]\d+)?)(?:\s+({RANGE_UNITS})\b)?",
+        _repl_sampai,
+        s,
+    )
+
+    # 3. Pola tanda hubung terbalik yang diikuti satuan: "3-2 jam" -> "2-3 jam"
+    def _repl_dash_unit(m: re.Match) -> str:
+        prefix = s[max(0, m.start() - 24) : m.start()].lower()
+        is_score_or_drop = bool(re.search(r"\b(?:skor|menang|kalah|babak|dari|turun|jatuh|anjlok)\s*$", prefix))
+        a, b, unit = m.group(1), m.group(2), m.group(3)
+        return _fmt_range(a, b, unit, swap_if_desc=not is_score_or_drop)
+
+    s = re.sub(
+        rf"(?i)\b(\d+(?:[.,]\d+)?)\s*[-–—]\s*(\d+(?:[.,]\d+)?)\s+({RANGE_UNITS})\b",
+        _repl_dash_unit,
+        s,
+    )
+    return s
+
+
+def _polish_headline_words(words: list[str], is_q: bool) -> list[str]:
+    """Rapikan struktur frasa inti menjadi headline Indonesia yang natural (4-8 kata)."""
+    if not words:
+        return words
+    out: list[str] = []
+    for w in words:
+        if out and _norm_word(out[-1]) == _norm_word(w):
+            continue
+        out.append(w)
+
+    # Normalisasi akhiran lisan '-nya' pada kata topik pembuka: "Tidurnya kurang" -> "Tidur kurang"
+    if len(out) >= 2:
+        first_norm = _norm_word(out[0])
+        if first_norm.endswith("nya") and len(first_norm) > 5:
+            root = first_norm[:-3]
+            if root in SPOKEN_NYA_ROOTS:
+                punct = out[0][len(out[0].rstrip(".,!?")) :]
+                out[0] = (root[0].upper() + root[1:] if out[0][:1].isupper() else root) + punct
+
+    # Jika klausa pendek (3-5 kata) berupa fakta masalah/kebiasaan mentah tanpa kata pembuka hook,
+    # beri bingkai editorial tajam yang natural (mis. "Bahaya tidur kurang 2-3 jam")
+    if not is_q and 3 <= len(out) <= 5:
+        first_norm = _norm_word(out[0])
+        norms = [_norm_word(w) for w in out]
+        if first_norm not in HEADLINE_OPENERS:
+            has_problem = any(nm in PROBLEM_SIGNALS for nm in norms)
+            if has_problem and first_norm in HABIT_HEALTH_SUBJECTS:
+                if not out[0].isupper():
+                    out[0] = out[0][0].lower() + out[0][1:]
+                out = ["Bahaya"] + out
+            elif len(out) == 3 and (any(re.search(r"\d", w) for w in out) or any(nm in IMPACT_WORDS for nm in norms)):
+                if not out[0].isupper():
+                    out[0] = out[0][0].lower() + out[0][1:]
+                out = ["Fakta"] + out
+    return out
+
+
 def _clean_clause_text(raw: str) -> tuple[str, bool]:
-    """Bersihkan 1 klausa dari filler percakapan, sapaan, dan slang mentah. Return (cleaned, is_question)."""
-    s = re.sub(r"\[[^\]]*\]", " ", raw or "")
+    """Bersihkan 1 klausa dari tag non-ucapan, filler percakapan, sapaan, dan rentang angka terbalik."""
+    s = strip_non_speech_tags(raw or "")
     s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return "", False
     is_q = "?" in s
     s = _strip_vocatives(s)
     for pat in FILLER_PHRASES:
         s = re.sub(pat, " ", s, flags=re.IGNORECASE)
+    s = _normalize_number_ranges(s)
     s = re.sub(r"\s+", " ", s).strip(" ,.;:-")
     s = _strip_vocatives(s)
 
@@ -918,7 +1346,7 @@ def _clean_clause_text(raw: str) -> tuple[str, bool]:
     m_kg = re.match(r"(?i)^(?:kalau|kalo)\s+(.+?)\s+(?:gimana|bagaimana)\s*\??$", s)
     if m_kg:
         topic = _strip_vocatives(m_kg.group(1)).strip(" ,.?!")
-        topic_words = [w for w in topic.split() if _norm_word(w) not in (FILLER_WORDS | VOCATIVE_WORDS)]
+        topic_words = [w for w in topic.split() if _norm_word(w) not in (FILLER_WORDS | VOCATIVE_WORDS | MID_CLAUSE_FILLERS)]
         if 1 <= len(topic_words) <= 4:
             s = f"Bagaimana cara mengatasi {' '.join(topic_words)}?"
             is_q = True
@@ -926,14 +1354,24 @@ def _clean_clause_text(raw: str) -> tuple[str, bool]:
             s = f"Bagaimana jika {' '.join(topic_words)}?"
             is_q = True
 
-    # Normalisasi token slang & hapus filler sisipan
+    # Normalisasi token slang & hapus filler lisan bertele-tele
+    raw_tokens = s.split()
     tokens = []
-    for tok in s.split():
+    for idx, tok in enumerate(raw_tokens):
         norm = _norm_word(tok)
         if not norm:
             continue
-        if norm in {"e", "ee", "eee", "eh", "ehh", "em", "emm", "hm", "hmm", "mmm", "uh", "um", "anu", "sih", "nih", "tuh", "dong", "lho", "loh", "deh", "aja", "ya", "yah", "kan", "gitu", "nah"}:
+        if norm in MID_CLAUSE_FILLERS:
             continue
+        if norm == "kaya":
+            prev_n = _norm_word(raw_tokens[idx - 1]) if idx > 0 else ""
+            next_n = _norm_word(raw_tokens[idx + 1]) if idx + 1 < len(raw_tokens) else ""
+            if prev_n not in KAYA_KEEP_PREV and next_n not in KAYA_KEEP_NEXT:
+                continue
+        if norm == "jadi":
+            prev_n = _norm_word(tokens[-1]) if tokens else ""
+            if not tokens or prev_n not in JADI_KEEP_PREV:
+                continue
         if norm in VOCATIVE_WORDS and (not tokens or tok.endswith(",") or tok.endswith("?")):
             continue
         if norm in SLANG_REPLACEMENTS:
@@ -942,6 +1380,7 @@ def _clean_clause_text(raw: str) -> tuple[str, bool]:
         tokens.append(tok)
 
     tokens = _strip_edge_fillers(tokens)
+    tokens = _polish_headline_words(tokens, is_q)
     cleaned = " ".join(tokens).strip(" ,.;:-")
     cleaned = re.sub(r"\s+([?!,.])", r"\1", cleaned)
     if is_q and cleaned and not cleaned.endswith("?"):
@@ -949,11 +1388,11 @@ def _clean_clause_text(raw: str) -> tuple[str, bool]:
     return cleaned, is_q
 
 
-def _compress_to_word_limit(words: list[str], is_q: bool, min_words: int = 4, max_words: int = 9) -> list[str]:
+def _compress_to_word_limit(words: list[str], is_q: bool, min_words: int = 4, max_words: int = 8) -> list[str]:
     words = list(words)
     if len(words) > max_words:
         # Tahap 1: buang kata pengisi rendah nilai di tengah kalimat
-        low_val = {"itu", "ini", "kayak", "kaya", "sebenarnya", "memang", "banget", "sangat", "cukup", "agak", "lumayan", "juga", "pun", "lagi"}
+        low_val = {"itu", "ini", "kayak", "kaya", "sebenarnya", "memang", "banget", "sangat", "cukup", "agak", "lumayan", "juga", "pun", "lagi", "terus", "hanya", "cuma", "gitu", "tuh", "sih"}
         pruned = []
         for idx, w in enumerate(words):
             if len(words) - (idx - len(pruned)) > max_words and 0 < idx < len(words) - 1 and _norm_word(w) in low_val:
@@ -974,16 +1413,127 @@ def _compress_to_word_limit(words: list[str], is_q: bool, min_words: int = 4, ma
     return words
 
 
-def make_hook_title(text: str, source_title: str = "") -> str:
-    """Generator judul hook tajam 4-9 kata tanpa filler mentah atau potongan transkrip."""
-    raw = re.sub(r"\[[^\]]*\]", " ", text or "")
+def _detect_available_llm_provider() -> dict | None:
+    """
+    Cek apakah ada endpoint/key LLM yang SUDAH tersedia di environment (tanpa mencetak nilai secret).
+    Return dict konfigurasi provider atau None jika tidak ada.
+    """
+    custom_key = (os.environ.get("URUS_KLIP_LLM_API_KEY") or "").strip()
+    custom_url = (os.environ.get("URUS_KLIP_LLM_ENDPOINT") or "").strip()
+    if custom_key and custom_url:
+        return {
+            "kind": "openai_compat",
+            "url": custom_url,
+            "api_key": custom_key,
+            "model": (os.environ.get("URUS_KLIP_LLM_MODEL") or "gpt-4o-mini").strip(),
+        }
+    for env_name, url, default_model in (
+        ("OPENAI_API_KEY", "https://api.openai.com/v1/chat/completions", "gpt-4o-mini"),
+        ("GROQ_API_KEY", "https://api.groq.com/openai/v1/chat/completions", "llama-3.1-8b-instant"),
+        ("DEEPSEEK_API_KEY", "https://api.deepseek.com/chat/completions", "deepseek-chat"),
+        ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1/chat/completions", "openai/gpt-4o-mini"),
+    ):
+        key = (os.environ.get(env_name) or "").strip()
+        if key:
+            return {"kind": "openai_compat", "url": url, "api_key": key, "model": default_model}
+    gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if gemini_key:
+        return {
+            "kind": "gemini",
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+            "api_key": gemini_key,
+            "model": "gemini-2.0-flash",
+        }
+    return None
+
+
+def _try_llm_hook_title(text: str, source_title: str = "") -> str | None:
+    """
+    Opsional: gunakan LLM bila endpoint/key sudah tersedia di environment.
+    Jika tidak tersedia atau gagal, selalu return None tanpa error dan tanpa memanggil layanan luar.
+    """
+    prov = _detect_available_llm_provider()
+    if not prov:
+        return None
+    import urllib.request
+
+    snippet = strip_non_speech_tags(text or "")[:600].strip()
+    if not snippet:
+        return None
+    prompt = (
+        "Buat 1 judul hook editorial Bahasa Indonesia yang tajam, natural, dan menarik "
+        "(4-8 kata) dari potongan transkrip berikut. Tandai 2-3 kata paling penting dengan *...*. "
+        "Jangan menyalin kata filler lisan (terus, hanya, kayak, gitu, tuh, sih, banget, kan, e, nah). "
+        "Balas HANYA judulnya saja tanpa tanda kutip.\n"
+        f"Judul video: {source_title[:120]}\n"
+        f"Transkrip: {snippet}"
+    )
+    try:
+        if prov["kind"] == "openai_compat":
+            payload = json.dumps({
+                "model": prov["model"],
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.3,
+                "max_tokens": 48,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                prov["url"],
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {prov['api_key']}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            cand = str(((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+        else:
+            payload = json.dumps({
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.3, "maxOutputTokens": 48},
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                prov["url"],
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": prov["api_key"],
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            parts = (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])
+            cand = str(parts[0].get("text") or "")
+
+        cand = strip_non_speech_tags(cand.splitlines()[0] if cand.strip() else "")
+        cand = cand.strip(" \"'“”‘’.-")
+        cand = _normalize_number_ranges(cand)
+        words = cand.split()
+        if 4 <= len(words) <= 8:
+            return cand
+    except Exception:
+        return None
+    return None
+
+
+def make_hook_title(text: str, source_title: str = "", use_llm: bool = True) -> str:
+    """Generator judul hook tajam 4-8 kata tanpa filler mentah, tag non-ucapan, atau potongan transkrip."""
+    raw = strip_non_speech_tags(text or "")
     raw = re.sub(r"\s+", " ", raw).strip()
-    src_title_clean = re.sub(r"\s+", " ", source_title or "").strip()
+    src_title_clean = strip_non_speech_tags(source_title or "")
+    src_title_clean = re.sub(r"\s+", " ", src_title_clean).strip()
     src_keywords = {
         _norm_word(w)
         for w in src_title_clean.split()
         if len(_norm_word(w)) >= 4 and _norm_word(w) not in ACCENT_STOPWORDS
     }
+
+    if use_llm and raw:
+        llm_title = _try_llm_hook_title(raw, source_title=src_title_clean)
+        if llm_title:
+            return llm_title
 
     if not raw:
         if src_title_clean:
@@ -1004,7 +1554,7 @@ def make_hook_title(text: str, source_title: str = "") -> str:
         if words:
             candidates.append((i, words, is_q, sent))
         # Evaluasi sub-klausa jika kalimat panjang dipisahkan koma/titik koma
-        if len(words) > 10:
+        if len(words) > 9:
             for sub in re.split(r"[,;—–]+", sent):
                 sc, sq = _clean_clause_text(sub)
                 sw = sc.split()
@@ -1030,7 +1580,7 @@ def make_hook_title(text: str, source_title: str = "") -> str:
         low_str = " ".join(low_words)
 
         sc = 0.0
-        if 4 <= n <= 9:
+        if 4 <= n <= 8:
             sc += 7.0
         elif n == 3:
             sc += 1.0
@@ -1048,7 +1598,7 @@ def make_hook_title(text: str, source_title: str = "") -> str:
 
         if is_q and n >= 4:
             sc += 4.0
-        if re.search(r"\b\d+\b", low_str):
+        if re.search(r"\b\d+(?:-\d+)?\b", low_str):
             sc += 3.5
         sc += 2.2 * sum(1 for kw in TITLE_KEYWORDS if kw in low_words or (" " in kw and kw in low_str))
         sc += 2.0 * sum(1 for kw in IMPACT_WORDS if kw in low_words)
@@ -1074,7 +1624,7 @@ def make_hook_title(text: str, source_title: str = "") -> str:
             if len(words) >= 4 and len(content) >= 2:
                 title = " ".join(words).strip(" ,.;:-")
                 if is_q:
-                    title = title.rstrip(".!,;:") + "?"
+                    title = title.rstrip(".!,;:?") + "?"
                 else:
                     title = title.rstrip(",.;:-")
                 best_title = _sentence_case(title)
@@ -1112,14 +1662,20 @@ def _title_is_fragment(title: str) -> bool:
     # Jika user menandai aksen dengan *...*, jangan pernah timpa
     if "*" in t:
         return False
+    # Jika judul masih mengandung tag non-ucapan seperti [Tertawa] atau simbol nada
+    if strip_non_speech_tags(t) != re.sub(r"\s+", " ", t).strip():
+        return True
     words = [w for w in t.split() if w.strip()]
     if len(words) <= 3:
         return True
     content = [w for w in words if _norm_word(w) not in FILLER_WORDS and _norm_word(w) not in ACCENT_STOPWORDS]
     if len(content) <= 1:
         return True
-    # Deteksi potongan transkrip mentah / filler pembuka yang lolos
-    if re.search(r"(?i)(?:^|\b)(?:e+\s+aku|aku\s+takut\s+lupa|apa\s+tadi|nah\s+jadi\s+gini|dok,)(?:\b|$)", t):
+    # Deteksi potongan transkrip mentah / filler pembuka / rentang angka terbalik yang lolos
+    if re.search(r"(?i)(?:^|\b)(?:e+\s+aku|aku\s+takut\s+lupa|apa\s+tadi|nah\s+jadi\s+gini|dok,|terus\s+hanya|kayak\s+gitu)(?:\b|$)", t):
+        return True
+    m_rev = re.search(r"(?i)\b(\d+)\s*(?:sampai|sampe|hingga)\s*(\d+)\b", t)
+    if m_rev and int(m_rev.group(1)) > int(m_rev.group(2)):
         return True
     if _norm_word(words[0]) in {"e", "ee", "eh", "em", "hmm", "anu", "nah"}:
         return True
@@ -1414,15 +1970,22 @@ def render_title_overlay_layer(
     bg_color: str = DEFAULT_TITLE_BG_COLOR,
     text_color: str = DEFAULT_TITLE_TEXT_COLOR,
     accent_color: str | None = None,
+    title_size: str = DEFAULT_TITLE_SIZE,
 ) -> tuple[Image.Image, dict]:
     """
     Render layer RGBA judul berkualitas tinggi menggunakan Pillow + font TTF di engine/fonts.
-    Mendukung: "bottom_white_card", "top_quote", "none".
+    Mendukung: "bottom_white_card", "top_quote", "none" dan title_size: "small" | "medium" | "large".
     """
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     fmt = title_format if title_format in VALID_TITLE_FORMATS else DEFAULT_TITLE_FORMAT
+    size_key = str(title_size or DEFAULT_TITLE_SIZE).strip().lower()
+    if size_key not in VALID_TITLE_SIZES:
+        size_key = DEFAULT_TITLE_SIZE
+    size_mult = TITLE_SIZE_SCALE[size_key]
+    box_mult = {"small": 0.86, "medium": 1.0, "large": 1.14}[size_key]
     metrics = {
         "titleFormat": fmt,
+        "titleSize": size_key,
         "bottomOccupiedPx": 0,
         "topOccupiedPx": 0,
         "lineCount": 0,
@@ -1448,12 +2011,13 @@ def render_title_overlay_layer(
         card_w = width - 2 * margin_x
         radius = max(10, int(round(22 * s)))
         pad_x = max(14, int(round(26 * s)))
-        pad_y = max(12, int(round(24 * s)))
+        pad_y = max(10, int(round(24 * s * box_mult)))
         max_text_w = card_w - 2 * pad_x
-        max_card_h = int(round(height * 0.28))
+        max_card_h_ratio = {"small": 0.25, "medium": 0.28, "large": 0.34}[size_key]
+        max_card_h = int(round(height * max_card_h_ratio))
 
-        max_fs = max(28, int(round(56 * s)))
-        min_fs = max(18, int(round(22 * s)))
+        max_fs = max(20, int(round(56 * s * size_mult)))
+        min_fs = max(14, int(round(22 * s * min(1.0, size_mult))))
         chosen_font = None
         chosen_lines: list[list[tuple[str, bool]]] = []
         chosen_fs = min_fs
@@ -1493,7 +2057,7 @@ def render_title_overlay_layer(
         card_h = total_text_h + 2 * pad_y
         card_x1 = margin_x
         card_y2 = height - margin_bottom
-        card_y1 = max(int(height * 0.55), card_y2 - card_h)
+        card_y1 = max(int(height * 0.50), card_y2 - card_h)
         card_x2 = margin_x + card_w
 
         # Soft drop shadow di belakang kartu putih
@@ -1536,14 +2100,15 @@ def render_title_overlay_layer(
         margin_x = max(18, int(round(width * 0.06)))
         margin_top = max(24, int(round(height * 0.09)))
         margin_right = max(24, int(round(width * 0.08)))
-        badge_size = max(36, int(round(66 * s)))
-        badge_radius = max(8, int(round(14 * s)))
-        badge_gap = max(8, int(round(14 * s)))
+        badge_size = max(30, int(round(66 * s * box_mult)))
+        badge_radius = max(7, int(round(14 * s * box_mult)))
+        badge_gap = max(7, int(round(14 * s * box_mult)))
         strip_radius = max(4, int(round(8 * s)))
-        strip_pad_x = max(10, int(round(16 * s)))
-        strip_pad_y = max(5, int(round(8 * s)))
-        strip_gap = max(4, int(round(7 * s)))
+        strip_pad_x = max(8, int(round(16 * s * box_mult)))
+        strip_pad_y = max(4, int(round(8 * s * box_mult)))
+        strip_gap = max(4, int(round(7 * s * box_mult)))
         max_text_w = max(120, width - margin_x - margin_right - 2 * strip_pad_x)
+        max_top_y = int(round(height * 0.44))
 
         # Format Title/Sentence Case rapi (bukan ALL CAPS)
         plain_words = [w for w, _ in tokens]
@@ -1558,8 +2123,8 @@ def render_title_overlay_layer(
             ]
         quote_tokens = [(w, False) for w in plain_words]
 
-        max_fs = max(22, int(round(36 * s)))
-        min_fs = max(16, int(round(20 * s)))
+        max_fs = max(18, int(round(36 * s * size_mult)))
+        min_fs = max(14, int(round(20 * s * min(1.0, size_mult))))
         chosen_font = None
         chosen_lines: list[list[tuple[str, bool]]] = []
         chosen_fs = min_fs
@@ -1569,12 +2134,15 @@ def render_title_overlay_layer(
             font = load_font(MONTSERRAT_EXTRABOLD_CANDIDATES, fs)
             lines, fits = _wrap_tokens_to_lines(quote_tokens, font, max_text_w, max_lines=3, uppercase=False)
             if fits and lines:
-                chosen_font = font
-                chosen_lines = lines
-                chosen_fs = fs
                 bbox = font.getbbox("Agjp")
-                chosen_glyph_h = max(fs, bbox[3] - bbox[1])
-                break
+                glyph_h = max(fs, bbox[3] - bbox[1])
+                total_h = margin_top + badge_size + badge_gap + len(lines) * (glyph_h + 2 * strip_pad_y) + max(0, len(lines) - 1) * strip_gap
+                if total_h <= max_top_y:
+                    chosen_font = font
+                    chosen_lines = lines
+                    chosen_fs = fs
+                    chosen_glyph_h = glyph_h
+                    break
 
         if chosen_font is None:
             chosen_font = load_font(MONTSERRAT_EXTRABOLD_CANDIDATES, min_fs)
@@ -1648,6 +2216,7 @@ def render_clip_overlay_png(
     title_bg_color: str = DEFAULT_TITLE_BG_COLOR,
     title_text_color: str = DEFAULT_TITLE_TEXT_COLOR,
     title_accent_color: str | None = None,
+    title_size: str = DEFAULT_TITLE_SIZE,
 ) -> tuple[Image.Image, dict]:
     """
     Komposit layer bingkai warna (belakang, tanpa teks) + layer judul (depan) menjadi satu RGBA PNG.
@@ -1665,6 +2234,7 @@ def render_clip_overlay_png(
         bg_color=title_bg_color,
         text_color=title_text_color,
         accent_color=title_accent_color,
+        title_size=title_size,
     )
     canvas.alpha_composite(title_img)
 
@@ -1796,13 +2366,14 @@ def _split_words_proportional(text: str, start: float, end: float) -> list:
 
 
 def build_clip_subtitles(segments: list, start_sec: float, end_sec: float, max_words: int = 5) -> list:
-    """Slice word-level timestamps into subtitle lines relative to clip start (menyimpan timing per kata)."""
+    """Slice word-level timestamps into subtitle lines relative to clip start (menyimpan timing per kata, bersih dari tag non-ucapan)."""
     all_words = []
     for seg in segments:
         if seg["end"] <= start_sec or seg["start"] >= end_sec:
             continue
         if seg.get("words"):
-            for w in seg["words"]:
+            seg_words = _clean_word_items(seg["words"], word_key="word")
+            for w in seg_words:
                 if w["end"] <= start_sec or w["start"] >= end_sec:
                     continue
                 all_words.append({
@@ -1813,18 +2384,24 @@ def build_clip_subtitles(segments: list, start_sec: float, end_sec: float, max_w
         else:
             s_start = max(0.0, seg["start"] - start_sec)
             s_end = min(end_sec - start_sec, seg["end"] - start_sec)
-            all_words.extend(_split_words_proportional(seg["text"], s_start, s_end))
+            clean_txt = strip_non_speech_tags(seg.get("text") or "")
+            if clean_txt:
+                all_words.extend(_split_words_proportional(clean_txt, s_start, s_end))
 
+    all_words = _clean_word_items(all_words, word_key="word")
     lines = []
     buf = []
 
     def flush():
         if not buf:
             return
+        line_text = strip_non_speech_tags(" ".join(x["word"] for x in buf))
+        if not line_text:
+            return
         lines.append({
             "start": round(buf[0]["start"], 2),
             "end": round(max(buf[0]["start"] + 0.3, buf[-1]["end"]), 2),
-            "text": " ".join(x["word"] for x in buf),
+            "text": line_text,
             "words": [{"start": round(x["start"], 2), "end": round(x["end"], 2), "word": x["word"]} for x in buf],
         })
 
@@ -1846,6 +2423,7 @@ def _norm_text(t: str) -> str:
 def resolve_subtitle_words(subtitles: list, transcript_segs: list, clip_start: float, clip_end: float) -> list:
     """
     Kembalikan daftar kata [{start,end,word}] (waktu relatif klip) untuk subtitle.
+    - Otomatis menghapus tag non-ucapan ([Tertawa], [Musik], (tertawa), simbol nada, dll) dan membuang baris kosong.
     - Pakai timing kata asli bila baris masih punya 'words' dan teksnya belum diedit.
     - Kalau tidak ada, cocokkan dengan kata transkrip pada rentang waktu baris itu.
     - Kalau tetap tidak cocok (diedit manual), bagi durasi proporsional panjang karakter.
@@ -1856,19 +2434,22 @@ def resolve_subtitle_words(subtitles: list, transcript_segs: list, clip_start: f
         if seg.get("end", 0) <= clip_start - 0.5 or seg.get("start", 0) >= clip_end + 0.5:
             continue
         if seg.get("words"):
-            for w in seg["words"]:
+            for w in _clean_word_items(seg["words"], word_key="word"):
                 twords.append({
                     "start": float(w["start"]) - clip_start,
                     "end": float(w["end"]) - clip_start,
                     "word": w["word"],
                 })
         else:
-            twords.extend(_split_words_proportional(seg.get("text", ""), float(seg["start"]) - clip_start, float(seg["end"]) - clip_start))
+            clean_seg = strip_non_speech_tags(seg.get("text", ""))
+            if clean_seg:
+                twords.extend(_split_words_proportional(clean_seg, float(seg["start"]) - clip_start, float(seg["end"]) - clip_start))
+    twords = _clean_word_items(twords, word_key="word")
     twords.sort(key=lambda w: w["start"])
 
     out = []
     for s in subtitles or []:
-        txt = (s.get("text") or "").strip()
+        txt = strip_non_speech_tags(s.get("text") or "")
         if not txt:
             continue
         st = max(0.0, float(s.get("start", 0.0)))
@@ -1877,21 +2458,24 @@ def resolve_subtitle_words(subtitles: list, transcript_segs: list, clip_start: f
             en = min(clip_dur, st + 0.6)
         words = None
         sw = s.get("words")
-        if sw and _norm_text(" ".join(w.get("word", "") for w in sw)) == _norm_text(txt):
-            words = [{
-                "start": max(st, min(en, float(w.get("start", st)))),
-                "end": max(st, min(en, float(w.get("end", en)))),
-                "word": w.get("word", ""),
-            } for w in sw if (w.get("word") or "").strip()]
+        if sw:
+            cleaned_sw = _clean_word_items(sw, word_key="word")
+            if cleaned_sw and _norm_text(" ".join(w.get("word", "") for w in cleaned_sw)) == _norm_text(txt):
+                words = [{
+                    "start": max(st, min(en, float(w.get("start", st)))),
+                    "end": max(st, min(en, float(w.get("end", en)))),
+                    "word": w.get("word", ""),
+                } for w in cleaned_sw if (w.get("word") or "").strip()]
         if not words and twords:
             cand = [w for w in twords if (w["start"] + w["end"]) / 2.0 >= st - 0.15 and (w["start"] + w["end"]) / 2.0 <= en + 0.15]
             if cand and _norm_text(" ".join(w["word"] for w in cand)) == _norm_text(txt):
                 words = [{"start": max(st, w["start"]), "end": min(en, max(w["end"], w["start"] + 0.05)), "word": w["word"]} for w in cand]
         if not words:
             words = _split_words_proportional(txt, st, en)
-        # buang kata non-ucapan seperti [tertawa]? tetap tampilkan apa adanya
+        words = _clean_word_items(words, word_key="word")
         for w in words:
             out.append(w)
+    out = _clean_word_items(out, word_key="word")
     out.sort(key=lambda w: w["start"])
     # pastikan monoton
     for i in range(1, len(out)):
@@ -1932,6 +2516,7 @@ def detect_highlights(
     max_highlights: int = 6,
     source_title: str = "",
 ) -> list:
+    segments = sanitize_transcript_segments(segments)
     topics = [t.strip().lower() for t in re.split(r"[,;\n]+", focus_topics or "") if t.strip()]
     target_dur = max(15, min(300, int(target_duration or 60)))
 
@@ -2840,6 +3425,8 @@ def cmd_analyze(cfg: dict) -> dict:
             total_duration=vinfo["duration"],
         )
 
+    transcript["segments"] = sanitize_transcript_segments(transcript.get("segments") or [])
+
     emit_progress(92, "Menganalisis poin penting & rekomendasi klip...")
     highlights = detect_highlights(
         transcript["segments"],
@@ -2939,7 +3526,8 @@ def cmd_render(cfg: dict) -> dict:
     t_path = job_dir / "transcript.json"
     if t_path.is_file():
         try:
-            transcript_segs = json.loads(t_path.read_text(encoding="utf-8")).get("segments", [])
+            raw_t = json.loads(t_path.read_text(encoding="utf-8")).get("segments", [])
+            transcript_segs = sanitize_transcript_segments(raw_t)
         except Exception:
             transcript_segs = []
 
@@ -2996,6 +3584,8 @@ def cmd_render(cfg: dict) -> dict:
         title_text_color = str(clip.get("titleTextColor") or cfg.get("titleTextColor") or DEFAULT_TITLE_TEXT_COLOR)
         default_accent = DEFAULT_ACCENT_COLORS.get(title_format, "#C81E1E")
         title_accent_color = str(clip.get("titleAccentColor") or cfg.get("titleAccentColor") or default_accent)
+        raw_title_size = str(clip.get("titleSize") or cfg.get("titleSize") or DEFAULT_TITLE_SIZE).strip().lower()
+        title_size = raw_title_size if raw_title_size in VALID_TITLE_SIZES else DEFAULT_TITLE_SIZE
 
         if "frameEnabled" in clip and clip.get("frameEnabled") is not None:
             frame_enabled = bool(clip.get("frameEnabled"))
@@ -3013,6 +3603,8 @@ def cmd_render(cfg: dict) -> dict:
         subtitles = clip.get("customSubtitles")
         if subtitles is None:
             subtitles = build_clip_subtitles(transcript_segs, start_sec, end_sec)
+        else:
+            subtitles = sanitize_subtitle_entries(subtitles)
 
         # Dukung customTitle dari user apa adanya (jangan pernah ditimpa!)
         custom_title = str(clip.get("customTitle") or cfg.get("customTitle") or "").strip()
@@ -3054,6 +3646,7 @@ def cmd_render(cfg: dict) -> dict:
                 title_bg_color=title_bg_color,
                 title_text_color=title_text_color,
                 title_accent_color=title_accent_color,
+                title_size=title_size,
             )
 
         ass_path = clips_dir / f"{clip_id}.ass"
@@ -3193,7 +3786,7 @@ def cmd_render(cfg: dict) -> dict:
             str(out_path),
         ]
 
-        log(f"[{clip_id}] Merender {out_w}x{out_h} ({ratio} {quality}, focus={face_focus}, title={title_format}, frame={frame_enabled})...")
+        log(f"[{clip_id}] Merender {out_w}x{out_h} ({ratio} {quality}, focus={face_focus}, title={title_format}/{title_size}, frame={frame_enabled})...")
         emit_progress(clip_pct(0.40), f"Klip {idx}/{total_clips}: merender {out_w}x{out_h} (0%)...")
         enc_state = {"last": 0.0}
 
@@ -3236,6 +3829,7 @@ def cmd_render(cfg: dict) -> dict:
             "filePath": str(out_path),
             "title": title,
             "titleFormat": title_format,
+            "titleSize": title_size,
             "frameEnabled": frame_enabled,
             "frameColor": frame_color,
             "startSec": start_sec,
@@ -3276,6 +3870,7 @@ def main():
     p_rn = sub.add_parser("render")
     p_rn.add_argument("--config", required=True)
     p_rn.add_argument("--title-format", dest="title_format", choices=list(VALID_TITLE_FORMATS), default=None)
+    p_rn.add_argument("--title-size", dest="title_size", choices=list(VALID_TITLE_SIZES), default=None)
     p_rn.add_argument("--title-bg-color", dest="title_bg_color", default=None)
     p_rn.add_argument("--title-text-color", dest="title_text_color", default=None)
     p_rn.add_argument("--title-accent-color", dest="title_accent_color", default=None)
@@ -3288,6 +3883,8 @@ def main():
     if args.cmd == "render":
         if args.title_format is not None:
             cfg.setdefault("titleFormat", args.title_format)
+        if args.title_size is not None:
+            cfg.setdefault("titleSize", args.title_size)
         if args.title_bg_color is not None:
             cfg.setdefault("titleBgColor", args.title_bg_color)
         if args.title_text_color is not None:

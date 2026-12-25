@@ -83,6 +83,125 @@ class TestHookTitleAndEmphasis(unittest.TestCase):
         self.assertGreaterEqual(len(t4.split()), 4)
         self.assertLessEqual(len(t4.split()), 9)
 
+    def test_make_hook_title_natural_sleep_and_number_range(self):
+        t = clipper.make_hook_title("Tidurnya kurang terus hanya 3 sampai 2 jam")
+        low = t.lower()
+        words = t.split()
+        self.assertGreaterEqual(len(words), 4)
+        self.assertLessEqual(len(words), 8)
+        self.assertNotIn("terus", low)
+        self.assertNotIn("hanya", low)
+        self.assertNotIn("3 sampai 2", low)
+        self.assertIn("tidur kurang", low)
+        self.assertIn("2-3 jam", low)
+
+        # Pastikan tag non-ucapan juga hilang sebelum pembuatan judul
+        t_tagged = clipper.make_hook_title("[TERTAWA] (musik) Tidurnya kurang terus hanya 3 sampai 2 jam \u266a")
+        self.assertNotIn("tertawa", t_tagged.lower())
+        self.assertNotIn("musik", t_tagged.lower())
+        self.assertNotIn("\u266a", t_tagged)
+        self.assertIn("2-3 jam", t_tagged.lower())
+
+    def test_strip_non_speech_tags_and_subtitle_pipelines(self):
+        import json
+
+        # 1. Pembersihan langsung berbagai tag non-ucapan & simbol nada
+        self.assertEqual(clipper.strip_non_speech_tags("[TERTAWA] KAYAK GUE DI"), "KAYAK GUE DI")
+        self.assertEqual(clipper.strip_non_speech_tags("[Tertawa]"), "")
+        self.assertEqual(clipper.strip_non_speech_tags("[Musik]"), "")
+        self.assertEqual(clipper.strip_non_speech_tags("[Tepuk tangan]"), "")
+        self.assertEqual(clipper.strip_non_speech_tags("[Music] Halo [Laughter] [Applause]"), "Halo")
+        self.assertEqual(clipper.strip_non_speech_tags("(tertawa) iya bener (musik)"), "iya bener")
+        self.assertEqual(clipper.strip_non_speech_tags("\u266a Selamat pagi \u266b"), "Selamat pagi")
+        self.assertEqual(clipper.strip_non_speech_tags("\u266a \u266b \u266c"), "")
+        self.assertEqual(clipper.strip_non_speech_tags("[Suara pintu terbuka] Masuk dulu"), "Masuk dulu")
+        # Ucapan biasa yang memakai tanda kurung tetap aman
+        normal_paren = "Vitamin D (sekitar 1000 IU) sangat penting"
+        self.assertEqual(clipper.strip_non_speech_tags(normal_paren), normal_paren)
+
+        # 2. Jalur json3 (termasuk tag multi-token '[Tepuk' + 'tangan]') & VTT
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            j3 = tmp_dir / "sample.id.json3"
+            j3.write_text(
+                json.dumps({
+                    "events": [
+                        {
+                            "tStartMs": 0,
+                            "dDurationMs": 2000,
+                            "segs": [
+                                {"utf8": "[TERTAWA]"},
+                                {"utf8": " kayak", "tOffsetMs": 300},
+                                {"utf8": " gue", "tOffsetMs": 600},
+                                {"utf8": " di", "tOffsetMs": 900},
+                            ],
+                        },
+                        {
+                            "tStartMs": 2200,
+                            "dDurationMs": 1500,
+                            "segs": [
+                                {"utf8": "[Tepuk"},
+                                {"utf8": " tangan]", "tOffsetMs": 400},
+                            ],
+                        },
+                        {
+                            "tStartMs": 4000,
+                            "dDurationMs": 1500,
+                            "segs": [{"utf8": "\u266a [Musik] \u266b"}],
+                        },
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            j3_segs = clipper._parse_json3(j3)
+            j3_text = " ".join(s["text"] for s in j3_segs)
+            self.assertEqual(j3_text, "kayak gue di")
+
+            vtt = tmp_dir / "sample.id.vtt"
+            vtt.write_text(
+                "WEBVTT\n\n"
+                "00:00:00.000 --> 00:00:01.500\n[Musik]\n\n"
+                "00:00:01.500 --> 00:00:03.000\n(tertawa) Halo semua \u266a\n\n"
+                "00:00:03.000 --> 00:00:04.500\n(musik)\n",
+                encoding="utf-8",
+            )
+            vtt_segs = clipper._parse_vtt_srt(vtt)
+            self.assertEqual(len(vtt_segs), 1)
+            self.assertEqual(vtt_segs[0]["text"], "Halo semua")
+
+            # 3. Jalur customSubtitles + generate_ass_file (baris kosong hilang & tag tidak ikut dirender)
+            custom_subs = [
+                {"start": 0.0, "end": 1.0, "text": "[Tertawa]"},
+                {"start": 1.0, "end": 2.0, "text": "[Musik] \u266a"},
+                {"start": 2.0, "end": 3.5, "text": "[TERTAWA] KAYAK GUE DI (musik)"},
+                {"start": 3.5, "end": 4.5, "text": "(tertawa)"},
+            ]
+            sanitized = clipper.sanitize_subtitle_entries(custom_subs)
+            self.assertEqual(len(sanitized), 1)
+            self.assertEqual(sanitized[0]["text"], "KAYAK GUE DI")
+
+            ass_path = tmp_dir / "clean.ass"
+            clipper.generate_ass_file(
+                ass_path=ass_path,
+                out_w=720,
+                out_h=1280,
+                duration_sec=5.0,
+                title="JUDUL",
+                show_title=True,
+                subtitle_enabled=True,
+                subtitle_style="hijau",
+                subtitle_size="md",
+                subtitle_position="bottom",
+                subtitles=custom_subs,
+            )
+            ass_content = ass_path.read_text(encoding="utf-8")
+            self.assertIn("KAYAK", ass_content)
+            self.assertIn("GUE", ass_content)
+            self.assertNotIn("TERTAWA", ass_content)
+            self.assertNotIn("MUSIK", ass_content)
+            self.assertNotIn("\u266a", ass_content)
+            self.assertNotIn("[", ass_content.split("[Events]", 1)[1])
+
     def test_parse_title_emphasis_explicit_asterisks(self):
         tokens = clipper.parse_title_emphasis("PEMBERSIHAN *RIBUAN POLISI* TERKAIT *KASUS MAKAR*")
         self.assertEqual(
@@ -236,6 +355,56 @@ class TestOverlayRendering(unittest.TestCase):
         self.assertEqual(img.size, (720, 1280))
         self.assertEqual(metrics["bottomOccupiedPx"], 0)
         self.assertEqual(int(np.array(img)[:, :, 3].max()), 0)
+
+    def test_title_size_scales_bottom_white_card_and_top_quote(self):
+        # 1. Kotak Putih Bawah: small < medium < large (fontSize & bottomOccupiedPx)
+        bottom_metrics = {}
+        for sz in ("small", "medium", "large"):
+            img, m = clipper.render_clip_overlay_png(
+                out_path=None,
+                width=720,
+                height=1280,
+                frame_enabled=False,
+                title="PEMBERSIHAN *RIBUAN POLISI* TERKAIT *KASUS MAKAR*",
+                title_format="bottom_white_card",
+                title_size=sz,
+            )
+            self.assertEqual(img.size, (720, 1280))
+            self.assertEqual(m["titleSize"], sz)
+            self.assertLessEqual(m["lineCount"], 3)
+            self.assertLessEqual(m["bottomOccupiedPx"], int(1280 * 0.45))
+            bottom_metrics[sz] = m
+
+        self.assertLess(bottom_metrics["small"]["fontSize"], bottom_metrics["medium"]["fontSize"])
+        self.assertLess(bottom_metrics["medium"]["fontSize"], bottom_metrics["large"]["fontSize"])
+        self.assertLess(bottom_metrics["small"]["bottomOccupiedPx"], bottom_metrics["medium"]["bottomOccupiedPx"])
+        self.assertLess(bottom_metrics["medium"]["bottomOccupiedPx"], bottom_metrics["large"]["bottomOccupiedPx"])
+
+        # 2. Quote Atas: small < medium < large (fontSize & topOccupiedPx), strip tetap putih #FFFFFF
+        quote_metrics = {}
+        for sz in ("small", "medium", "large"):
+            img, m = clipper.render_clip_overlay_png(
+                out_path=None,
+                width=720,
+                height=1280,
+                frame_enabled=False,
+                title="Rahasia Sukses Bisnis Kopi Ada di Konsistensi Rasa",
+                title_format="top_quote",
+                title_bg_color="#FFFFFF",
+                title_text_color="#111111",
+                title_accent_color="#FFD600",
+                title_size=sz,
+            )
+            self.assertEqual(img.size, (720, 1280))
+            self.assertEqual(m["titleSize"], sz)
+            self.assertLessEqual(m["lineCount"], 3)
+            self.assertLessEqual(m["topOccupiedPx"], int(1280 * 0.46))
+            quote_metrics[sz] = m
+
+        self.assertLess(quote_metrics["small"]["fontSize"], quote_metrics["medium"]["fontSize"])
+        self.assertLess(quote_metrics["medium"]["fontSize"], quote_metrics["large"]["fontSize"])
+        self.assertLess(quote_metrics["small"]["topOccupiedPx"], quote_metrics["medium"]["topOccupiedPx"])
+        self.assertLess(quote_metrics["medium"]["topOccupiedPx"], quote_metrics["large"]["topOccupiedPx"])
 
     def test_ass_subtitle_lifts_above_white_card_and_uses_montserrat(self):
         with tempfile.TemporaryDirectory() as tmp:

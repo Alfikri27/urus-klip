@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 import { Frame, LayoutTemplate, Quote, Slash } from "lucide-react";
-import { parseTitleEmphasis, switchTitleFormat } from "@/lib/format";
+import { normalizeTitleSize, parseTitleEmphasis, switchTitleFormat } from "@/lib/format";
 import type {
   ClipSettings,
   FaceFocus,
@@ -12,6 +12,7 @@ import type {
   SubtitleSize,
   SubtitleStyle,
   TitleFormat,
+  TitleSize,
 } from "@/lib/types";
 
 const labelCls = "mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[#6D4C41] dark:text-[#D7B48C]";
@@ -48,6 +49,12 @@ export const SIZE_OPTS: { value: SubtitleSize; label: string }[] = [
   { value: "sm", label: "Kecil" },
   { value: "md", label: "Sedang" },
   { value: "lg", label: "Besar" },
+];
+
+export const TITLE_SIZE_OPTS: { value: TitleSize; label: string }[] = [
+  { value: "small", label: "Kecil" },
+  { value: "medium", label: "Sedang" },
+  { value: "large", label: "Besar" },
 ];
 
 export const POS_OPTS: { value: SubtitlePosition; label: string }[] = [
@@ -122,7 +129,7 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function splitQuotePreviewLines(text: string): string[] {
+function splitQuotePreviewLines(text: string, maxChars = 20): string[] {
   const cleaned = text.replace(/\*/g, "").replace(/\s+/g, " ").trim();
   if (!cleaned) return [];
   const words = cleaned.split(" ");
@@ -134,7 +141,7 @@ function splitQuotePreviewLines(text: string): string[] {
   let cur: string[] = [];
   for (const w of normalized) {
     const cand = [...cur, w].join(" ");
-    if (cur.length > 0 && cand.length > 20) {
+    if (cur.length > 0 && cand.length > maxChars) {
       lines.push(cur.join(" "));
       cur = [w];
     } else {
@@ -189,8 +196,10 @@ export function LiveMiniPreview({
   sampleTitle?: string;
 }) {
   const effectiveTitle = (settings.customTitle || "").trim() || (sampleTitle || "").trim() || "PEMBERSIHAN *RIBUAN POLISI* TERKAIT *KASUS MAKAR*";
+  const titleSize = normalizeTitleSize(settings.titleSize);
+  const quoteMaxChars = titleSize === "small" ? 24 : titleSize === "large" ? 16 : 20;
   const tokens = useMemo(() => parseTitleEmphasis(effectiveTitle), [effectiveTitle]);
-  const quoteLines = useMemo(() => splitQuotePreviewLines(effectiveTitle), [effectiveTitle]);
+  const quoteLines = useMemo(() => splitQuotePreviewLines(effectiveTitle, quoteMaxChars), [effectiveTitle, quoteMaxChars]);
 
   const bg = settings.titleBgColor || "#FFFFFF";
   const textCol = settings.titleTextColor || "#111111";
@@ -198,14 +207,50 @@ export function LiveMiniPreview({
   const frameCol = settings.frameColor || "#047857";
   const activeSubColor = settings.subtitleStyle === "hijau" ? "#22FF55" : "#FFD600";
 
+  const bottomCardSubClass =
+    titleSize === "large"
+      ? "bottom-[30%]"
+      : titleSize === "small"
+        ? "bottom-[23%]"
+        : "bottom-[26%]";
+
   const subBottomClass =
     settings.subtitlePosition === "middle"
       ? settings.titleFormat === "top_quote"
-        ? "top-[56%]"
+        ? titleSize === "large"
+          ? "top-[60%]"
+          : "top-[56%]"
         : "top-[48%]"
       : settings.titleFormat === "bottom_white_card"
-        ? "bottom-[26%]"
+        ? bottomCardSubClass
         : "bottom-[16%]";
+
+  const quoteBadgeSizeCls =
+    titleSize === "small"
+      ? "h-5 w-5 rounded"
+      : titleSize === "large"
+        ? "h-8 w-8 rounded-md"
+        : "h-7 w-7 rounded-md";
+  const quoteBadgeSvgCls =
+    titleSize === "small" ? "h-3 w-3" : titleSize === "large" ? "h-5 w-5" : "h-4 w-4";
+  const quoteStripCls =
+    titleSize === "small"
+      ? "px-1.5 py-0.5 text-[8.5px]"
+      : titleSize === "large"
+        ? "px-2 py-1 text-[12px]"
+        : "px-1.5 py-0.5 text-[10px]";
+  const bottomCardPadCls =
+    titleSize === "small"
+      ? "px-1.5 py-1.5"
+      : titleSize === "large"
+        ? "px-2.5 py-2.5"
+        : "px-2 py-2";
+  const bottomCardTextCls =
+    titleSize === "small"
+      ? "text-[8.5px] leading-[1.16]"
+      : titleSize === "large"
+        ? "text-[13.5px] leading-[1.08]"
+        : "text-[11px] leading-[1.12]";
 
   return (
     <div className="flex flex-col items-center">
@@ -243,12 +288,17 @@ export function LiveMiniPreview({
 
         {/* Format Quote Atas */}
         {settings.titleFormat === "top_quote" && (
-          <div className="pointer-events-none absolute left-[6%] right-[8%] top-[9%] z-10 flex flex-col items-start gap-1.5">
+          <div
+            data-testid="preview-top-quote"
+            data-title-size={titleSize}
+            className="pointer-events-none absolute left-[6%] right-[8%] top-[9%] z-10 flex flex-col items-start gap-1.5"
+          >
             <div
-              className="flex h-7 w-7 items-center justify-center rounded-md shadow-sm"
+              data-testid="preview-quote-badge"
+              className={`flex items-center justify-center shadow-sm transition-all ${quoteBadgeSizeCls}`}
               style={{ backgroundColor: accentCol }}
             >
-              <svg viewBox="0 0 24 24" className="h-4 w-4 fill-[#111111]" aria-hidden="true">
+              <svg viewBox="0 0 24 24" className={`${quoteBadgeSvgCls} fill-[#111111]`} aria-hidden="true">
                 <path d="M9.5 7.5c-2.2 1.1-3.3 2.9-3.3 5.2 0 .3 0 .6.1.9.4-.2.9-.3 1.4-.3 1.7 0 3 1.3 3 3s-1.3 3-3 3c-2.3 0-4-1.8-4-4.7 0-3.8 2.2-6.8 5.8-8.6v1.5zm9.5 0c-2.2 1.1-3.3 2.9-3.3 5.2 0 .3 0 .6.1.9.4-.2.9-.3 1.4-.3 1.7 0 3 1.3 3 3s-1.3 3-3 3c-2.3 0-4-1.8-4-4.7 0-3.8 2.2-6.8 5.8-8.6v1.5z" />
               </svg>
             </div>
@@ -256,7 +306,8 @@ export function LiveMiniPreview({
               {quoteLines.map((line, idx) => (
                 <span
                   key={idx}
-                  className="inline-block max-w-full break-words rounded px-1.5 py-0.5 text-left text-[10px] font-extrabold leading-tight shadow-sm"
+                  data-testid="preview-quote-strip"
+                  className={`inline-block max-w-full break-words rounded text-left font-extrabold leading-tight shadow-sm transition-all ${quoteStripCls}`}
                   style={{ backgroundColor: bg, color: textCol }}
                 >
                   {line}
@@ -295,10 +346,12 @@ export function LiveMiniPreview({
         {/* Format Kotak Putih Bawah */}
         {settings.titleFormat === "bottom_white_card" && (
           <div
-            className="pointer-events-none absolute inset-x-[4%] bottom-[4%] z-10 rounded-lg px-2 py-2 text-center shadow-lg"
+            data-testid="preview-bottom-card"
+            data-title-size={titleSize}
+            className={`pointer-events-none absolute inset-x-[4%] bottom-[4%] z-10 rounded-lg text-center shadow-lg transition-all ${bottomCardPadCls}`}
             style={{ backgroundColor: bg }}
           >
-            <p className="break-words text-[11px] font-black uppercase leading-[1.12] tracking-tight">
+            <p className={`break-words font-black uppercase tracking-tight transition-all ${bottomCardTextCls}`}>
               {tokens.map((t, idx) => (
                 <span
                   key={idx}
@@ -336,9 +389,10 @@ export function ClipRenderSettings({
   const textCol = value.titleTextColor || "#111111";
   const accentCol = value.titleAccentColor || (value.titleFormat === "top_quote" ? "#FFD600" : "#C81E1E");
   const frameCol = value.frameColor || "#047857";
+  const titleSize = normalizeTitleSize(value.titleSize);
 
   return (
-    <div className={`grid gap-4 ${compact ? "md:grid-cols-[minmax(0,1fr)_195px]" : "lg:grid-cols-[minmax(0,1fr)_215px]"}`}>
+    <div className={`grid items-start gap-4 ${compact ? "md:grid-cols-[minmax(0,1fr)_195px]" : "lg:grid-cols-[minmax(0,1fr)_215px]"}`}>
       <div className="min-w-0 space-y-4">
         {/* 1. Pilihan Format Judul */}
         <div>
@@ -434,7 +488,7 @@ export function ClipRenderSettings({
                       onChange={(e) => onChange({ ...value, titleBgColor: e.target.value })}
                       className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0"
                     />
-                    <span className="font-mono text-[11px]">{bg.toUpperCase()}</span>
+                    <span data-testid="title-bg-hex" className="font-mono text-[11px]">{bg.toUpperCase()}</span>
                   </label>
                 </div>
               </div>
@@ -507,11 +561,24 @@ export function ClipRenderSettings({
                       onChange={(e) => onChange({ ...value, titleAccentColor: e.target.value })}
                       className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0"
                     />
-                    <span className="font-mono text-[11px]">{accentCol.toUpperCase()}</span>
+                    <span data-testid="title-accent-hex" className="font-mono text-[11px]">{accentCol.toUpperCase()}</span>
                   </label>
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* 3b. Ukuran Judul */}
+        {value.titleFormat !== "none" && (
+          <div data-testid="title-size-control">
+            <span className={labelCls}>Ukuran Judul</span>
+            <ChipGroup
+              options={TITLE_SIZE_OPTS}
+              value={titleSize}
+              onChange={(nextSize) => onChange({ ...value, titleSize: nextSize })}
+              ariaLabel="Ukuran judul"
+            />
           </div>
         )}
 
@@ -611,7 +678,12 @@ export function ClipRenderSettings({
       </div>
 
       {/* Live Mini-Preview 9:16 */}
-      <div className="flex flex-col items-center justify-start rounded-2xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C]">
+      <div
+        data-testid="live-mini-preview-panel"
+        className={`order-first flex flex-col items-center justify-start rounded-2xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C] ${
+          compact ? "md:order-last md:sticky md:top-4" : "lg:order-last lg:sticky lg:top-4"
+        }`}
+      >
         <LiveMiniPreview settings={value} sampleTitle={sampleTitle} />
       </div>
     </div>
