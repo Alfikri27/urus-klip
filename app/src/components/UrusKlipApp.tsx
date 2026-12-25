@@ -51,6 +51,7 @@ import {
   zipUrlFor,
 } from "@/lib/api";
 import {
+  DEFAULT_DELETE_SOURCE_AFTER,
   DEFAULT_SETTINGS,
   clampRange,
   formatBytes,
@@ -62,8 +63,10 @@ import {
   normalizeAppSettings,
   normalizeTitleSize,
   parseTime,
+  readDeleteSourceAfterPref,
   scoreTone,
   statusLabel,
+  writeDeleteSourceAfterPref,
 } from "@/lib/format";
 import type {
   AiSettingsStatus,
@@ -184,7 +187,7 @@ export function UrusKlipApp() {
   const [job, setJob] = useState<JobRecord | null>(null);
   const [manualHighlights, setManualHighlights] = useState<Highlight[]>([]);
   const [drafts, setDrafts] = useState<Record<string, ClipDraft>>({});
-  const [deleteSourceAfter, setDeleteSourceAfter] = useState(false);
+  const [deleteSourceAfter, setDeleteSourceAfter] = useState(DEFAULT_DELETE_SOURCE_AFTER);
   const [rendering, setRendering] = useState(false);
 
   const [history, setHistory] = useState<JobRecord[]>([]);
@@ -214,6 +217,7 @@ export function UrusKlipApp() {
         setLanguage(s.language);
       }
     } catch {}
+    setDeleteSourceAfter(readDeleteSourceAfterPref());
   }, []);
 
   const applyAiStatus = useCallback((st: AiSettingsStatus, forceToggleSync = false) => {
@@ -1409,7 +1413,16 @@ export function UrusKlipApp() {
 
               <div className="mt-4 flex flex-col gap-3 rounded-xl bg-[#F5ECE3] p-3 sm:flex-row sm:items-center sm:justify-between dark:bg-[#180F0C]">
                 <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
-                  <input type="checkbox" className="h-4 w-4 accent-[#6D4C41]" checked={deleteSourceAfter} onChange={(e) => setDeleteSourceAfter(e.target.checked)} />
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-[#6D4C41]"
+                    checked={deleteSourceAfter}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setDeleteSourceAfter(next);
+                      writeDeleteSourceAfterPref(next);
+                    }}
+                  />
                   Hapus video sumber setelah render (hemat disk)
                 </label>
                 <button

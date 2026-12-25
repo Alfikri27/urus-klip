@@ -8,6 +8,34 @@ export const DEFAULT_TITLE_ACCENTS: Record<TitleFormat, string> = {
 
 export const VALID_TITLE_SIZES: readonly TitleSize[] = ["small", "medium", "large"];
 
+export const DELETE_SOURCE_AFTER_KEY = "urus-klip-delete-source-after";
+export const DEFAULT_DELETE_SOURCE_AFTER = true;
+
+export function parseDeleteSourceAfterPref(raw: string | null | undefined): boolean {
+  if (raw === "false") return false;
+  if (raw === "true") return true;
+  return DEFAULT_DELETE_SOURCE_AFTER;
+}
+
+export function readDeleteSourceAfterPref(storage?: Pick<Storage, "getItem"> | null): boolean {
+  try {
+    const store = storage === undefined ? (typeof window !== "undefined" ? window.localStorage : null) : storage;
+    return parseDeleteSourceAfterPref(store?.getItem(DELETE_SOURCE_AFTER_KEY));
+  } catch {
+    return DEFAULT_DELETE_SOURCE_AFTER;
+  }
+}
+
+export function writeDeleteSourceAfterPref(
+  value: boolean,
+  storage?: Pick<Storage, "setItem"> | null,
+): void {
+  try {
+    const store = storage === undefined ? (typeof window !== "undefined" ? window.localStorage : null) : storage;
+    store?.setItem(DELETE_SOURCE_AFTER_KEY, value ? "true" : "false");
+  } catch {}
+}
+
 export function normalizeTitleSize(raw: unknown): TitleSize {
   return typeof raw === "string" && (VALID_TITLE_SIZES as readonly string[]).includes(raw)
     ? (raw as TitleSize)

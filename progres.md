@@ -49,3 +49,9 @@ pm run build 0 error, render preview nyata 720x1280 terverifikasi visual, worker
   - **Tab Subtitle:** switch toggle `Tampilkan Subtitle` (`Montserrat Bold`), Gaya Subtitle dalam grid 2x2 (`Hijau Sorot`, `Kuning Sorot`, `Putih Bold`, `Kotak Gelap` dengan nilai backend `hijau`/`kasual`/`tegas`/`minimal` tetap), plus Ukuran (`Kecil`/`Sedang`/`Besar`) dan Posisi (`Bawah`/`Tengah`) dalam segmented control sejajar.
   - **Tab Video:** Rasio (`9:16`, `16:9`, `1:1`, `4:5`), Kualitas (`480p`, `720p`, `1080p`), dan Fokus Pembicara (`Fokus Wajah`, `Tengah`, `Latar Blur`) dalam segmented control rapi dengan nilai internal tetap.
   - **Verifikasi:** di `app/`: `npx tsc --noEmit` 0 error, `npm test` 8/8 lulus, `npm run build` 0 error.
+
+- 25 Des 2026 ~09.45 WIB - Urus Klip default opsi hapus file sumber setelah render (`deleteSourceAfter`):
+  - Mengubah default state `deleteSourceAfter` di `app/src/components/UrusKlipApp.tsx` menjadi `true` (`DEFAULT_DELETE_SOURCE_AFTER`) agar otomatis tercentang saat pengguna belum pernah mengubahnya.
+  - Menambahkan helper persistensi `localStorage` (`urus-klip-delete-source-after`) di `app/src/lib/format.ts` (`parseDeleteSourceAfterPref`, `readDeleteSourceAfterPref`, `writeDeleteSourceAfterPref`): hanya menyimpan saat pengguna mengubah checkbox, menghormati pilihan eksplisit `false` yang tersimpan tanpa menimpanya, dan tetap aman bila storage tidak tersedia.
+  - Menambahkan unit test di `app/src/lib/format.test.ts` (9/9 tes lulus).
+  - **Verifikasi:** di `app/`: `npx tsc --noEmit` 0 error, `npm test` 9/9 lulus, `npm run build` 0 error.

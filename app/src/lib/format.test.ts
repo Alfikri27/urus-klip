@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DEFAULT_DELETE_SOURCE_AFTER,
   DEFAULT_SETTINGS,
+  DELETE_SOURCE_AFTER_KEY,
   clampRange,
   formatBytes,
   formatTime,
@@ -9,11 +11,14 @@ import {
   isYouTubeUrl,
   makeManualHighlight,
   normalizeAppSettings,
+  parseDeleteSourceAfterPref,
   parseTime,
   parseTitleEmphasis,
+  readDeleteSourceAfterPref,
   scoreTone,
   subtitlesFromTranscript,
   switchTitleFormat,
+  writeDeleteSourceAfterPref,
 } from "./format";
 
 test("formatTime", () => {
@@ -129,4 +134,54 @@ test("switchTitleFormat updates default accent automatically, keeps titleBgColor
   // Nilai titleSize tidak valid fallback ke medium
   const invalidSize = normalizeAppSettings({ titleSize: "huge" as unknown as "medium" });
   assert.equal(invalidSize.titleSize, "medium");
+});
+
+test("deleteSourceAfter defaults to true and respects explicit user choice in storage", () => {
+  assert.equal(DEFAULT_DELETE_SOURCE_AFTER, true);
+  assert.equal(parseDeleteSourceAfterPref(null), true);
+  assert.equal(parseDeleteSourceAfterPref(undefined), true);
+  assert.equal(parseDeleteSourceAfterPref(""), true);
+  assert.equal(parseDeleteSourceAfterPref("invalid"), true);
+  assert.equal(parseDeleteSourceAfterPref("true"), true);
+  assert.equal(parseDeleteSourceAfterPref("false"), false);
+
+  const store = new Map<string, string>();
+  let writes = 0;
+  const mockStorage = {
+    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+    setItem: (key: string, value: string) => {
+      writes += 1;
+      store.set(key, value);
+    },
+  };
+
+  // Belum pernah diubah pengguna -> default true dan tidak menulis ke storage saat baca
+  assert.equal(readDeleteSourceAfterPref(mockStorage), true);
+  assert.equal(writes, 0);
+  assert.equal(store.has(DELETE_SOURCE_AFTER_KEY), false);
+
+  // Pengguna uncheck manual -> simpan false dan hormati saat dibaca ulang
+  writeDeleteSourceAfterPref(false, mockStorage);
+  assert.equal(writes, 1);
+  assert.equal(store.get(DELETE_SOURCE_AFTER_KEY), "false");
+  assert.equal(readDeleteSourceAfterPref(mockStorage), false);
+  assert.equal(writes, 1);
+  assert.equal(store.get(DELETE_SOURCE_AFTER_KEY), "false");
+
+  // Pengguna centang ulang -> simpan true
+  writeDeleteSourceAfterPref(true, mockStorage);
+  assert.equal(store.get(DELETE_SOURCE_AFTER_KEY), "true");
+  assert.equal(readDeleteSourceAfterPref(mockStorage), true);
+
+  // Storage yang melempar error tetap fallback aman ke default true
+  const brokenStorage = {
+    getItem: () => {
+      throw new Error("blocked");
+    },
+    setItem: () => {
+      throw new Error("blocked");
+    },
+  };
+  assert.equal(readDeleteSourceAfterPref(brokenStorage), true);
+  assert.doesNotThrow(() => writeDeleteSourceAfterPref(false, brokenStorage));
 });
