@@ -56,6 +56,7 @@ import {
   saveRetentionSettings,
   validateRetentionDays,
 } from "./retention.mjs";
+import { createAutoExpire, resolveDownloadTtlMs } from "./auto-expire.mjs";
 import { paginateJobsList } from "./jobs-pagination.mjs";
 
 const PORT = Number(process.env.URUS_KLIP_PORT || 3891);
@@ -149,6 +150,11 @@ function runScheduledRetentionCleanup() {
 }
 
 loadExistingJobs();
+
+// Hitung mundur unduh 60 detik + hapus otomatis (hanya job berflag autoDeleteAfterDownload)
+const DOWNLOAD_TTL_MS = resolveDownloadTtlMs();
+const autoExpire = createAutoExpire({ jobs, jobsDir: JOBS_DIR, saveJob, ttlMs: DOWNLOAD_TTL_MS });
+autoExpire.restore();
 
 // Jalankan pembersihan retensi sekali setelah startup (ditunda agar tidak mengganggu startup), lalu berkala setiap 6 jam
 const initialRetention = loadRetentionSettings(RETENTION_SETTINGS_PATH);
@@ -1060,6 +1066,7 @@ function enrichJobClipsForResponse(job) {
   const fileStatus = job.fileStatus || "active";
   return {
     ...job,
+    ...autoExpire.info(job),
     fileStatus,
     filesCleanedAt: job.filesCleanedAt || null,
     renderedClips: clips,
@@ -1234,7 +1241,7 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
       job.status = "done";
       job.progress = 100;
       job.stage = `Selesai merender ${newClips.length} klip!`;
-      saveJob(job);
+      autoExpire.markRenderDone(job);
       return { job, newClips };
     })
     .catch((err) => {
@@ -1664,6 +1671,16 @@ const server = http.createServer(async (req, res) => {
       };
 
       const range = req.headers.range;
+      const isMedia = contentType === "video/mp4";
+      const transfer = isMedia
+        ? autoExpire.beginTransfer(jobId, { kind: isDownload && !range ? "clip" : "preview", file: fileName })
+        : null;
+      if (transfer) {
+        res.on("finish", () => transfer.finish());
+        res.on("close", () => {
+          if (!res.writableFinished) transfer.abort();
+        });
+      }
       if (range) {
         const m = range.match(/bytes=(\d*)-(\d*)/);
         const start = m && m[1] ? parseInt(m[1], 10) : 0;
@@ -1947,6 +1964,16 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // Niat unduh dari UI: batalkan timer 60 detik sebelum browser mulai mengunduh
+    const intentMatch = pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)\/download-intent$/);
+    if (req.method === "POST" && intentMatch) {
+      const r = autoExpire.downloadIntent(intentMatch[1]);
+      if (r.notFound) {
+        return sendJson(res, 410, { ok: false, deleted: true, error: "File dan data klip sudah dihapus otomatis." });
+      }
+      return sendJson(res, 200, { ok: true, ...autoExpire.info(jobs.get(intentMatch[1])) });
+    }
+
     // Single job detail / delete
     const jobMatch = pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)$/);
     if (jobMatch) {
@@ -1980,6 +2007,9 @@ const server = http.createServer(async (req, res) => {
       const filePath = path.join(JOBS_DIR, jobId, "clips", fileName);
       if (!fs.existsSync(filePath)) {
         const job = jobs.get(jobId);
+        if (!job) {
+          return sendJson(res, 410, { ok: false, deleted: true, error: "File dan data klip sudah dihapus otomatis." });
+        }
         if (job && (job.fileStatus === "expired" || Boolean(job.filesCleanedAt))) {
           return sendJson(res, 410, {
             ok: false,
@@ -2011,6 +2041,16 @@ const server = http.createServer(async (req, res) => {
       }
 
       const range = req.headers.range;
+      const isMedia = contentType === "video/mp4";
+      const transfer = isMedia
+        ? autoExpire.beginTransfer(jobId, { kind: isDownload && !range ? "clip" : "preview", file: fileName })
+        : null;
+      if (transfer) {
+        res.on("finish", () => transfer.finish());
+        res.on("close", () => {
+          if (!res.writableFinished) transfer.abort();
+        });
+      }
       if (range) {
         const m = range.match(/bytes=(\d*)-(\d*)/);
         const start = m && m[1] ? parseInt(m[1], 10) : 0;
@@ -2085,6 +2125,11 @@ const server = http.createServer(async (req, res) => {
       });
 
       const stat = fs.statSync(zipPath);
+      const zipTransfer = autoExpire.beginTransfer(jobId, { kind: "zip" });
+      res.on("finish", () => zipTransfer.finish());
+      res.on("close", () => {
+        if (!res.writableFinished) zipTransfer.abort();
+      });
       res.writeHead(200, {
         "Content-Type": "application/zip",
         "Content-Length": stat.size,

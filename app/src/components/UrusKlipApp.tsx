@@ -32,6 +32,8 @@ import {
 import { ConfirmModal } from "./ConfirmModal";
 import { CookiesPanel } from "./CookiesPanel";
 import { StoragePanel } from "./StoragePanel";
+import { DownloadCountdown } from "./DownloadCountdown";
+import { AUTO_DELETED_MESSAGE, isJobGoneError } from "@/lib/countdown";
 import {
   ChipGroup,
   ClipRenderSettings,
@@ -51,6 +53,7 @@ import {
   fetchMusicLibrary,
   fetchStorageSummary,
   getJob,
+  sendDownloadIntent,
   importMusicUrl,
   listJobsPage,
   renderClips,
@@ -446,6 +449,60 @@ export function UrusKlipApp() {
       clearInterval(t);
     };
   }, [jobId, jobStatus, refreshHistory, refreshStorage]);
+
+  // Hitung mundur unduh: sinkronkan dengan worker & tangani penghapusan otomatis
+  const autoDeleteActive = Boolean(jobId && jobStatus === "done" && job?.autoDeleteAfterDownload);
+  const handleAutoDeleted = useCallback(() => {
+    setJob(null);
+    setManualHighlights([]);
+    setDrafts({});
+    setError(null);
+    setNotice(AUTO_DELETED_MESSAGE);
+    refreshHistory();
+    refreshStorage();
+  }, [refreshHistory, refreshStorage]);
+
+  useEffect(() => {
+    if (!autoDeleteActive || !jobId) return;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const j = await getJob(jobId);
+        if (cancelled) return;
+        if (!j.autoDeleteAfterDownload) {
+          setJob((prev) => (prev && prev.id === jobId ? { ...prev, autoDeleteAfterDownload: false } : prev));
+          return;
+        }
+        setJob((prev) =>
+          prev && prev.id === jobId
+            ? {
+                ...prev,
+                autoDeleteAfterDownload: j.autoDeleteAfterDownload,
+                downloadDeadlineAt: j.downloadDeadlineAt,
+                downloadState: j.downloadState,
+                downloadedClips: j.downloadedClips,
+                serverTime: j.serverTime,
+              }
+            : prev
+        );
+      } catch (e) {
+        if (!cancelled && isJobGoneError(e)) handleAutoDeleted();
+      }
+    };
+    const t = setInterval(tick, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
+  }, [autoDeleteActive, jobId, handleAutoDeleted]);
+
+  const onDownloadClick = useCallback(() => {
+    if (!jobId) return;
+    setJob((prev) => (prev && prev.id === jobId && prev.autoDeleteAfterDownload ? { ...prev, downloadState: "downloading" } : prev));
+    sendDownloadIntent(jobId).then((r) => {
+      if (r.gone) handleAutoDeleted();
+    });
+  }, [jobId, handleAutoDeleted]);
 
   const highlights = useMemo<Highlight[]>(() => [...(job?.highlights || []), ...manualHighlights], [job?.highlights, manualHighlights]);
 
@@ -1984,7 +2041,7 @@ export function UrusKlipApp() {
                   <CheckCircle2 className="h-4 w-4 text-emerald-600" /> Hasil Klip ({rendered.length})
                 </h4>
                 {anyRenderedClipAvailable ? (
-                  <a href={job.zipUrl || zipUrlFor(job.id)} className={btnGhost} download>
+                  <a href={job.zipUrl || zipUrlFor(job.id)} onClick={onDownloadClick} className={btnGhost} download>
                     <Download className="h-4 w-4" /> Download Semua (ZIP)
                   </a>
                 ) : (
@@ -1993,6 +2050,9 @@ export function UrusKlipApp() {
                   </span>
                 )}
               </div>
+              {job.autoDeleteAfterDownload && anyRenderedClipAvailable && (
+                <DownloadCountdown state={job.downloadState} deadlineAt={job.downloadDeadlineAt} serverTime={job.serverTime} />
+              )}
               <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {rendered.map((c) => {
                   const clipExpired = jobFilesExpired || c.fileAvailable === false;
@@ -2050,7 +2110,7 @@ export function UrusKlipApp() {
                           File sudah dibersihkan otomatis, riwayat tetap tersimpan.
                         </p>
                       ) : (
-                        <a href={c.downloadUrl} download className={`${btnPrimary} mt-3 w-full`}>
+                        <a href={c.downloadUrl} download onClick={onDownloadClick} className={`${btnPrimary} mt-3 w-full`}>
                           <Download className="h-4 w-4" /> Download MP4
                         </a>
                       )}

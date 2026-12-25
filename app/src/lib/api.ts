@@ -232,6 +232,25 @@ export async function getJob(jobId: string): Promise<JobRecord> {
   return data.job;
 }
 
+/** Beri tahu worker bahwa pengguna mengklik unduh (membatalkan timer hapus otomatis). */
+export async function sendDownloadIntent(
+  jobId: string
+): Promise<{ gone: boolean; state?: JobRecord["downloadState"]; deadlineAt?: string | null; serverTime?: string }> {
+  try {
+    const res = await fetch(`${getWorkerUrl()}/api/jobs/${encodeURIComponent(jobId)}/download-intent`, { method: "POST" });
+    if (res.status === 404 || res.status === 410) return { gone: true };
+    const data = (await res.json()) as {
+      ok?: boolean;
+      downloadState?: JobRecord["downloadState"];
+      downloadDeadlineAt?: string | null;
+      serverTime?: string;
+    };
+    return { gone: false, state: data.downloadState, deadlineAt: data.downloadDeadlineAt, serverTime: data.serverTime };
+  } catch {
+    return { gone: false };
+  }
+}
+
 export async function deleteJob(jobId: string): Promise<void> {
   const res = await fetch(`${getWorkerUrl()}/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
   await parseJson(res);

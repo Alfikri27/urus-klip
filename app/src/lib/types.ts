@@ -11,6 +11,7 @@ export type AnalysisSource = "gemini" | "local";
 export type MusicMode = "auto_niche" | "manual";
 export type JobStatus = "analyzing" | "ready" | "rendering" | "done" | "error" | string;
 export type FileStatus = "active" | "expired" | string;
+export type DownloadState = "pending" | "downloading" | "partial" | "downloaded";
 export type RetentionDays = 0 | 3 | 7 | 14;
 
 export interface AiSettingsStatus {
@@ -143,6 +144,11 @@ export interface JobRecord {
   logs?: string[];
   error?: string | null;
   zipUrl?: string | null;
+  autoDeleteAfterDownload?: boolean;
+  downloadDeadlineAt?: string | null;
+  downloadState?: DownloadState | null;
+  downloadedClips?: string[];
+  serverTime?: string;
   highlightsCount?: number;
   renderedCount?: number;
 }
