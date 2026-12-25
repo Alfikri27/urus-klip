@@ -18,7 +18,18 @@ export const DEFAULT_TITLE_ACCENTS: Record<TitleFormat, string> = {
   none: "#C81E1E",
 };
 
+export const VALID_TITLE_FORMATS: readonly TitleFormat[] = ["bottom_white_card", "top_quote", "none"];
 export const VALID_TITLE_SIZES: readonly TitleSize[] = ["small", "medium", "large"];
+
+export function normalizeTitleFormat(raw: unknown, showTitleFallback = true): TitleFormat {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if ((VALID_TITLE_FORMATS as readonly string[]).includes(trimmed)) {
+      return trimmed as TitleFormat;
+    }
+  }
+  return showTitleFallback ? "bottom_white_card" : "none";
+}
 
 export const DEFAULT_MUSIC_VOLUME = 18;
 export const DEFAULT_MUSIC_MODE: MusicMode = "auto_niche";
@@ -314,19 +325,24 @@ export function resolveDefaultAccentColor(format: TitleFormat): string {
 
 export function normalizeAppSettings(raw: Partial<AppSettings> | null | undefined): AppSettings {
   const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
-  let titleFormat: TitleFormat = merged.titleFormat;
-  if (!raw?.titleFormat) {
-    titleFormat = raw?.showTitle === false ? "none" : "bottom_white_card";
-  }
+  const rawFormat = typeof raw?.titleFormat === "string" ? raw.titleFormat.trim() : "";
+  const hasValidTitleFormat = (VALID_TITLE_FORMATS as readonly string[]).includes(rawFormat);
+  const titleFormat: TitleFormat = hasValidTitleFormat
+    ? (rawFormat as TitleFormat)
+    : raw?.showTitle === false
+      ? "none"
+      : "bottom_white_card";
   const showTitle = titleFormat !== "none";
   const rawBg = typeof merged.titleBgColor === "string" ? merged.titleBgColor.trim() : "";
   const upperBg = rawBg.toUpperCase();
-  const isLegacyBannerBg = !raw?.titleFormat && (upperBg === "#FFF6E0" || upperBg === "#FFD600");
+  const isLegacyBannerBg = !hasValidTitleFormat && (upperBg === "#FFF6E0" || upperBg === "#FFD600");
   const titleBgColor = !rawBg || isLegacyBannerBg ? "#FFFFFF" : rawBg;
-  const titleAccentColor = merged.titleAccentColor || resolveDefaultAccentColor(titleFormat);
+  const titleAccentColor =
+    (typeof merged.titleAccentColor === "string" && merged.titleAccentColor.trim()) ||
+    resolveDefaultAccentColor(titleFormat);
   const titleSize = normalizeTitleSize(raw?.titleSize ?? merged.titleSize);
   const frameEnabled = raw?.frameEnabled !== undefined ? Boolean(raw.frameEnabled) : true;
-  const frameColor = merged.frameColor || "#047857";
+  const frameColor = (typeof merged.frameColor === "string" && merged.frameColor.trim()) || "#047857";
   const musicEnabled = raw?.musicEnabled !== undefined ? Boolean(raw.musicEnabled) : false;
   const musicMode = normalizeMusicMode(raw?.musicMode, DEFAULT_MUSIC_MODE);
   const musicId =
@@ -339,7 +355,7 @@ export function normalizeAppSettings(raw: Partial<AppSettings> | null | undefine
     titleSize,
     showTitle,
     titleBgColor,
-    titleTextColor: merged.titleTextColor || "#111111",
+    titleTextColor: (typeof merged.titleTextColor === "string" && merged.titleTextColor.trim()) || "#111111",
     titleAccentColor,
     customTitle: merged.customTitle || "",
     frameEnabled,

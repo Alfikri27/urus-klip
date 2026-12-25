@@ -76,7 +76,6 @@ import {
   normalizeMusicDefaults,
   normalizeMusicMode,
   normalizeMusicNiches,
-  normalizeTitleSize,
   parseTime,
   readDeleteSourceAfterPref,
   resolveMusicForClip,
@@ -84,6 +83,17 @@ import {
   statusLabel,
   writeDeleteSourceAfterPref,
 } from "@/lib/format";
+import {
+  applyClipEditChange,
+  applyGlobalRenderStyleToAllDrafts,
+  buildRenderClipPayload,
+  normalizeClipSettings,
+  pickClipSettings,
+  resolveDisplayedClipSettings,
+  syncGlobalRenderStyleToDrafts,
+  syncHighlightsWithDrafts,
+  type ClipDraft,
+} from "@/lib/renderSync";
 import type {
   AiSettingsStatus,
   AppSettings,
@@ -98,24 +108,10 @@ import type {
   Quality,
   RenderClipPayload,
   SourceTab,
-  SubtitleLine,
 } from "@/lib/types";
 
 const SETTINGS_KEY = "urus-klip-settings";
 const THEME_KEY = "urus-klip-theme";
-
-interface ClipDraft {
-  selected: boolean;
-  expanded: boolean;
-  customized?: boolean;
-  musicCustomized?: boolean;
-  titleEdited?: boolean;
-  title: string;
-  startText: string;
-  endText: string;
-  subtitles: SubtitleLine[];
-  settings: ClipSettings;
-}
 
 const card = "rounded-2xl border border-[#EADAC9] bg-white shadow-sm dark:border-[#3E2723] dark:bg-[#241713]";
 const inputCls =
@@ -125,31 +121,6 @@ const btnPrimary =
 const btnGhost =
   "inline-flex items-center justify-center gap-2 rounded-xl border border-[#EADAC9] bg-white px-3 py-2 text-sm font-medium transition hover:bg-[#F5ECE3] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#533B32] dark:bg-[#241713] dark:hover:bg-[#3E2723]";
 const labelCls = "mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[#6D4C41] dark:text-[#D7B48C]";
-
-function pickClipSettings(s: AppSettings): ClipSettings {
-  return {
-    ratio: s.ratio,
-    quality: s.quality,
-    faceFocus: s.faceFocus,
-    subtitleEnabled: s.subtitleEnabled,
-    subtitleStyle: s.subtitleStyle,
-    subtitleSize: s.subtitleSize,
-    subtitlePosition: s.subtitlePosition,
-    showTitle: s.titleFormat !== "none",
-    titleFormat: s.titleFormat || "bottom_white_card",
-    titleSize: normalizeTitleSize(s.titleSize),
-    titleBgColor: s.titleBgColor || "#FFFFFF",
-    titleTextColor: s.titleTextColor || "#111111",
-    titleAccentColor: s.titleAccentColor || (s.titleFormat === "top_quote" ? "#FFD600" : "#C81E1E"),
-    customTitle: s.customTitle || "",
-    frameEnabled: s.frameEnabled ?? true,
-    frameColor: s.frameColor || "#047857",
-    musicEnabled: Boolean(s.musicEnabled),
-    musicMode: normalizeMusicMode(s.musicMode, DEFAULT_MUSIC_MODE),
-    musicId: s.musicId || null,
-    musicVolume: clampMusicVolume(s.musicVolume, DEFAULT_MUSIC_VOLUME),
-  };
-}
 
 function transcriptSourceLabel(job: JobRecord | null | undefined): string {
   if (!job) return "";
@@ -238,9 +209,11 @@ export function UrusKlipApp() {
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (raw) {
         const s = normalizeAppSettings(JSON.parse(raw) as Partial<AppSettings>);
+        const nextClipStyle = pickClipSettings(s);
         setSettings(s);
         setSettingsDraft(s);
-        setRenderStyle(pickClipSettings(s));
+        setRenderStyle(nextClipStyle);
+        setDrafts((prev) => syncGlobalRenderStyleToDrafts(prev, nextClipStyle));
         setMusicNiches(normalizeMusicNiches(s.musicNiches));
         setDuration(s.targetDuration);
         setDownloadQuality(s.downloadQuality);
@@ -398,65 +371,21 @@ export function UrusKlipApp() {
 
   const highlights = useMemo<Highlight[]>(() => [...(job?.highlights || []), ...manualHighlights], [job?.highlights, manualHighlights]);
 
-  // Build drafts when highlights change (keep existing edits)
+  // Build & sync drafts when highlights or global renderStyle change (keep explicit per-clip overrides)
   useEffect(() => {
-    setDrafts((prev) => {
-      const next: Record<string, ClipDraft> = {};
-      for (const h of highlights) {
-        next[h.id] =
-          prev[h.id] || {
-            selected: true,
-            expanded: false,
-            customized: false,
-            musicCustomized: false,
-            titleEdited: false,
-            title: h.title || "",
-            startText: formatTime(h.startSec),
-            endText: formatTime(h.endSec),
-            subtitles: (h.subtitles || []).map((s) => ({ ...s })),
-            settings: { ...renderStyle },
-          };
-      }
-      return next;
-    });
+    setDrafts((prev) => syncHighlightsWithDrafts(prev, highlights, renderStyle));
   }, [highlights, renderStyle]);
 
   const updateDraft = (id: string, patch: Partial<ClipDraft>) => setDrafts((d) => ({ ...d, [id]: { ...d[id], ...patch } }));
 
   const handleGlobalRenderStyleChange = (nextStyle: ClipSettings) => {
-    setRenderStyle(nextStyle);
-    setDrafts((prev) => {
-      const next: Record<string, ClipDraft> = {};
-      for (const [id, dr] of Object.entries(prev)) {
-        if (!dr.customized && !dr.musicCustomized) {
-          next[id] = { ...dr, settings: { ...nextStyle } };
-        } else if (dr.customized && !dr.musicCustomized) {
-          next[id] = {
-            ...dr,
-            settings: {
-              ...dr.settings,
-              musicEnabled: nextStyle.musicEnabled,
-              musicMode: nextStyle.musicMode,
-              musicId: nextStyle.musicId,
-              musicVolume: nextStyle.musicVolume,
-            },
-          };
-        } else {
-          next[id] = dr;
-        }
-      }
-      return next;
-    });
+    const normalized = normalizeClipSettings(nextStyle);
+    setRenderStyle(normalized);
+    setDrafts((prev) => syncGlobalRenderStyleToDrafts(prev, normalized));
   };
 
   const applyRenderStyleToAll = () => {
-    setDrafts((prev) => {
-      const next: Record<string, ClipDraft> = {};
-      for (const [id, dr] of Object.entries(prev)) {
-        next[id] = { ...dr, customized: false, musicCustomized: false, settings: { ...renderStyle } };
-      }
-      return next;
-    });
+    setDrafts((prev) => applyGlobalRenderStyleToAllDrafts(prev, renderStyle));
     setNotice("Pengaturan tampilan, bingkai & musik diterapkan ke semua klip.");
   };
 
@@ -930,9 +859,11 @@ export function UrusKlipApp() {
       tone: "primary",
       onConfirm: () => {
         const s = normalizeAppSettings({ ...settingsDraft, musicNiches });
+        const nextClipStyle = pickClipSettings(s);
         setSettings(s);
         setSettingsDraft(s);
-        setRenderStyle(pickClipSettings(s));
+        setRenderStyle(nextClipStyle);
+        setDrafts((prev) => syncGlobalRenderStyleToDrafts(prev, nextClipStyle));
         setMusicNiches(normalizeMusicNiches(s.musicNiches));
         setDuration(s.targetDuration);
         setDownloadQuality(s.downloadQuality);
@@ -950,48 +881,13 @@ export function UrusKlipApp() {
   const buildPayload = (h: Highlight): RenderClipPayload | null => {
     const d = drafts[h.id];
     if (!d) return null;
-    const s = parseTime(d.startText);
-    const e = parseTime(d.endText);
-    const range = clampRange(s ?? h.startSec, e ?? h.endSec, job?.meta?.duration);
-    const clipCustom = (d.settings.customTitle || "").trim();
-    const globalCustom = (renderStyle.customTitle || "").trim();
-    const effectiveCustomTitle = clipCustom || (!d.titleEdited ? globalCustom : "");
-    const titleFormat = d.settings.titleFormat || "bottom_white_card";
-    const showTitle = titleFormat !== "none";
-    const isMusicOverride = Boolean(d.musicCustomized);
-    return {
-      id: h.id,
-      niche: h.niche || "umum",
-      startSec: range.startSec,
-      endSec: range.endSec,
-      title: d.title.trim() || h.title,
-      customTitle: effectiveCustomTitle || undefined,
-      isCustomTitle: Boolean(d.titleEdited || effectiveCustomTitle),
-      customSubtitles: d.subtitles,
-      ...d.settings,
-      titleFormat,
-      titleSize: normalizeTitleSize(d.settings.titleSize),
-      showTitle,
-      showTitleOverlay: showTitle,
-      titleBgColor: d.settings.titleBgColor || "#FFFFFF",
-      titleTextColor: d.settings.titleTextColor || "#111111",
-      titleAccentColor: d.settings.titleAccentColor || (titleFormat === "top_quote" ? "#FFD600" : "#C81E1E"),
-      frameEnabled: d.settings.frameEnabled ?? true,
-      frameColor: d.settings.frameColor || "#047857",
-      musicOverride: isMusicOverride,
-      musicMode: currentMusicDefaults.musicMode,
-      ...(isMusicOverride
-        ? {
-            musicEnabled: Boolean(d.settings.musicEnabled),
-            musicId: d.settings.musicId || null,
-            musicVolume: clampMusicVolume(d.settings.musicVolume, DEFAULT_MUSIC_VOLUME),
-          }
-        : {
-            musicEnabled: Boolean(currentMusicDefaults.musicEnabled),
-            musicId: undefined,
-            musicVolume: undefined,
-          }),
-    };
+    return buildRenderClipPayload({
+      highlight: h,
+      draft: d,
+      globalStyle: renderStyle,
+      musicDefaults: currentMusicDefaults,
+      maxDurationSec: job?.meta?.duration,
+    });
   };
 
   const doRender = async (ids: string[]) => {
@@ -1656,6 +1552,14 @@ export function UrusKlipApp() {
                               <Music2 className="h-3 w-3 shrink-0" />
                               <span className="truncate">{musicBadgeText}</span>
                             </span>
+                            {d.customized && (
+                              <span
+                                data-testid="clip-visual-custom-badge"
+                                className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+                              >
+                                Tampilan kustom
+                              </span>
+                            )}
                             <span className="text-xs text-[#6D4C41] dark:text-[#D7B48C]">
                               {formatTime(h.startSec)} – {formatTime(h.endSec)} · {Math.round(dur)}d
                             </span>
@@ -1703,28 +1607,24 @@ export function UrusKlipApp() {
                       </div>
 
                       {d.expanded && (() => {
-                        const effectiveClipSettings: ClipSettings = d.musicCustomized
-                          ? d.settings
-                          : {
-                              ...d.settings,
-                              musicEnabled: currentMusicDefaults.musicEnabled,
-                              musicMode: currentMusicDefaults.musicMode,
-                              musicId: resolvedMusic.musicId ?? d.settings.musicId,
-                              musicVolume: resolvedMusic.musicId ? resolvedMusic.musicVolume : d.settings.musicVolume,
-                            };
+                        const effectiveClipSettings = resolveDisplayedClipSettings(
+                          d,
+                          renderStyle,
+                          currentMusicDefaults,
+                          resolvedMusic,
+                        );
                         return (
                         <div className="mt-3 space-y-3 rounded-xl border border-[#EADAC9] bg-white p-3 dark:border-[#533B32] dark:bg-[#241713]">
                           <ClipRenderSettings
                             value={effectiveClipSettings}
                             onChange={(v) => {
-                              const musicChanged =
-                                v.musicEnabled !== effectiveClipSettings.musicEnabled ||
-                                v.musicId !== effectiveClipSettings.musicId ||
-                                v.musicVolume !== effectiveClipSettings.musicVolume;
-                              updateDraft(h.id, {
-                                settings: v,
-                                customized: true,
-                                ...(musicChanged ? { musicCustomized: true } : {}),
+                              setDrafts((prev) => {
+                                const current = prev[h.id];
+                                if (!current) return prev;
+                                return {
+                                  ...prev,
+                                  [h.id]: applyClipEditChange(current, effectiveClipSettings, v),
+                                };
                               });
                             }}
                             sampleTitle={d.title}

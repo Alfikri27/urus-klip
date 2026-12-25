@@ -4431,6 +4431,11 @@ def cmd_render(cfg: dict) -> dict:
                 title_accent_color=title_accent_color,
                 title_size=title_size,
             )
+        elif overlay_path.exists():
+            try:
+                overlay_path.unlink(missing_ok=True)
+            except Exception:
+                pass
 
         ass_path = clips_dir / f"{clip_id}.ass"
         need_ass = subtitle_enabled and len(subtitles) > 0

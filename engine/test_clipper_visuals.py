@@ -342,6 +342,117 @@ class TestOverlayRendering(unittest.TestCase):
             )
             self.assertGreater(int(yellow_mask.sum()), 1_500, "Badge kutip kuning harus tergambar di kiri atas")
 
+            # Pastikan strip teks di bawah badge berwarna PUTIH (#FFFFFF), BUKAN kuning!
+            strip_area = arr[185:360, 40:660]
+            strip_white_mask = (
+                (strip_area[:, :, 0] > 245)
+                & (strip_area[:, :, 1] > 245)
+                & (strip_area[:, :, 2] > 245)
+                & (strip_area[:, :, 3] > 245)
+            )
+            strip_yellow_mask = (
+                (strip_area[:, :, 0] > 235)
+                & (strip_area[:, :, 1] > 195)
+                & (strip_area[:, :, 2] < 40)
+                & (strip_area[:, :, 3] > 240)
+            )
+            self.assertGreater(int(strip_white_mask.sum()), 8_000, "Strip teks top_quote harus putih #FFFFFF")
+            self.assertEqual(
+                int(strip_yellow_mask.sum()),
+                0,
+                "Strip teks top_quote tidak boleh kuning jika titleBgColor=#FFFFFF",
+            )
+
+    def test_top_quote_respects_explicit_yellow_bg_when_user_chooses_it(self):
+        img, metrics = clipper.render_clip_overlay_png(
+            out_path=None,
+            width=720,
+            height=1280,
+            frame_enabled=False,
+            title="Tidur Kurang 2-3 Jam Berbahaya",
+            title_format="top_quote",
+            title_bg_color="#FFD600",
+            title_text_color="#111111",
+            title_accent_color="#FFD600",
+        )
+        self.assertGreater(metrics["topOccupiedPx"], 200)
+        arr = np.array(img)
+        strip_area = arr[185:360, 40:660]
+        strip_yellow_mask = (
+            (strip_area[:, :, 0] > 235)
+            & (strip_area[:, :, 1] > 195)
+            & (strip_area[:, :, 2] < 40)
+            & (strip_area[:, :, 3] > 240)
+        )
+        self.assertGreater(
+            int(strip_yellow_mask.sum()),
+            5_000,
+            "Strip teks top_quote harus kuning saat user memang memilih titleBgColor=#FFD600",
+        )
+
+    def test_bottom_white_card_has_white_bottom_card_and_no_top_yellow_quote(self):
+        img, metrics = clipper.render_clip_overlay_png(
+            out_path=None,
+            width=720,
+            height=1280,
+            frame_enabled=False,
+            title="Tidur Kurang *2-3 Jam* Berbahaya Untuk Tubuh",
+            title_format="bottom_white_card",
+            title_size="medium",
+            title_bg_color="#FFFFFF",
+            title_text_color="#111111",
+            title_accent_color="#C81E1E",
+        )
+        self.assertEqual(metrics["titleFormat"], "bottom_white_card")
+        self.assertGreater(metrics["bottomOccupiedPx"], 120)
+        self.assertEqual(metrics["topOccupiedPx"], 0)
+
+        arr = np.array(img)
+        # Area atas harus sepenuhnya transparan (tidak ada badge/strip Quote Atas kuning)
+        top_area = arr[0:450, :]
+        self.assertEqual(int(top_area[:, :, 3].max()), 0, "Format bottom_white_card tidak boleh menggambar di area atas")
+
+        # Area bawah harus memiliki kartu putih (#FFFFFF) + teks hitam + aksen merah, tanpa kuning
+        bottom_area = arr[900:1240, 40:680]
+        white_mask = (
+            (bottom_area[:, :, 0] > 245)
+            & (bottom_area[:, :, 1] > 245)
+            & (bottom_area[:, :, 2] > 245)
+            & (bottom_area[:, :, 3] > 245)
+        )
+        yellow_mask = (
+            (bottom_area[:, :, 0] > 235)
+            & (bottom_area[:, :, 1] > 195)
+            & (bottom_area[:, :, 2] < 40)
+            & (bottom_area[:, :, 3] > 240)
+        )
+        self.assertGreater(int(white_mask.sum()), 10_000)
+        self.assertEqual(int(yellow_mask.sum()), 0)
+
+    def test_none_format_with_frame_has_no_title_pixels(self):
+        img_frame_only, metrics = clipper.render_clip_overlay_png(
+            out_path=None,
+            width=720,
+            height=1280,
+            frame_enabled=True,
+            frame_color="#047857",
+            title="Judul Ini Tidak Boleh Muncul",
+            title_format="none",
+        )
+        self.assertEqual(metrics["titleFormat"], "none")
+        self.assertEqual(metrics["bottomOccupiedPx"], 0)
+        self.assertEqual(metrics["topOccupiedPx"], 0)
+        arr = np.array(img_frame_only)
+        # Tidak ada kartu putih atau badge kuning di mana pun
+        white_mask = (
+            (arr[:, :, 0] > 240) & (arr[:, :, 1] > 240) & (arr[:, :, 2] > 240) & (arr[:, :, 3] > 200)
+        )
+        yellow_mask = (
+            (arr[:, :, 0] > 235) & (arr[:, :, 1] > 195) & (arr[:, :, 2] < 40) & (arr[:, :, 3] > 200)
+        )
+        self.assertEqual(int(white_mask.sum()), 0)
+        self.assertEqual(int(yellow_mask.sum()), 0)
+
     def test_none_format_without_frame_is_transparent(self):
         img, metrics = clipper.render_clip_overlay_png(
             out_path=None,

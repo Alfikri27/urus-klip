@@ -978,31 +978,32 @@ function normalizeRenderClip(clip) {
       : c.showTitle !== undefined && c.showTitle !== null
         ? Boolean(c.showTitle)
         : true;
-  let titleFormat = typeof c.titleFormat === "string" && VALID_TITLE_FORMATS.has(c.titleFormat)
-    ? c.titleFormat
+  const rawTitleFormat = typeof c.titleFormat === "string" ? c.titleFormat.trim() : "";
+  let titleFormat = VALID_TITLE_FORMATS.has(rawTitleFormat)
+    ? rawTitleFormat
     : rawShow
       ? "bottom_white_card"
       : "none";
-  if (rawShow === false && !c.titleFormat) {
+  if (rawShow === false && !rawTitleFormat) {
     titleFormat = "none";
   }
-  const titleSize = typeof c.titleSize === "string" && VALID_TITLE_SIZES.has(c.titleSize)
-    ? c.titleSize
-    : "medium";
+  const rawTitleSize = typeof c.titleSize === "string" ? c.titleSize.trim().toLowerCase() : "";
+  const titleSize = VALID_TITLE_SIZES.has(rawTitleSize) ? rawTitleSize : "medium";
   const showTitle = titleFormat !== "none";
   const defaultAccent = titleFormat === "top_quote" ? "#FFD600" : "#C81E1E";
+  const cleanHex = (val, fallback) => (typeof val === "string" && val.trim() ? val.trim() : fallback);
   return {
     ...c,
     showTitle,
     showTitleOverlay: showTitle,
     titleFormat,
     titleSize,
-    titleBgColor: c.titleBgColor || "#FFFFFF",
-    titleTextColor: c.titleTextColor || "#111111",
-    titleAccentColor: c.titleAccentColor || defaultAccent,
+    titleBgColor: cleanHex(c.titleBgColor, "#FFFFFF"),
+    titleTextColor: cleanHex(c.titleTextColor, "#111111"),
+    titleAccentColor: cleanHex(c.titleAccentColor, defaultAccent),
     customTitle: typeof c.customTitle === "string" ? c.customTitle : "",
     frameEnabled: c.frameEnabled !== undefined && c.frameEnabled !== null ? Boolean(c.frameEnabled) : true,
-    frameColor: c.frameColor || "#047857",
+    frameColor: cleanHex(c.frameColor, "#047857"),
   };
 }
 

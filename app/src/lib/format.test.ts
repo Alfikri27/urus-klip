@@ -141,6 +141,14 @@ test("switchTitleFormat updates default accent automatically, keeps titleBgColor
   // Nilai titleSize tidak valid fallback ke medium
   const invalidSize = normalizeAppSettings({ titleSize: "huge" as unknown as "medium" });
   assert.equal(invalidSize.titleSize, "medium");
+
+  // Nilai titleFormat tidak valid/legacy fallback ke bottom_white_card + putih #FFFFFF
+  const invalidFormat = normalizeAppSettings({
+    titleFormat: "legacy_banner" as unknown as "bottom_white_card",
+    titleBgColor: "#FFD600",
+  });
+  assert.equal(invalidFormat.titleFormat, "bottom_white_card");
+  assert.equal(invalidFormat.titleBgColor, "#FFFFFF");
 });
 
 test("deleteSourceAfter defaults to true and respects explicit user choice in storage", () => {
