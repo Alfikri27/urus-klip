@@ -3,6 +3,7 @@ node_modules/
 engine/.venv/
 engine/__pycache__/
 worker/jobs/
+worker/music/
 worker/*.log
 publik/*.log
 publik/*.txt

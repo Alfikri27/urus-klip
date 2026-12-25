@@ -11,6 +11,12 @@
  *   DELETE /api/cookies
  *   POST   /api/analyze         (JSON YouTube/Drive atau multipart/form-data upload)
  *   POST   /api/render          (Render 1 atau banyak klip terpilih)
+ *   GET    /api/music
+ *   GET    /api/music/:id/audio (Range streaming)
+ *   POST   /api/music/upload    (multipart audio/video -> permanen)
+ *   POST   /api/music/import-url (JSON { url, name? } -> yt-dlp + ffmpeg mp3 192k)
+ *   POST   /api/music/defaults  (JSON { musicEnabled, musicId, musicVolume })
+ *   DELETE /api/music/:id
  *   GET    /api/jobs
  *   POST   /api/jobs/bulk-delete
  *   GET    /api/jobs/:id
@@ -22,9 +28,22 @@
 
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
+import {
+  DEFAULT_MUSIC_MODE,
+  DEFAULT_MUSIC_VOLUME,
+  VALID_MUSIC_MODES,
+  clampMusicVolume,
+  migrateMusicDefaults,
+  normalizeMusicMode,
+  normalizeMusicNiches,
+  parseOptionalBool,
+  resolveMusicSelectionForClip,
+  validateMusicId,
+} from "./music-niche.mjs";
 
 const PORT = Number(process.env.URUS_KLIP_PORT || 3891);
 const PUBLIC_BASE = process.env.URUS_KLIP_PUBLIC_BASE || "https://klip-api.sabaksentral.com";
@@ -32,7 +51,16 @@ const ROOT_DIR = "C:\\kerja\\urus-klip";
 const PYTHON_EXE = path.join(ROOT_DIR, "engine", ".venv", "Scripts", "python.exe");
 const CLIPPER_PY = path.join(ROOT_DIR, "engine", "clipper.py");
 const JOBS_DIR = path.join(ROOT_DIR, "worker", "jobs");
+const MUSIC_DIR = path.join(ROOT_DIR, "worker", "music");
+const MUSIC_INDEX_PATH = path.join(MUSIC_DIR, "index.json");
+const MUSIC_DEFAULTS_PATH = path.join(MUSIC_DIR, "music-defaults.json");
 const COOKIES_PATH = "C:\\kerja\\urus-potong\\secrets\\youtube-cookies.txt";
+const FIREFOX_YT_PROFILE = process.env.URUS_YT_FIREFOX_PROFILE || "C:\\kerja\\firefox-yt-profile";
+const YTDLP_PATHS = [
+  path.join(ROOT_DIR, "bin", "yt-dlp.exe"),
+  "C:\\kerja\\urus-potong\\bin\\yt-dlp.exe",
+  "yt-dlp",
+];
 const GEMINI_ENV_PATH = path.join(ROOT_DIR, "secrets", "gemini.env");
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const ALLOWED_GEMINI_MODELS = new Set([
@@ -44,6 +72,17 @@ const ALLOWED_GEMINI_MODELS = new Set([
 const MAX_JOB_AGE_MS = 24 * 60 * 60 * 1000;
 
 fs.mkdirSync(JOBS_DIR, { recursive: true });
+fs.mkdirSync(MUSIC_DIR, { recursive: true });
+if (!fs.existsSync(MUSIC_INDEX_PATH)) {
+  fs.writeFileSync(MUSIC_INDEX_PATH, "[]\n", "utf-8");
+}
+if (!fs.existsSync(MUSIC_DEFAULTS_PATH)) {
+  fs.writeFileSync(
+    MUSIC_DEFAULTS_PATH,
+    JSON.stringify(migrateMusicDefaults(null), null, 2) + "\n",
+    "utf-8"
+  );
+}
 
 // In-memory job registry synced to job.json on disk
 const jobs = new Map();
@@ -94,15 +133,6 @@ loadExistingJobs();
 setInterval(cleanupOldJobs, 60 * 60 * 1000).unref();
 
 // --- Gemini AI Secret Storage Helpers (NEVER return or log raw GEMINI_API_KEY) ---
-function parseOptionalBool(val) {
-  if (val === undefined || val === null || val === "") return undefined;
-  if (typeof val === "boolean") return val;
-  const s = String(val).trim().toLowerCase();
-  if (s === "true" || s === "1" || s === "yes" || s === "on") return true;
-  if (s === "false" || s === "0" || s === "no" || s === "off") return false;
-  return undefined;
-}
-
 function readGeminiEnvFile() {
   const out = {};
   if (!fs.existsSync(GEMINI_ENV_PATH)) return out;
@@ -326,8 +356,446 @@ function parseAndConvertCookies(inputText) {
 function setCors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id");
-  res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, Mcp-Session-Id");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id, Range");
+  res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, Mcp-Session-Id, Accept-Ranges, Content-Range, Content-Length");
+}
+
+// --- Permanent Background Music Helpers ---
+const ALLOWED_AUDIO_EXTS = new Set([".mp3", ".m4a", ".wav", ".ogg", ".aac"]);
+const ALLOWED_VIDEO_EXTS = new Set([".mp4", ".mov", ".webm"]);
+const AUDIO_MIME_BY_EXT = {
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".aac": "audio/aac",
+};
+
+function resolveMusicFilePath(filename) {
+  if (typeof filename !== "string" || !filename.trim()) return null;
+  const base = path.basename(filename);
+  if (base !== filename || base.startsWith(".") || base === "index.json" || base === "music-defaults.json") {
+    return null;
+  }
+  const resolvedDir = path.resolve(MUSIC_DIR);
+  const resolvedFile = path.resolve(resolvedDir, base);
+  const rel = path.relative(resolvedDir, resolvedFile);
+  if (!rel || rel !== base || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return null;
+  }
+  return resolvedFile;
+}
+
+function loadMusicIndex() {
+  if (!fs.existsSync(MUSIC_INDEX_PATH)) return [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(MUSIC_INDEX_PATH, "utf-8"));
+    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.items) ? raw.items : [];
+    const out = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const id = validateMusicId(item.id);
+      const absPath = resolveMusicFilePath(item.filename);
+      if (!id || !absPath || !fs.existsSync(absPath)) continue;
+      out.push({
+        id,
+        name: String(item.name || id).trim().slice(0, 140) || id,
+        filename: String(item.filename),
+        durationSec: Math.max(0, Math.round((Number(item.durationSec) || 0) * 100) / 100),
+        sizeBytes: Math.max(0, Number(item.sizeBytes) || fs.statSync(absPath).size || 0),
+        sourceUrl: item.sourceUrl ? String(item.sourceUrl) : null,
+        createdAt: item.createdAt || new Date().toISOString(),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function saveMusicIndex(items) {
+  fs.mkdirSync(MUSIC_DIR, { recursive: true });
+  fs.writeFileSync(MUSIC_INDEX_PATH, JSON.stringify(items, null, 2) + "\n", "utf-8");
+}
+
+function loadMusicDefaults() {
+  if (!fs.existsSync(MUSIC_DEFAULTS_PATH)) return migrateMusicDefaults(null);
+  try {
+    const raw = JSON.parse(fs.readFileSync(MUSIC_DEFAULTS_PATH, "utf-8"));
+    return migrateMusicDefaults(raw);
+  } catch {
+    return migrateMusicDefaults(null);
+  }
+}
+
+function saveMusicDefaults(payload = {}) {
+  const current = loadMusicDefaults();
+  const items = loadMusicIndex();
+  const validMusicIds = new Set(items.map((x) => x.id));
+  let nextEnabled = current.musicEnabled;
+  let nextMode = current.musicMode;
+  let nextId = current.musicId;
+  let nextVol = current.musicVolume;
+  let nextNiches = current.niches;
+
+  if (payload.musicEnabled !== undefined) {
+    const parsed = parseOptionalBool(payload.musicEnabled);
+    nextEnabled = parsed !== undefined ? parsed : Boolean(payload.musicEnabled);
+  }
+  if (payload.musicMode !== undefined && payload.musicMode !== null && payload.musicMode !== "") {
+    const candidate = String(payload.musicMode).trim().toLowerCase();
+    if (!VALID_MUSIC_MODES.has(candidate)) {
+      throw new Error("Mode musik tidak valid (gunakan 'auto_niche' atau 'manual').");
+    }
+    nextMode = normalizeMusicMode(candidate, DEFAULT_MUSIC_MODE);
+  }
+  if (payload.musicVolume !== undefined && payload.musicVolume !== null && payload.musicVolume !== "") {
+    nextVol = clampMusicVolume(payload.musicVolume, DEFAULT_MUSIC_VOLUME);
+  }
+  if (payload.musicId !== undefined) {
+    if (payload.musicId === null || payload.musicId === "") {
+      nextId = null;
+    } else {
+      const validId = validateMusicId(String(payload.musicId));
+      if (!validId) throw new Error("ID musik tidak valid.");
+      if (!validMusicIds.has(validId)) {
+        throw new Error("Musik yang dipilih tidak ditemukan.");
+      }
+      nextId = validId;
+    }
+  }
+  if (payload.niches !== undefined) {
+    if (!Array.isArray(payload.niches)) {
+      throw new Error("Daftar niches harus berupa array.");
+    }
+    const normalized = normalizeMusicNiches(payload.niches, {
+      validMusicIds,
+      strictMusicIds: true,
+    });
+    // Jika payload tidak menyertakan 'umum', pertahankan konfigurasi 'umum' lama bila ada
+    const hasUmumInPayload = payload.niches.some(
+      (n) => n && typeof n === "object" && String(n.id || "").trim().toLowerCase() === "umum"
+    );
+    if (!hasUmumInPayload) {
+      const existingUmum = current.niches.find((n) => n.id === "umum");
+      if (existingUmum) {
+        const idx = normalized.findIndex((n) => n.id === "umum");
+        if (idx >= 0) normalized[idx] = { ...existingUmum };
+      }
+    }
+    nextNiches = normalized;
+  }
+
+  const next = {
+    musicEnabled: Boolean(nextEnabled),
+    musicMode: normalizeMusicMode(nextMode, DEFAULT_MUSIC_MODE),
+    musicId: nextId,
+    musicVolume: clampMusicVolume(nextVol, DEFAULT_MUSIC_VOLUME),
+    niches: nextNiches,
+  };
+  fs.mkdirSync(MUSIC_DIR, { recursive: true });
+  fs.writeFileSync(MUSIC_DEFAULTS_PATH, JSON.stringify(next, null, 2) + "\n", "utf-8");
+  return next;
+}
+
+function findYtDlpExe() {
+  for (const candidate of YTDLP_PATHS) {
+    if (candidate === "yt-dlp" || fs.existsSync(candidate)) return candidate;
+  }
+  return "yt-dlp";
+}
+
+function runSpawnCapture(exe, args, timeoutMs = 180000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(exe, args, { windowsHide: true, shell: false });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill();
+      } catch {}
+    }, timeoutMs);
+    child.stdout.on("data", (d) => {
+      stdout += d.toString("utf-8");
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d.toString("utf-8");
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) return reject(new Error(`Proses ${path.basename(exe)} melebihi batas waktu.`));
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
+async function probeAudioDuration(filePath) {
+  const { code, stdout, stderr } = await runSpawnCapture(
+    "ffprobe",
+    ["-v", "error", "-show_format", "-show_streams", "-of", "json", filePath],
+    30000
+  );
+  if (code !== 0) {
+    throw new Error(`File audio tidak valid: ${stderr.trim().slice(-240)}`);
+  }
+  const data = JSON.parse(stdout || "{}");
+  const streams = Array.isArray(data.streams) ? data.streams : [];
+  const audioStream = streams.find((s) => s && s.codec_type === "audio");
+  if (!audioStream) {
+    throw new Error("File tidak memiliki trek audio yang valid.");
+  }
+  const dur = Number(data.format?.duration || audioStream.duration || 0);
+  return Math.max(0, Math.round((Number.isFinite(dur) ? dur : 0) * 100) / 100);
+}
+
+async function extractAudioToMp3(inputPath, outputMp3Path) {
+  const { code, stderr } = await runSpawnCapture(
+    "ffmpeg",
+    ["-y", "-i", inputPath, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", outputMp3Path],
+    180000
+  );
+  if (code !== 0 || !fs.existsSync(outputMp3Path)) {
+    throw new Error(`Gagal mengekstrak audio ke MP3: ${stderr.trim().slice(-300)}`);
+  }
+}
+
+function isYouTubeUrlForMusic(rawUrl) {
+  return /(?:youtube\.com|youtu\.be)/i.test(String(rawUrl || ""));
+}
+
+function getYtCookieArgsForMusic(tmpDir, preferFileOnly = false) {
+  const mode = String(process.env.URUS_YT_COOKIE_MODE || "").trim().toLowerCase();
+  const ffDb = path.join(FIREFOX_YT_PROFILE, "cookies.sqlite");
+  if (!preferFileOnly && mode !== "file" && fs.existsSync(ffDb)) {
+    return ["--cookies-from-browser", `firefox:${FIREFOX_YT_PROFILE}`];
+  }
+  if (fs.existsSync(COOKIES_PATH)) {
+    const tmpCookie = path.join(tmpDir, "_yt_ck_tmp.txt");
+    fs.copyFileSync(COOKIES_PATH, tmpCookie);
+    return ["--cookies", tmpCookie];
+  }
+  return [];
+}
+
+function cleanMusicDisplayName(rawName, fallback = "Musik Latar") {
+  const cleaned = String(rawName || "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+  return cleaned || fallback;
+}
+
+async function saveUploadedMusic(tempInputPath, originalName, customName) {
+  const ext = path.extname(originalName || "").toLowerCase();
+  const isAudio = ALLOWED_AUDIO_EXTS.has(ext);
+  const isVideo = ALLOWED_VIDEO_EXTS.has(ext);
+  if (!isAudio && !isVideo) {
+    throw new Error("Format tidak didukung. Gunakan audio (.mp3, .m4a, .wav, .ogg, .aac) atau video (.mp4, .mov, .webm).");
+  }
+
+  const id = "mus-" + crypto.randomBytes(4).toString("hex");
+  const finalExt = isVideo ? ".mp3" : ext;
+  const filename = `${id}${finalExt}`;
+  const finalPath = resolveMusicFilePath(filename);
+  if (!finalPath) throw new Error("Nama file musik tidak valid.");
+
+  try {
+    if (isVideo) {
+      await extractAudioToMp3(tempInputPath, finalPath);
+    } else {
+      await probeAudioDuration(tempInputPath);
+      fs.copyFileSync(tempInputPath, finalPath);
+    }
+    const durationSec = await probeAudioDuration(finalPath);
+    const stat = fs.statSync(finalPath);
+    const baseName = path.basename(originalName || id, ext);
+    const item = {
+      id,
+      name: cleanMusicDisplayName(customName || baseName, id),
+      filename,
+      durationSec,
+      sizeBytes: stat.size,
+      sourceUrl: null,
+      createdAt: new Date().toISOString(),
+    };
+    const items = loadMusicIndex();
+    items.unshift(item);
+    saveMusicIndex(items);
+    return { item, items, defaults: loadMusicDefaults() };
+  } catch (err) {
+    try {
+      if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
+    } catch {}
+    throw err;
+  }
+}
+
+async function importMusicFromUrl(rawUrl, customName) {
+  const urlStr = String(rawUrl || "").trim();
+  if (!urlStr) throw new Error("Link URL musik/video wajib diisi.");
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(urlStr);
+  } catch {
+    throw new Error("Format URL tidak valid.");
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new Error("URL harus diawali http:// atau https://.");
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "urus-music-dl-"));
+  const id = "mus-" + crypto.randomBytes(4).toString("hex");
+  const filename = `${id}.mp3`;
+  const finalPath = resolveMusicFilePath(filename);
+  if (!finalPath) throw new Error("Gagal menentukan lokasi simpan musik.");
+
+  try {
+    const ytdlp = findYtDlpExe();
+    const outTpl = path.join(tmpDir, "dl.%(ext)s");
+    const isYt = isYouTubeUrlForMusic(urlStr);
+
+    const buildArgs = (cookieArgs) => {
+      const args = ["--no-playlist", "--no-warnings", "--write-info-json", "-f", "bestaudio/best", "-o", outTpl];
+      if (isYt) {
+        args.push("--js-runtimes", "node", "--remote-components", "ejs:github", "--sleep-requests", "1");
+      }
+      if (cookieArgs.length > 0) args.push(...cookieArgs);
+      args.push("--", urlStr);
+      return args;
+    };
+
+    const cookieArgs = isYt ? getYtCookieArgsForMusic(tmpDir, false) : [];
+    let res = await runSpawnCapture(ytdlp, buildArgs(cookieArgs), 180000);
+    if (res.code !== 0 && isYt) {
+      const fallbackCookieArgs = getYtCookieArgsForMusic(tmpDir, true);
+      res = await runSpawnCapture(ytdlp, buildArgs(fallbackCookieArgs), 180000);
+    }
+    if (res.code !== 0) {
+      const cleanErr = String(res.stderr || res.stdout || "")
+        .replace(/--cookies(?:-from-browser)?\s+\S+/gi, "--cookies [REDACTED]")
+        .trim()
+        .slice(-320);
+      throw new Error(`Gagal mengambil audio dari link: ${cleanErr || "yt-dlp gagal."}`);
+    }
+
+    const files = fs.readdirSync(tmpDir);
+    const mediaFile = files.find((f) => {
+      if (!f.startsWith("dl.")) return false;
+      const lower = f.toLowerCase();
+      return !lower.endsWith(".json") && !lower.endsWith(".part") && !lower.endsWith(".txt") && !lower.endsWith(".ytdl");
+    });
+    if (!mediaFile) {
+      throw new Error("File audio/video hasil unduhan tidak ditemukan.");
+    }
+
+    let extractedTitle = "";
+    const infoFile = files.find((f) => f.endsWith(".info.json"));
+    if (infoFile) {
+      try {
+        const info = JSON.parse(fs.readFileSync(path.join(tmpDir, infoFile), "utf-8"));
+        extractedTitle = String(info.track || info.title || info.fulltitle || "").trim();
+      } catch {}
+    }
+
+    await extractAudioToMp3(path.join(tmpDir, mediaFile), finalPath);
+    const durationSec = await probeAudioDuration(finalPath);
+    const stat = fs.statSync(finalPath);
+
+    const item = {
+      id,
+      name: cleanMusicDisplayName(customName || extractedTitle, `Musik ${parsedUrl.hostname}`),
+      filename,
+      durationSec,
+      sizeBytes: stat.size,
+      sourceUrl: urlStr,
+      createdAt: new Date().toISOString(),
+    };
+    const items = loadMusicIndex();
+    items.unshift(item);
+    saveMusicIndex(items);
+    return { item, items, defaults: loadMusicDefaults() };
+  } catch (err) {
+    try {
+      if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
+    } catch {}
+    throw err;
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+function deleteMusicById(rawId) {
+  const id = validateMusicId(rawId);
+  if (!id) throw new Error("ID musik tidak valid.");
+  const items = loadMusicIndex();
+  const idx = items.findIndex((x) => x.id === id);
+  if (idx === -1) return null;
+
+  const [removed] = items.splice(idx, 1);
+  const absPath = resolveMusicFilePath(removed.filename);
+  if (absPath && fs.existsSync(absPath)) {
+    fs.unlinkSync(absPath);
+  }
+  saveMusicIndex(items);
+
+  let defaults = loadMusicDefaults();
+  let defaultsChanged = false;
+  if (defaults.musicId === id) {
+    defaults = { ...defaults, musicId: null };
+    defaultsChanged = true;
+  }
+  if (Array.isArray(defaults.niches) && defaults.niches.some((n) => n.musicId === id)) {
+    defaults = {
+      ...defaults,
+      niches: defaults.niches.map((n) => (n.musicId === id ? { ...n, musicId: null } : n)),
+    };
+    defaultsChanged = true;
+  }
+  if (defaultsChanged) {
+    fs.writeFileSync(MUSIC_DEFAULTS_PATH, JSON.stringify(defaults, null, 2) + "\n", "utf-8");
+  }
+  return { deleted: id, items, defaults };
+}
+
+function resolveClipMusicConfig(clip, requestMusic = {}, defaults = null, musicItems = null) {
+  const def = defaults || loadMusicDefaults();
+  const items = musicItems || loadMusicIndex();
+  const resolved = resolveMusicSelectionForClip({
+    clip,
+    requestMusic,
+    defaults: def,
+    musicItems: items,
+  });
+
+  let musicPath = "";
+  if (resolved.musicEnabled && resolved.musicId) {
+    const found = items.find((x) => x.id === resolved.musicId);
+    if (found) {
+      const absPath = resolveMusicFilePath(found.filename);
+      if (absPath && fs.existsSync(absPath)) {
+        musicPath = absPath;
+      }
+    }
+  }
+
+  return {
+    musicEnabled: Boolean(resolved.musicEnabled && musicPath),
+    musicMode: resolved.musicMode,
+    musicId: musicPath ? resolved.musicId : null,
+    musicPath,
+    musicVolume: resolved.musicVolume,
+    niche: resolved.niche,
+    musicSource: musicPath ? resolved.source : "none",
+  };
 }
 
 function sendJson(res, status, obj) {
@@ -586,6 +1054,8 @@ async function startAnalyzeJob(params, waitSync = false) {
     URUS_KLIP_AI_ENABLED: effectiveAiEnabled ? "true" : "false",
   };
 
+  const activeNiches = loadMusicDefaults().niches.map(({ id, label }) => ({ id, label }));
+
   const work = runPythonClipper(
     "analyze",
     {
@@ -601,6 +1071,7 @@ async function startAnalyzeJob(params, waitSync = false) {
       targetDuration: job.targetDuration,
       maxHighlights: Number(params.maxHighlights || 6),
       aiEnabled: effectiveAiEnabled,
+      niches: activeNiches,
     },
     (line) => {
       job.stage = line.replace(/^\[urus-klip\]\s*/, "");
@@ -639,7 +1110,7 @@ async function startAnalyzeJob(params, waitSync = false) {
   return job;
 }
 
-async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync = false) {
+async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync = false, requestMusic = {}) {
   const job = jobs.get(jobId);
   if (!job) throw new Error(`Job tidak ditemukan: ${jobId}`);
   if (!job.sourcePath || !fs.existsSync(job.sourcePath)) {
@@ -655,7 +1126,26 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
   job.error = null;
   saveJob(job);
 
-  const normalizedClips = clips.map(normalizeRenderClip);
+  const musicDefaults = loadMusicDefaults();
+  const musicItems = loadMusicIndex();
+  const highlightsById = new Map((job.highlights || []).map((h) => [h.id, h]));
+  const normalizedClips = clips.map((clip) => {
+    const norm = normalizeRenderClip(clip);
+    const matchedHighlight = clip && clip.id ? highlightsById.get(clip.id) : null;
+    const clipWithNiche =
+      clip && clip.niche !== undefined
+        ? clip
+        : { ...clip, niche: matchedHighlight?.niche || "umum" };
+    const musicCfg = resolveClipMusicConfig(clipWithNiche, requestMusic, musicDefaults, musicItems);
+    return {
+      ...norm,
+      niche: musicCfg.niche,
+      musicEnabled: musicCfg.musicEnabled,
+      musicId: musicCfg.musicId,
+      musicPath: musicCfg.musicPath,
+      musicVolume: musicCfg.musicVolume,
+    };
+  });
 
   const work = runPythonClipper(
     "render",
@@ -744,6 +1234,10 @@ const MCP_TOOLS = [
         customTitle: { type: "string", description: "Opsional: teks judul kustom (dukung *kata* untuk aksen)" },
         frameEnabled: { type: "boolean", description: "Aktifkan bingkai warna gradasi tanpa teks (default true)" },
         frameColor: { type: "string", description: "Warna bingkai hex (default #047857)" },
+        musicEnabled: { type: "boolean", description: "Opsional: aktifkan musik latar permanen (default mengikuti pengaturan server)" },
+        musicMode: { type: "string", enum: ["auto_niche", "manual"], description: "Opsional: mode musik 'auto_niche' atau 'manual'" },
+        musicId: { type: "string", description: "Opsional: ID musik latar tersimpan (default mengikuti pengaturan server)" },
+        musicVolume: { type: "number", description: "Opsional: volume musik latar 0-100 (default 18)" },
         deleteSourceAfter: { type: "boolean", description: "Hapus file sumber mentah setelah render untuk hemat disk (default false)" },
         wait: { type: "boolean", description: "Tunggu sampai render selesai (default true)" },
       },
@@ -824,6 +1318,7 @@ async function handleMcpCall(body) {
           highlights: (job.highlights || []).map((h) => ({
             id: h.id,
             title: h.title,
+            niche: h.niche || "umum",
             score: h.score,
             reason: h.reason,
             startSec: h.startSec,
@@ -841,6 +1336,7 @@ async function handleMcpCall(body) {
           const h = (job.highlights || []).find((x) => x.id === cid) || job.highlights?.[0];
           return {
             id: h ? h.id : cid,
+            niche: h ? h.niche || "umum" : "umum",
             startSec: h ? h.startSec : 0,
             endSec: h ? h.endSec : 60,
             title: h ? h.title : "Klip Utama",
@@ -862,7 +1358,12 @@ async function handleMcpCall(body) {
           };
         });
         const wait = args.wait !== false;
-        const res = await startRenderJob(args.jobId, clips, Boolean(args.deleteSourceAfter), wait);
+        const mcpMusic = {};
+        if (args.musicEnabled !== undefined) mcpMusic.musicEnabled = args.musicEnabled;
+        if (args.musicMode !== undefined) mcpMusic.musicMode = args.musicMode;
+        if (args.musicId !== undefined) mcpMusic.musicId = args.musicId;
+        if (args.musicVolume !== undefined) mcpMusic.musicVolume = args.musicVolume;
+        const res = await startRenderJob(args.jobId, clips, Boolean(args.deleteSourceAfter), wait, mcpMusic);
         out = {
           jobId: res.job.id,
           status: res.job.status,
@@ -880,7 +1381,7 @@ async function handleMcpCall(body) {
           meta: job.meta,
           highlightsCount: (job.highlights || []).length,
           highlights: (job.highlights || []).map((h) => ({
-            id: h.id, title: h.title, score: h.score, startSec: h.startSec, endSec: h.endSec, reason: h.reason,
+            id: h.id, title: h.title, niche: h.niche || "umum", score: h.score, startSec: h.startSec, endSec: h.endSec, reason: h.reason,
           })),
           renderedClips: job.renderedClips,
           zipUrl: (job.renderedClips || []).length > 0 ? `${PUBLIC_BASE}/api/jobs/${job.id}/zip` : null,
@@ -1049,16 +1550,153 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // Permanent Background Music API
+    if (req.method === "GET" && pathname === "/api/music") {
+      return sendJson(res, 200, {
+        ok: true,
+        items: loadMusicIndex(),
+        defaults: loadMusicDefaults(),
+      });
+    }
+
+    const musicAudioMatch = pathname.match(/^\/api\/music\/([^/]+)\/audio$/);
+    if (req.method === "GET" && musicAudioMatch) {
+      let decodedId;
+      try {
+        decodedId = decodeURIComponent(musicAudioMatch[1]);
+      } catch {
+        return sendJson(res, 400, { ok: false, error: "ID musik tidak valid." });
+      }
+      const id = validateMusicId(decodedId);
+      if (!id) return sendJson(res, 400, { ok: false, error: "ID musik tidak valid." });
+
+      const item = loadMusicIndex().find((x) => x.id === id);
+      if (!item) return sendJson(res, 404, { ok: false, error: "Musik tidak ditemukan." });
+
+      const filePath = resolveMusicFilePath(item.filename);
+      if (!filePath || !fs.existsSync(filePath)) {
+        return sendJson(res, 404, { ok: false, error: "File musik tidak ditemukan." });
+      }
+
+      const stat = fs.statSync(filePath);
+      const total = stat.size;
+      const ext = path.extname(item.filename).toLowerCase();
+      const contentType = AUDIO_MIME_BY_EXT[ext] || "audio/mpeg";
+      const headers = {
+        "Content-Type": contentType,
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=3600",
+      };
+
+      const range = req.headers.range;
+      if (range) {
+        const m = range.match(/bytes=(\d*)-(\d*)/);
+        const start = m && m[1] ? parseInt(m[1], 10) : 0;
+        const end = m && m[2] ? Math.min(total - 1, parseInt(m[2], 10)) : total - 1;
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start >= total || end < start) {
+          res.writeHead(416, { "Content-Range": `bytes */${total}` });
+          return res.end();
+        }
+        res.writeHead(206, {
+          ...headers,
+          "Content-Range": `bytes ${start}-${end}/${total}`,
+          "Content-Length": end - start + 1,
+        });
+        fs.createReadStream(filePath, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, { ...headers, "Content-Length": total });
+        fs.createReadStream(filePath).pipe(res);
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/music/upload") {
+      const ct = req.headers["content-type"] || "";
+      if (!ct.includes("multipart/form-data")) {
+        return sendJson(res, 400, { ok: false, error: "Upload musik harus menggunakan multipart/form-data." });
+      }
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "urus-music-up-"));
+      try {
+        const { fields, uploadedFile, originalName } = await parseMultipartUpload(req, tmpDir);
+        if (!uploadedFile) {
+          return sendJson(res, 400, { ok: false, error: "File audio atau video belum dipilih." });
+        }
+        const saved = await saveUploadedMusic(uploadedFile, originalName, fields.name || "");
+        return sendJson(res, 200, { ok: true, ...saved });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || "Gagal mengunggah musik." });
+      } finally {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {}
+      }
+    }
+
+    if (req.method === "POST" && pathname === "/api/music/import-url") {
+      let body;
+      try {
+        body = await readJsonBody(req, 256 * 1024);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || "Body JSON tidak valid." });
+      }
+      try {
+        const imported = await importMusicFromUrl(body?.url, body?.name);
+        return sendJson(res, 200, { ok: true, ...imported });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || "Gagal mengambil audio dari link." });
+      }
+    }
+
+    if (req.method === "POST" && pathname === "/api/music/defaults") {
+      let body;
+      try {
+        body = await readJsonBody(req, 128 * 1024);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || "Body JSON tidak valid." });
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return sendJson(res, 400, { ok: false, error: "Payload pengaturan musik tidak valid." });
+      }
+      try {
+        const defaults = saveMusicDefaults(body);
+        return sendJson(res, 200, { ok: true, defaults });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || "Gagal menyimpan default musik." });
+      }
+    }
+
+    const musicIdMatch = pathname.match(/^\/api\/music\/([^/]+)$/);
+    if (req.method === "DELETE" && musicIdMatch) {
+      let decodedId;
+      try {
+        decodedId = decodeURIComponent(musicIdMatch[1]);
+      } catch {
+        return sendJson(res, 400, { ok: false, error: "ID musik tidak valid." });
+      }
+      const id = validateMusicId(decodedId);
+      if (!id) return sendJson(res, 400, { ok: false, error: "ID musik tidak valid." });
+      const removed = deleteMusicById(id);
+      if (!removed) return sendJson(res, 404, { ok: false, error: "Musik tidak ditemukan." });
+      return sendJson(res, 200, { ok: true, ...removed });
+    }
+
     // Render clips
     if (req.method === "POST" && pathname === "/api/render") {
       const waitSync = urlObj.searchParams.get("wait") === "1";
       const body = await readJsonBody(req);
       if (!body.jobId) return sendJson(res, 400, { ok: false, error: "jobId wajib diisi." });
+      const settingsObj = body.settings && typeof body.settings === "object" ? body.settings : {};
+      const requestMusic = {};
+      for (const k of ["musicEnabled", "musicMode", "musicId", "musicVolume", "niches"]) {
+        if (body[k] !== undefined) requestMusic[k] = body[k];
+        else if (settingsObj[k] !== undefined) requestMusic[k] = settingsObj[k];
+      }
       const resData = await startRenderJob(
         body.jobId,
         body.clips || [],
         Boolean(body.deleteSourceAfter),
-        waitSync
+        waitSync,
+        requestMusic
       );
       return sendJson(res, 200, { ok: true, jobId: resData.job.id, status: resData.job.status, job: resData.job });
     }

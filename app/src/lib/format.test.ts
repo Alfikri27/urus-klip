@@ -1,9 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  BUILT_IN_MUSIC_NICHES,
   DEFAULT_DELETE_SOURCE_AFTER,
+  DEFAULT_MUSIC_MODE,
+  DEFAULT_MUSIC_VOLUME,
   DEFAULT_SETTINGS,
   DELETE_SOURCE_AFTER_KEY,
+  clampMusicVolume,
   clampRange,
   formatBytes,
   formatTime,
@@ -11,10 +15,13 @@ import {
   isYouTubeUrl,
   makeManualHighlight,
   normalizeAppSettings,
+  normalizeMusicDefaults,
+  normalizeMusicNiches,
   parseDeleteSourceAfterPref,
   parseTime,
   parseTitleEmphasis,
   readDeleteSourceAfterPref,
+  resolveMusicForClip,
   scoreTone,
   subtitlesFromTranscript,
   switchTitleFormat,
@@ -184,4 +191,117 @@ test("deleteSourceAfter defaults to true and respects explicit user choice in st
   };
   assert.equal(readDeleteSourceAfterPref(brokenStorage), true);
   assert.doesNotThrow(() => writeDeleteSourceAfterPref(false, brokenStorage));
+});
+
+test("music defaults and clampMusicVolume normalize safely", () => {
+  assert.equal(DEFAULT_MUSIC_VOLUME, 18);
+  assert.equal(DEFAULT_SETTINGS.musicEnabled, false);
+  assert.equal(DEFAULT_SETTINGS.musicId, null);
+  assert.equal(DEFAULT_SETTINGS.musicVolume, 18);
+
+  assert.equal(clampMusicVolume(18), 18);
+  assert.equal(clampMusicVolume(-5), 0);
+  assert.equal(clampMusicVolume(140), 100);
+  assert.equal(clampMusicVolume("invalid"), 18);
+
+  const normalized = normalizeAppSettings({ musicEnabled: true, musicId: "mus-abc123", musicVolume: 150 });
+  assert.equal(normalized.musicEnabled, true);
+  assert.equal(normalized.musicMode, DEFAULT_MUSIC_MODE);
+  assert.equal(normalized.musicId, "mus-abc123");
+  assert.equal(normalized.musicVolume, 100);
+  assert.equal(normalized.musicNiches?.length, 10);
+});
+
+test("normalizeMusicDefaults migrates legacy payload without dropping musicId and keeps umum", () => {
+  const migrated = normalizeMusicDefaults({
+    musicEnabled: true,
+    musicId: "mus-legacy-1",
+    musicVolume: 22,
+  });
+  assert.equal(migrated.musicEnabled, true);
+  assert.equal(migrated.musicMode, "auto_niche");
+  assert.equal(migrated.musicId, "mus-legacy-1");
+  assert.equal(migrated.musicVolume, 22);
+  assert.equal(migrated.niches.length, 10);
+  assert.deepEqual(
+    migrated.niches.map((n) => n.id),
+    BUILT_IN_MUSIC_NICHES.map((n) => n.id),
+  );
+
+  // Niche umum tidak bisa hilang meski tidak dikirim
+  const withoutUmum = normalizeMusicNiches([
+    { id: "gaming", label: "Gaming", musicId: "mus-g", volume: 25 },
+  ]);
+  assert.equal(withoutUmum[0].id, "umum");
+  assert.equal(withoutUmum[1].id, "gaming");
+});
+
+test("resolveMusicForClip resolves auto_niche, umum fallback, default musicId fallback, manual mode, and per-clip override", () => {
+  const items = [
+    { id: "mus-horor", name: "Horor Ambience", filename: "mus-horor.mp3", durationSec: 30, sizeBytes: 1000, createdAt: "" },
+    { id: "mus-umum", name: "Soft Piano", filename: "mus-umum.mp3", durationSec: 30, sizeBytes: 1000, createdAt: "" },
+    { id: "mus-fallback", name: "Default Beat", filename: "mus-fallback.mp3", durationSec: 30, sizeBytes: 1000, createdAt: "" },
+    { id: "mus-clip", name: "Clip Override Track", filename: "mus-clip.mp3", durationSec: 30, sizeBytes: 1000, createdAt: "" },
+  ];
+
+  const defaults = normalizeMusicDefaults({
+    musicEnabled: true,
+    musicMode: "auto_niche",
+    musicId: "mus-fallback",
+    musicVolume: 15,
+    niches: [
+      { id: "umum", label: "Umum / Default", musicId: "mus-umum", volume: 19 },
+      { id: "horor", label: "Horor / Misteri", musicId: "mus-horor", volume: 26 },
+      { id: "bisnis", label: "Bisnis / Cuan", musicId: null, volume: 18 },
+    ],
+  });
+
+  // Match niche horor
+  const rHoror = resolveMusicForClip({ niche: "horor", defaults, items });
+  assert.equal(rHoror.musicEnabled, true);
+  assert.equal(rHoror.musicId, "mus-horor");
+  assert.equal(rHoror.musicVolume, 26);
+  assert.equal(rHoror.source, "niche");
+
+  // Bisnis kosong -> fallback umum
+  const rBisnis = resolveMusicForClip({ niche: "bisnis", defaults, items });
+  assert.equal(rBisnis.musicEnabled, true);
+  assert.equal(rBisnis.musicId, "mus-umum");
+  assert.equal(rBisnis.musicVolume, 19);
+  assert.equal(rBisnis.source, "umum_fallback");
+
+  // Bisnis & umum kosong -> fallback default musicId
+  const noUmum = {
+    ...defaults,
+    niches: defaults.niches.map((n) => (n.id === "umum" ? { ...n, musicId: null } : n)),
+  };
+  const rDefault = resolveMusicForClip({ niche: "bisnis", defaults: noUmum, items });
+  assert.equal(rDefault.musicEnabled, true);
+  assert.equal(rDefault.musicId, "mus-fallback");
+  assert.equal(rDefault.musicVolume, 15);
+  assert.equal(rDefault.source, "default_fallback");
+
+  // Mode manual pakai musicId + musicVolume utama
+  const rManual = resolveMusicForClip({
+    niche: "horor",
+    defaults: { ...defaults, musicMode: "manual" },
+    items,
+  });
+  assert.equal(rManual.musicId, "mus-fallback");
+  assert.equal(rManual.musicVolume, 15);
+  assert.equal(rManual.source, "manual");
+
+  // Override manual per klip tetap dihormati
+  const rOverride = resolveMusicForClip({
+    niche: "horor",
+    musicOverride: true,
+    clipMusicEnabled: true,
+    clipMusicId: "mus-clip",
+    clipMusicVolume: 31,
+    defaults,
+    items,
+  });
+  assert.equal(rOverride.musicId, "mus-clip");
+  assert.equal(rOverride.musicVolume, 31);
+  assert.equal(rOverride.source, "manual_override");
 });

@@ -1,4 +1,13 @@
-import type { AiSettingsStatus, CookiesStatus, JobRecord, RenderClipPayload, SourceTab } from "./types";
+import type {
+  AiSettingsStatus,
+  CookiesStatus,
+  JobRecord,
+  MusicDefaults,
+  MusicItem,
+  MusicLibraryResponse,
+  RenderClipPayload,
+  SourceTab,
+} from "./types";
 
 export const DEFAULT_WORKER_URL = "https://klip-api.sabaksentral.com";
 
@@ -137,11 +146,25 @@ export async function renderClips(
   jobId: string,
   clips: RenderClipPayload[],
   deleteSourceAfter: boolean,
+  musicDefaults?: MusicDefaults,
 ): Promise<{ jobId: string; job: JobRecord }> {
   const res = await fetch(`${getWorkerUrl()}/api/render`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jobId, clips, deleteSourceAfter }),
+    body: JSON.stringify({
+      jobId,
+      clips,
+      deleteSourceAfter,
+      ...(musicDefaults
+        ? {
+            musicEnabled: musicDefaults.musicEnabled,
+            musicMode: musicDefaults.musicMode,
+            musicId: musicDefaults.musicId,
+            musicVolume: musicDefaults.musicVolume,
+            niches: musicDefaults.niches,
+          }
+        : {}),
+    }),
   });
   return parseJson(res);
 }
@@ -186,4 +209,59 @@ export async function bulkDeleteJobs(payload: BulkDeleteJobsPayload): Promise<Bu
 
 export function zipUrlFor(jobId: string): string {
   return `${getWorkerUrl()}/api/jobs/${encodeURIComponent(jobId)}/zip`;
+}
+
+export async function fetchMusicLibrary(): Promise<MusicLibraryResponse> {
+  const res = await fetch(`${getWorkerUrl()}/api/music`, { cache: "no-store" });
+  return parseJson<MusicLibraryResponse>(res);
+}
+
+export function musicAudioUrl(id: string): string {
+  return `${getWorkerUrl()}/api/music/${encodeURIComponent(id)}/audio`;
+}
+
+export async function uploadMusicFile(
+  file: File,
+  name?: string,
+): Promise<{ ok: boolean; item: MusicItem; items: MusicItem[]; defaults: MusicDefaults }> {
+  const fd = new FormData();
+  fd.append("file", file, file.name);
+  if (name && name.trim()) fd.append("name", name.trim());
+  const res = await fetch(`${getWorkerUrl()}/api/music/upload`, {
+    method: "POST",
+    body: fd,
+  });
+  return parseJson(res);
+}
+
+export async function importMusicUrl(
+  url: string,
+  name?: string,
+): Promise<{ ok: boolean; item: MusicItem; items: MusicItem[]; defaults: MusicDefaults }> {
+  const res = await fetch(`${getWorkerUrl()}/api/music/import-url`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url, ...(name && name.trim() ? { name: name.trim() } : {}) }),
+  });
+  return parseJson(res);
+}
+
+export async function saveMusicDefaults(
+  payload: MusicDefaults,
+): Promise<{ ok: boolean; defaults: MusicDefaults }> {
+  const res = await fetch(`${getWorkerUrl()}/api/music/defaults`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseJson(res);
+}
+
+export async function deleteMusicItem(
+  id: string,
+): Promise<{ ok: boolean; deleted: string; items: MusicItem[]; defaults: MusicDefaults }> {
+  const res = await fetch(`${getWorkerUrl()}/api/music/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  return parseJson(res);
 }

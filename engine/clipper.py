@@ -51,6 +51,7 @@ TITLE_SIZE_SCALE = {
 DEFAULT_FRAME_COLOR = "#047857"
 DEFAULT_TITLE_BG_COLOR = "#FFFFFF"
 DEFAULT_TITLE_TEXT_COLOR = "#111111"
+DEFAULT_MUSIC_VOLUME = 18
 DEFAULT_ACCENT_COLORS = {
     "bottom_white_card": "#C81E1E",
     "top_quote": "#FFD600",
@@ -65,6 +66,92 @@ FALLBACK_GEMINI_MODELS = (
 )
 FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_API_URL_TEMPLATE = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+DEFAULT_MUSIC_NICHES = (
+    {"id": "umum", "label": "Umum / Default"},
+    {"id": "horor", "label": "Horor / Misteri"},
+    {"id": "edukasi", "label": "Edukasi"},
+    {"id": "cinta", "label": "Cinta / Romansa"},
+    {"id": "bisnis", "label": "Bisnis / Cuan"},
+    {"id": "kesehatan", "label": "Kesehatan"},
+    {"id": "motivasi", "label": "Motivasi"},
+    {"id": "komedi", "label": "Komedi / Santai"},
+    {"id": "berita", "label": "Berita / Kasus"},
+    {"id": "drama", "label": "Drama / Cerita"},
+)
+
+NICHE_KEYWORDS = {
+    "horor": (
+        "horor", "horror", "hantu", "setan", "pocong", "kuntilanak", "tuyul", "jin", "mistis",
+        "misteri", "angker", "seram", "menyeramkan", "kesurupan", "gaib", "ghaib", "arwah",
+        "kuburan", "makam", "santet", "pesugihan", "keramat", "penampakan", "teror",
+        "supranatural", "dukun", "astral", "indigo", "ghost", "haunted", "creepy", "spooky",
+        "paranormal", "ritual", "ilmu hitam", "makhluk halus", "rumah kosong", "merinding",
+    ),
+    "edukasi": (
+        "edukasi", "edukatif", "belajar", "pelajaran", "ilmu", "tutorial", "penjelasan",
+        "sejarah", "sains", "fisika", "kimia", "biologi", "matematika", "teknologi", "coding",
+        "pemrograman", "kuliah", "sekolah", "kampus", "ujian", "riset", "penelitian",
+        "fakta ilmiah", "pengetahuan", "kurikulum", "dosen", "guru", "siswa", "mahasiswa",
+        "teori", "cara kerja", "eksperimen", "bahasa inggris", "grammar", "algoritma",
+        "pelajari", "pembelajaran", "materi", "pengetahuan umum",
+    ),
+    "cinta": (
+        "cinta", "romansa", "romantis", "pacar", "pacaran", "pasangan", "nikah", "menikah",
+        "pernikahan", "jodoh", "gebetan", "pdkt", "selingkuh", "putus", "galau", "mantan",
+        "bucin", "rindu", "kangen", "sayang", "jatuh cinta", "patah hati", "hubungan", "ldr",
+        "suami", "istri", "rumah tangga", "kasih sayang", "lamaran", "crush", "dating",
+        "relationship", "love", "heartbreak", "mencintai", "dicintai",
+    ),
+    "bisnis": (
+        "bisnis", "cuan", "usaha", "jualan", "dagang", "omzet", "omset", "profit", "untung",
+        "rugi", "modal", "investasi", "saham", "kripto", "crypto", "properti", "marketing",
+        "pemasaran", "produk", "pelanggan", "pembeli", "umkm", "startup", "karyawan", "gaji",
+        "karir", "karier", "keuangan", "finansial", "uang", "penghasilan", "income",
+        "side hustle", "freelance", "afiliasi", "affiliate", "dropship", "reseller",
+        "marketplace", "branding", "strategi bisnis", "penjualan", "closing", "iklan",
+        "bisnis online", "riset pasar", "peluang usaha", "margin",
+    ),
+    "kesehatan": (
+        "kesehatan", "sehat", "dokter", "medis", "penyakit", "obat", "vitamin", "protein",
+        "gizi", "nutrisi", "tidur", "insomnia", "begadang", "diet", "olahraga", "gym",
+        "workout", "kalori", "gula", "diabetes", "kolesterol", "jantung", "darah", "otak",
+        "stres", "cemas", "mental", "depresi", "imun", "alergi", "kulit", "skincare",
+        "jerawat", "lambung", "maag", "gerd", "kanker", "gejala", "terapi", "sembuh",
+        "rumah sakit", "puskesmas", "puasa", "kesehatan mental", "tubuh", "badan", "bisulan",
+        "metabolisme", "kurang tidur",
+    ),
+    "motivasi": (
+        "motivasi", "semangat", "sukses", "berhasil", "bangkit", "menyerah", "disiplin",
+        "konsisten", "konsistensi", "mindset", "pola pikir", "impian", "mimpi", "cita-cita",
+        "tujuan", "target", "kerja keras", "tekun", "sabar", "ikhlas", "bersyukur", "syukur",
+        "percaya diri", "self improvement", "pengembangan diri", "produktif", "produktivitas",
+        "kebiasaan", "habit", "inspirasi", "inspiratif", "pejuang", "pantang menyerah",
+        "masa depan", "potensi", "mengubah hidup", "jangan menyerah",
+    ),
+    "komedi": (
+        "komedi", "lucu", "ngakak", "ketawa", "tertawa", "lawak", "standup", "stand up",
+        "komika", "receh", "kocak", "gokil", "parodi", "prank", "humor", "candaan", "bercanda",
+        "guyon", "guyonan", "lelucon", "meme", "konyol", "absurd", "ngelawak", "hiburan",
+        "santai", "gabut", "jenaka", "roasting", "roastingan", "becanda",
+    ),
+    "berita": (
+        "berita", "kasus", "polisi", "makar", "korupsi", "koruptor", "kriminal", "tersangka",
+        "terdakwa", "pengadilan", "hakim", "jaksa", "hukum", "undang-undang", "pemerintah",
+        "presiden", "menteri", "dpr", "politik", "pemilu", "pilkada", "demo", "unjuk rasa",
+        "skandal", "penangkapan", "ditangkap", "dipecat", "pembunuhan", "pencurian",
+        "penipuan", "kecelakaan", "bencana", "gempa", "banjir", "kebakaran", "investigasi",
+        "laporan", "fakta terbaru", "breaking", "sidang", "vonis", "aparat", "kpk",
+        "kejaksaan", "pembersihan", "pengawasan internal",
+    ),
+    "drama": (
+        "drama", "cerita", "kisah", "curhat", "curhatan", "konflik", "pertengkaran", "ribut",
+        "nangis", "menangis", "sedih", "haru", "terharu", "pengkhianatan", "dikhianati",
+        "keluarga", "orang tua", "mertua", "ipar", "warisan", "tetangga", "sahabat",
+        "perjuangan hidup", "pengalaman pribadi", "kisah nyata", "tragedi", "pilu", "kecewa",
+        "penyesalan", "luka batin", "trauma", "rahasia keluarga", "plot twist",
+    ),
+}
 
 
 def find_font_path(candidates: list[str]) -> Path:
@@ -2671,6 +2758,126 @@ def _clean_ai_title(raw_title: str) -> str:
     return s
 
 
+def _slugify_niche_id(raw) -> str:
+    s = re.sub(r"[^a-z0-9_-]+", "_", str(raw or "").strip().lower()).strip("_-")[:32]
+    return s
+
+
+def normalize_active_niches(raw_niches=None) -> list[dict]:
+    """Normalisasi daftar niche aktif [{id, label}], selalu pastikan 'umum' tersedia."""
+    if not isinstance(raw_niches, (list, tuple)) or len(raw_niches) == 0:
+        return [dict(n) for n in DEFAULT_MUSIC_NICHES]
+
+    built_in_labels = {n["id"]: n["label"] for n in DEFAULT_MUSIC_NICHES}
+    out = []
+    seen = set()
+    for item in raw_niches:
+        if isinstance(item, str):
+            nid = _slugify_niche_id(item)
+            label = built_in_labels.get(nid, item.strip() or nid)
+        elif isinstance(item, dict):
+            nid = _slugify_niche_id(item.get("id") or item.get("label"))
+            label = re.sub(r"\s+", " ", str(item.get("label") or "")).strip()[:60] or built_in_labels.get(nid, nid)
+        else:
+            continue
+        if not nid or nid in seen:
+            continue
+        seen.add(nid)
+        out.append({"id": nid, "label": label})
+
+    if "umum" not in seen:
+        out.insert(0, {"id": "umum", "label": "Umum / Default"})
+    return out
+
+
+def _score_keywords_in_text(text_low: str, word_set: set[str], keywords: tuple[str, ...] | list[str]) -> float:
+    score = 0.0
+    for kw in keywords:
+        k = (kw or "").strip().lower()
+        if not k:
+            continue
+        if " " in k or "-" in k:
+            if k in text_low:
+                score += 1.5
+        else:
+            if k in word_set:
+                score += 1.0
+    return score
+
+
+def classify_niche_local(
+    text: str,
+    title: str = "",
+    source_title: str = "",
+    active_niches: list | None = None,
+) -> str:
+    """Klasifikasi niche lokal berbasis kata kunci (fallback jika mode lokal / Gemini tidak mengembalikan niche)."""
+    niches = normalize_active_niches(active_niches)
+    active_ids = [n["id"] for n in niches]
+    fallback_id = "umum" if "umum" in active_ids else active_ids[0]
+
+    clean_title = strip_non_speech_tags(title or "").replace("*", " ").lower()
+    clean_text = strip_non_speech_tags(text or "").lower()
+    clean_src = strip_non_speech_tags(source_title or "").lower()
+
+    if not (clean_title or clean_text or clean_src):
+        return fallback_id
+
+    title_words = set(re.findall(r"[a-z0-9]+", clean_title))
+    text_words = set(re.findall(r"[a-z0-9]+", clean_text))
+    src_words = set(re.findall(r"[a-z0-9]+", clean_src))
+
+    best_id = fallback_id
+    best_score = 0.0
+
+    for n in niches:
+        nid = n["id"]
+        if nid == "umum":
+            continue
+        kws = list(NICHE_KEYWORDS.get(nid, ()))
+        if not kws:
+            # Niche kustom: pakai token dari id & label
+            extra = re.findall(r"[a-z0-9]{3,}", f"{nid} {n.get('label', '')}".lower())
+            kws = [w for w in dict.fromkeys(extra) if w not in ACCENT_STOPWORDS]
+        if not kws:
+            continue
+
+        sc = (
+            2.5 * _score_keywords_in_text(clean_title, title_words, kws)
+            + 1.5 * _score_keywords_in_text(clean_text, text_words, kws)
+            + 0.6 * _score_keywords_in_text(clean_src, src_words, kws)
+        )
+        if sc > best_score:
+            best_score = sc
+            best_id = nid
+
+    return best_id if best_score >= 1.0 else fallback_id
+
+
+def _resolve_highlight_niche(
+    raw_niche,
+    text: str,
+    title: str = "",
+    source_title: str = "",
+    active_niches: list | None = None,
+) -> str:
+    niches = normalize_active_niches(active_niches)
+    by_id = {n["id"]: n["id"] for n in niches}
+    by_label = {re.sub(r"\s+", " ", n["label"]).strip().lower(): n["id"] for n in niches}
+
+    if raw_niche is not None:
+        raw_str = str(raw_niche).strip().lower()
+        if raw_str in by_id:
+            return by_id[raw_str]
+        slug = _slugify_niche_id(raw_str)
+        if slug in by_id:
+            return by_id[slug]
+        if raw_str in by_label:
+            return by_label[raw_str]
+
+    return classify_niche_local(text=text, title=title, source_title=source_title, active_niches=niches)
+
+
 def _validate_gemini_highlights(
     raw_items,
     clean_segments: list,
@@ -2678,6 +2885,7 @@ def _validate_gemini_highlights(
     focus_topics: str = "",
     max_highlights: int = 6,
     source_title: str = "",
+    active_niches: list | None = None,
 ) -> list:
     """Validasi ketat output highlight Gemini: clamp waktu, durasi >=8d, filter overlap >65%, rakit subtitle bersih."""
     if not isinstance(raw_items, list) or not raw_items:
@@ -2741,6 +2949,14 @@ def _validate_gemini_highlights(
                 if tp_words and all(w in low_ex for w in tp_words):
                     matched.append(tp)
 
+        niche_slug = _resolve_highlight_niche(
+            item.get("niche"),
+            text=full_excerpt,
+            title=title,
+            source_title=source_title,
+            active_niches=active_niches,
+        )
+
         candidates.append({
             "origIdx": idx,
             "startSec": round(start_s, 2),
@@ -2749,6 +2965,7 @@ def _validate_gemini_highlights(
             "score": score,
             "title": title,
             "reason": reason,
+            "niche": niche_slug,
             "matchedTopics": matched,
             "excerpt": excerpt_short,
         })
@@ -2778,6 +2995,7 @@ def _validate_gemini_highlights(
             "id": f"clip-{idx}",
             "title": c["title"],
             "reason": c["reason"],
+            "niche": c["niche"],
             "score": c["score"],
             "startSec": c["startSec"],
             "endSec": c["endSec"],
@@ -2836,6 +3054,7 @@ def analyze_highlights_with_gemini(
     api_key: str | None = None,
     model: str | None = None,
     timeout: int = 45,
+    niches: list | None = None,
 ) -> list | None:
     """
     Analisis highlight + judul hook editorial dalam 1 panggilan REST API Gemini (hemat token).
@@ -2864,6 +3083,8 @@ def analyze_highlights_with_gemini(
     max_h = max(1, min(15, int(max_highlights or 6)))
     clean_src_title = strip_non_speech_tags(source_title or "")[:160]
     clean_topics = strip_non_speech_tags(focus_topics or "")[:200]
+    active_niches = normalize_active_niches(niches)
+    niche_list_str = ", ".join(f"{n['id']} ({n['label']})" for n in active_niches)
 
     topic_line = f"Fokus topik/kata kunci prioritas: {clean_topics}\n" if clean_topics else ""
     prompt = (
@@ -2872,14 +3093,16 @@ def analyze_highlights_with_gemini(
         f"Judul video sumber: {clean_src_title or '(tidak diketahui)'}\n"
         f"Durasi total video: {round(dur_sec, 1)} detik\n"
         f"{topic_line}"
+        f"Daftar niche aktif: {niche_list_str}\n"
         f"Target durasi per klip: sekitar {target_dur} detik (minimal 8 detik, ikuti batas kalimat alami)\n"
         f"Jumlah maksimal highlight: {max_h}\n\n"
         "Kembalikan HANYA JSON valid dengan skema persis berikut:\n"
-        '{ "highlights": [ { "startSec": number, "endSec": number, "score": number, "reason": string, "title": string } ] }\n\n'
+        '{ "highlights": [ { "startSec": number, "endSec": number, "score": number, "reason": string, "title": string, "niche": string } ] }\n\n'
         "Aturan ketat:\n"
         f"- Maksimal {max_h} momen terbaik, tidak saling tumpang tindih, startSec & endSec di dalam rentang 0 sampai {round(dur_sec, 1)}.\n"
         "- score: angka 0 sampai 100.\n"
         "- reason: alasan singkat 4-8 kata Bahasa Indonesia kenapa momen ini menarik.\n"
+        "- niche: wajib isi 1 slug persis dari daftar niche aktif di atas yang paling cocok dengan isi klip (pakai \"umum\" jika netral/campuran).\n"
         "- title: judul hook editorial 4-8 kata Bahasa Indonesia yang tajam & natural seperti editor manusia, "
         "BUKAN potongan mentah transkrip atau kata filler, dengan 1-2 frasa poin inti diapit tanda bintang *...* "
         "untuk warna aksen (contoh: Bahaya Tidur Cuma *2-3 Jam* Sehari atau Pembersihan *Ribuan Polisi* Terkait *Kasus Makar*).\n"
@@ -2912,6 +3135,7 @@ def analyze_highlights_with_gemini(
                 focus_topics=focus_topics,
                 max_highlights=max_h,
                 source_title=clean_src_title,
+                active_niches=active_niches,
             )
             if validated:
                 log(f"Analisis AI Gemini ({mdl}) berhasil menghasilkan {len(validated)} highlight.")
@@ -2938,6 +3162,7 @@ def analyze_highlights(
     ai_enabled: bool | None = None,
     api_key: str | None = None,
     model: str | None = None,
+    niches: list | None = None,
 ) -> tuple[list, str]:
     """
     Orkestrasi deteksi highlight: pakai AI Gemini jika aktif & key tersedia,
@@ -2949,6 +3174,7 @@ def analyze_highlights(
     else:
         use_ai = _parse_bool_flag(ai_enabled, default=True)
 
+    active_niches = normalize_active_niches(niches)
     key = (api_key if api_key is not None else os.environ.get("GEMINI_API_KEY") or "").strip()
     if use_ai and key:
         ai_highlights = analyze_highlights_with_gemini(
@@ -2960,6 +3186,7 @@ def analyze_highlights(
             source_title=source_title,
             api_key=key,
             model=model,
+            niches=active_niches,
         )
         if ai_highlights:
             return ai_highlights, "gemini"
@@ -2973,6 +3200,7 @@ def analyze_highlights(
         max_highlights=max_highlights,
         source_title=source_title,
         use_llm=False,
+        niches=active_niches,
     )
     return local_highlights, "local"
 
@@ -2985,8 +3213,10 @@ def detect_highlights(
     max_highlights: int = 6,
     source_title: str = "",
     use_llm: bool = False,
+    niches: list | None = None,
 ) -> list:
     segments = sanitize_transcript_segments(segments)
+    active_niches = normalize_active_niches(niches)
     topics = [t.strip().lower() for t in re.split(r"[,;\n]+", focus_topics or "") if t.strip()]
     target_dur = max(15, min(300, int(target_duration or 60)))
 
@@ -2997,6 +3227,7 @@ def detect_highlights(
             "id": "clip-1",
             "title": "Klip Utama",
             "reason": "Tidak ada transkrip terdeteksi — klip otomatis dari awal video",
+            "niche": classify_niche_local("", title="", source_title=source_title, active_niches=active_niches),
             "score": 70,
             "startSec": 0.0,
             "endSec": round(end_s, 2),
@@ -3165,10 +3396,18 @@ def detect_highlights(
             norm = 88
         if c["matchedTopics"]:
             norm = min(99, max(norm, 90))
+        hook_title = make_hook_title(c["text"], source_title=source_title, use_llm=use_llm)
+        niche_slug = classify_niche_local(
+            text=c["text"],
+            title=hook_title,
+            source_title=source_title,
+            active_niches=active_niches,
+        )
         highlights.append({
             "id": f"clip-{idx}",
-            "title": make_hook_title(c["text"], source_title=source_title, use_llm=use_llm),
+            "title": hook_title,
             "reason": " • ".join(dict.fromkeys(c["reasons"]))[:120],
+            "niche": niche_slug,
             "score": norm,
             "startSec": c["startSec"],
             "endSec": c["endSec"],
@@ -3907,6 +4146,7 @@ def cmd_analyze(cfg: dict) -> dict:
         max_highlights=int(cfg.get("maxHighlights", 6)),
         source_title=str(meta.get("title") or ""),
         ai_enabled=cfg_ai_enabled,
+        niches=cfg.get("niches"),
     )
 
     (job_dir / "transcript.json").write_text(
@@ -3982,6 +4222,59 @@ def run_ffmpeg_with_progress(cmd: list, duration: float, on_frac, timeout: int =
         rc = proc.wait()
         t.join(timeout=5)
     return rc, "".join(err_chunks)
+
+
+def clamp_music_volume(val, default: int = DEFAULT_MUSIC_VOLUME) -> float:
+    try:
+        v = float(val)
+        if not math.isfinite(v):
+            return float(default)
+        return max(0.0, min(100.0, v))
+    except Exception:
+        return float(default)
+
+
+def build_music_audio_filter(
+    music_input_idx: int,
+    duration_sec: float,
+    music_volume: float = DEFAULT_MUSIC_VOLUME,
+    has_source_audio: bool = True,
+    fade_in_sec: float = 0.6,
+    fade_out_sec: float = 0.8,
+) -> tuple[str, str]:
+    """Bangun filter_complex audio untuk musik latar (loop, volume, afade in/out, amix + alimiter)."""
+    dur = max(0.1, float(duration_sec or 0.1))
+    vol_pct = clamp_music_volume(music_volume, DEFAULT_MUSIC_VOLUME)
+    vol_gain = round(vol_pct / 100.0, 4)
+    vol_str = f"{vol_gain:.4f}".rstrip("0").rstrip(".") or "0"
+
+    fi = min(float(fade_in_sec), round(dur * 0.45, 3)) if dur < 1.2 else float(fade_in_sec)
+    fo = min(float(fade_out_sec), max(0.15, round(dur - fi, 3))) if dur > fi else min(0.3, round(dur * 0.45, 3))
+    fo_start = max(0.0, round(dur - fo, 3))
+
+    fi_str = f"{fi:.3f}".rstrip("0").rstrip(".") or "0"
+    fo_str = f"{fo:.3f}".rstrip("0").rstrip(".") or "0"
+    fo_start_str = f"{fo_start:.3f}".rstrip("0").rstrip(".") or "0"
+    dur_str = f"{dur:.3f}".rstrip("0").rstrip(".") or "0.1"
+
+    music_chain = (
+        f"[{music_input_idx}:a]"
+        f"atrim=0:{dur_str},asetpts=PTS-STARTPTS,"
+        f"volume={vol_str},"
+        f"afade=t=in:st=0:d={fi_str},"
+        f"afade=t=out:st={fo_start_str}:d={fo_str}"
+        f"[bgmusic]"
+    )
+
+    if has_source_audio:
+        mix_chain = (
+            "[0:a][bgmusic]"
+            "amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
+            "alimiter=limit=0.95[aout]"
+        )
+        return f"{music_chain};{mix_chain}", "[aout]"
+    solo_chain = "[bgmusic]alimiter=limit=0.95[aout]"
+    return f"{music_chain};{solo_chain}", "[aout]"
 
 
 def cmd_render(cfg: dict) -> dict:
@@ -4073,6 +4366,22 @@ def cmd_render(cfg: dict) -> dict:
         subtitle_style = str(clip.get("subtitleStyle") or "hijau")
         subtitle_size = str(clip.get("subtitleSize") or "md")
         subtitle_position = str(clip.get("subtitlePosition") or "bottom")
+
+        raw_music_enabled = (
+            clip.get("musicEnabled")
+            if "musicEnabled" in clip and clip.get("musicEnabled") is not None
+            else cfg.get("musicEnabled", False)
+        )
+        music_enabled = bool(raw_music_enabled)
+        raw_music_path = str(clip.get("musicPath") or cfg.get("musicPath") or "").strip()
+        music_volume = clamp_music_volume(
+            clip.get("musicVolume")
+            if "musicVolume" in clip and clip.get("musicVolume") is not None
+            else cfg.get("musicVolume", DEFAULT_MUSIC_VOLUME),
+            DEFAULT_MUSIC_VOLUME,
+        )
+        music_path_obj = Path(raw_music_path) if raw_music_path else None
+        use_music = bool(music_enabled and music_path_obj and music_path_obj.is_file())
 
         subtitles = clip.get("customSubtitles")
         if subtitles is None:
@@ -4242,7 +4551,21 @@ def cmd_render(cfg: dict) -> dict:
         if need_overlay:
             cmd += ["-i", str(overlay_path)]
 
-        if use_filter_complex:
+        if use_music:
+            music_input_idx = 2 if need_overlay else 1
+            audio_fc, audio_map = build_music_audio_filter(
+                music_input_idx=music_input_idx,
+                duration_sec=dur_sec,
+                music_volume=music_volume,
+                has_source_audio=bool(vinfo["hasAudio"]),
+            )
+            cmd += ["-stream_loop", "-1", "-i", str(music_path_obj)]
+            if use_filter_complex:
+                full_fc = f"{vf};{audio_fc}"
+            else:
+                full_fc = f"[0:v]{vf}[vout];{audio_fc}"
+            cmd += ["-filter_complex", full_fc, "-map", "[vout]", "-map", audio_map]
+        elif use_filter_complex:
             cmd += ["-filter_complex", vf, "-map", "[vout]"]
             if vinfo["hasAudio"]:
                 cmd += ["-map", "0:a?"]
@@ -4260,7 +4583,11 @@ def cmd_render(cfg: dict) -> dict:
             str(out_path),
         ]
 
-        log(f"[{clip_id}] Merender {out_w}x{out_h} ({ratio} {quality}, focus={face_focus}, title={title_format}/{title_size}, frame={frame_enabled})...")
+        log(
+            f"[{clip_id}] Merender {out_w}x{out_h} ({ratio} {quality}, focus={face_focus}, "
+            f"title={title_format}/{title_size}, frame={frame_enabled}, "
+            f"music={'on:' + str(int(round(music_volume))) + '%' if use_music else 'off'})..."
+        )
         emit_progress(clip_pct(0.40), f"Klip {idx}/{total_clips}: merender {out_w}x{out_h} (0%)...")
         enc_state = {"last": 0.0}
 
@@ -4316,6 +4643,8 @@ def cmd_render(cfg: dict) -> dict:
             "quality": quality,
             "faceFocus": face_focus,
             "subtitleStyle": subtitle_style if subtitle_enabled else "off",
+            "musicEnabled": use_music,
+            "musicVolume": int(round(music_volume)) if use_music else 0,
             "tracking": tracking_stats,
         }
         if has_thumb:

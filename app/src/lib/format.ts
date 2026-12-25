@@ -1,4 +1,16 @@
-import type { AppSettings, ClipSettings, Highlight, SubtitleLine, TitleFormat, TitleSize, TranscriptSegment } from "./types";
+import type {
+  AppSettings,
+  ClipSettings,
+  Highlight,
+  MusicDefaults,
+  MusicItem,
+  MusicMode,
+  MusicNicheConfig,
+  SubtitleLine,
+  TitleFormat,
+  TitleSize,
+  TranscriptSegment,
+} from "./types";
 
 export const DEFAULT_TITLE_ACCENTS: Record<TitleFormat, string> = {
   bottom_white_card: "#C81E1E",
@@ -7,6 +19,232 @@ export const DEFAULT_TITLE_ACCENTS: Record<TitleFormat, string> = {
 };
 
 export const VALID_TITLE_SIZES: readonly TitleSize[] = ["small", "medium", "large"];
+
+export const DEFAULT_MUSIC_VOLUME = 18;
+export const DEFAULT_MUSIC_MODE: MusicMode = "auto_niche";
+
+export const BUILT_IN_MUSIC_NICHES: readonly MusicNicheConfig[] = [
+  { id: "umum", label: "Umum / Default", musicId: null, volume: DEFAULT_MUSIC_VOLUME },
+  { id: "horor", label: "Horor / Misteri", musicId: null, volume: DEFAULT_MUSIC_VOLUME },
+  { id: "edukasi", label: "Edukasi", musicId: null, volume: DEFAULT_MUSIC_VOLUME },
+  { id: "cinta", label: "Cinta / Romansa", musicId: null, volume: DEFAULT_MUSIC_VOLUME },
+  { id: "bisnis", label: "Bisnis / Cuan", musicId: null, volume: DEFAULT_MUSIC_VOLUME },
+  { id: "kesehatan", label: "Kesehatan", musicId: null, volume: DEFAULT_MUSIC_VOLUME },
+  { id: "motivasi", label: "Motivasi", musicId: null, volume: DEFAULT_MUSIC_VOLUME },
+  { id: "komedi", label: "Komedi / Santai", musicId: null, volume: DEFAULT_MUSIC_VOLUME },
+  { id: "berita", label: "Berita / Kasus", musicId: null, volume: DEFAULT_MUSIC_VOLUME },
+  { id: "drama", label: "Drama / Cerita", musicId: null, volume: DEFAULT_MUSIC_VOLUME },
+];
+
+export const BUILT_IN_NICHE_IDS = new Set(BUILT_IN_MUSIC_NICHES.map((n) => n.id));
+const BUILT_IN_NICHE_LABEL_MAP = new Map(BUILT_IN_MUSIC_NICHES.map((n) => [n.id, n.label]));
+
+export function clampMusicVolume(raw: unknown, fallback = DEFAULT_MUSIC_VOLUME): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+export function normalizeMusicMode(raw: unknown, fallback: MusicMode = DEFAULT_MUSIC_MODE): MusicMode {
+  return raw === "manual" || raw === "auto_niche" ? raw : fallback;
+}
+
+export function slugifyNicheId(raw: string): string {
+  return String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "_")
+    .replace(/^[_-]+|[_-]+$/g, "")
+    .slice(0, 32);
+}
+
+export function cloneBuiltInNiches(): MusicNicheConfig[] {
+  return BUILT_IN_MUSIC_NICHES.map((n) => ({ ...n }));
+}
+
+export function normalizeMusicNiches(raw: unknown): MusicNicheConfig[] {
+  if (!Array.isArray(raw)) {
+    return cloneBuiltInNiches();
+  }
+  const out: MusicNicheConfig[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Partial<MusicNicheConfig>;
+    const id = slugifyNicheId(String(obj.id || obj.label || ""));
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = String(obj.label || "").replace(/\s+/g, " ").trim().slice(0, 60) || BUILT_IN_NICHE_LABEL_MAP.get(id) || id;
+    const musicId = typeof obj.musicId === "string" && obj.musicId.trim() ? obj.musicId.trim() : null;
+    out.push({
+      id,
+      label,
+      musicId,
+      volume: clampMusicVolume(obj.volume, DEFAULT_MUSIC_VOLUME),
+    });
+  }
+  if (!seen.has("umum")) {
+    out.unshift({ id: "umum", label: "Umum / Default", musicId: null, volume: DEFAULT_MUSIC_VOLUME });
+  }
+  return out;
+}
+
+export function normalizeMusicDefaults(raw: Partial<MusicDefaults> | null | undefined): MusicDefaults {
+  if (!raw || typeof raw !== "object") {
+    return {
+      musicEnabled: false,
+      musicMode: DEFAULT_MUSIC_MODE,
+      musicId: null,
+      musicVolume: DEFAULT_MUSIC_VOLUME,
+      niches: cloneBuiltInNiches(),
+    };
+  }
+  const musicId = typeof raw.musicId === "string" && raw.musicId.trim() ? raw.musicId.trim() : null;
+  return {
+    musicEnabled: Boolean(raw.musicEnabled),
+    musicMode: normalizeMusicMode(raw.musicMode, DEFAULT_MUSIC_MODE),
+    musicId,
+    musicVolume: clampMusicVolume(raw.musicVolume, DEFAULT_MUSIC_VOLUME),
+    niches: normalizeMusicNiches(raw.niches),
+  };
+}
+
+export function getNicheLabel(nicheId: string | undefined | null, niches?: MusicNicheConfig[]): string {
+  const slug = slugifyNicheId(String(nicheId || "")) || "umum";
+  const fromList = (niches || []).find((n) => n.id === slug);
+  if (fromList) return fromList.label;
+  return BUILT_IN_NICHE_LABEL_MAP.get(slug) || slug;
+}
+
+export interface ResolvedClipMusic {
+  musicEnabled: boolean;
+  musicId: string | null;
+  musicName: string | null;
+  musicVolume: number;
+  nicheId: string;
+  nicheLabel: string;
+  source: "manual_override" | "manual" | "niche" | "umum_fallback" | "default_fallback" | "none";
+}
+
+export function resolveMusicForClip(params: {
+  niche?: string | null;
+  musicOverride?: boolean;
+  clipMusicEnabled?: boolean;
+  clipMusicId?: string | null;
+  clipMusicVolume?: number;
+  defaults: MusicDefaults;
+  items: MusicItem[];
+}): ResolvedClipMusic {
+  const def = normalizeMusicDefaults(params.defaults);
+  const byId = new Map((params.items || []).map((item) => [item.id, item]));
+  const nicheId = slugifyNicheId(String(params.niche || "")) || "umum";
+  const nicheLabel = getNicheLabel(nicheId, def.niches);
+
+  const effectiveEnabled = params.musicOverride
+    ? Boolean(params.clipMusicEnabled)
+    : Boolean(def.musicEnabled);
+
+  if (!effectiveEnabled) {
+    return {
+      musicEnabled: false,
+      musicId: null,
+      musicName: null,
+      musicVolume: clampMusicVolume(
+        params.musicOverride ? params.clipMusicVolume : def.musicVolume,
+        DEFAULT_MUSIC_VOLUME,
+      ),
+      nicheId,
+      nicheLabel,
+      source: "none",
+    };
+  }
+
+  if (params.musicOverride) {
+    const id = params.clipMusicId || null;
+    const track = id ? byId.get(id) : undefined;
+    const vol = clampMusicVolume(params.clipMusicVolume ?? def.musicVolume, DEFAULT_MUSIC_VOLUME);
+    return {
+      musicEnabled: Boolean(track),
+      musicId: track ? track.id : null,
+      musicName: track ? track.name : null,
+      musicVolume: vol,
+      nicheId,
+      nicheLabel,
+      source: track ? "manual_override" : "none",
+    };
+  }
+
+  if (def.musicMode === "manual") {
+    const track = def.musicId ? byId.get(def.musicId) : undefined;
+    return {
+      musicEnabled: Boolean(track),
+      musicId: track ? track.id : null,
+      musicName: track ? track.name : null,
+      musicVolume: def.musicVolume,
+      nicheId,
+      nicheLabel,
+      source: track ? "manual" : "none",
+    };
+  }
+
+  // auto_niche: niche -> umum -> main musicId
+  const nicheEntry = def.niches.find((n) => n.id === nicheId);
+  if (nicheEntry?.musicId) {
+    const track = byId.get(nicheEntry.musicId);
+    if (track) {
+      return {
+        musicEnabled: true,
+        musicId: track.id,
+        musicName: track.name,
+        musicVolume: clampMusicVolume(nicheEntry.volume, def.musicVolume),
+        nicheId,
+        nicheLabel,
+        source: "niche",
+      };
+    }
+  }
+
+  const umumEntry = def.niches.find((n) => n.id === "umum");
+  if (umumEntry?.musicId) {
+    const track = byId.get(umumEntry.musicId);
+    if (track) {
+      return {
+        musicEnabled: true,
+        musicId: track.id,
+        musicName: track.name,
+        musicVolume: clampMusicVolume(umumEntry.volume, def.musicVolume),
+        nicheId,
+        nicheLabel,
+        source: "umum_fallback",
+      };
+    }
+  }
+
+  if (def.musicId) {
+    const track = byId.get(def.musicId);
+    if (track) {
+      return {
+        musicEnabled: true,
+        musicId: track.id,
+        musicName: track.name,
+        musicVolume: def.musicVolume,
+        nicheId,
+        nicheLabel,
+        source: "default_fallback",
+      };
+    }
+  }
+
+  return {
+    musicEnabled: false,
+    musicId: null,
+    musicName: null,
+    musicVolume: def.musicVolume,
+    nicheId,
+    nicheLabel,
+    source: "none",
+  };
+}
 
 export const DELETE_SOURCE_AFTER_KEY = "urus-klip-delete-source-after";
 export const DEFAULT_DELETE_SOURCE_AFTER = true;
@@ -63,6 +301,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customTitle: "",
   frameEnabled: true,
   frameColor: "#047857",
+  musicEnabled: false,
+  musicMode: DEFAULT_MUSIC_MODE,
+  musicId: null,
+  musicVolume: DEFAULT_MUSIC_VOLUME,
+  musicNiches: cloneBuiltInNiches(),
 };
 
 export function resolveDefaultAccentColor(format: TitleFormat): string {
@@ -84,6 +327,12 @@ export function normalizeAppSettings(raw: Partial<AppSettings> | null | undefine
   const titleSize = normalizeTitleSize(raw?.titleSize ?? merged.titleSize);
   const frameEnabled = raw?.frameEnabled !== undefined ? Boolean(raw.frameEnabled) : true;
   const frameColor = merged.frameColor || "#047857";
+  const musicEnabled = raw?.musicEnabled !== undefined ? Boolean(raw.musicEnabled) : false;
+  const musicMode = normalizeMusicMode(raw?.musicMode, DEFAULT_MUSIC_MODE);
+  const musicId =
+    typeof raw?.musicId === "string" && raw.musicId.trim() ? raw.musicId.trim() : null;
+  const musicVolume = clampMusicVolume(raw?.musicVolume ?? merged.musicVolume, DEFAULT_MUSIC_VOLUME);
+  const musicNiches = normalizeMusicNiches(raw?.musicNiches);
   return {
     ...merged,
     titleFormat,
@@ -95,6 +344,11 @@ export function normalizeAppSettings(raw: Partial<AppSettings> | null | undefine
     customTitle: merged.customTitle || "",
     frameEnabled,
     frameColor,
+    musicEnabled,
+    musicMode,
+    musicId,
+    musicVolume,
+    musicNiches,
   };
 }
 

@@ -1,11 +1,48 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Frame, Pipette } from "lucide-react";
-import { normalizeTitleSize, parseTitleEmphasis, switchTitleFormat } from "@/lib/format";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Frame,
+  Link2,
+  Loader2,
+  Music2,
+  Pipette,
+  Play,
+  Plus,
+  RotateCcw,
+  Save,
+  Square,
+  Tag,
+  Trash2,
+  Upload,
+  Volume2,
+  X,
+} from "lucide-react";
+import { musicAudioUrl } from "@/lib/api";
+import {
+  BUILT_IN_NICHE_IDS,
+  DEFAULT_MUSIC_MODE,
+  DEFAULT_MUSIC_VOLUME,
+  clampMusicVolume,
+  cloneBuiltInNiches,
+  formatTime,
+  getNicheLabel,
+  normalizeMusicMode,
+  normalizeTitleSize,
+  parseTitleEmphasis,
+  slugifyNicheId,
+  switchTitleFormat,
+  type ResolvedClipMusic,
+} from "@/lib/format";
 import type {
   ClipSettings,
   FaceFocus,
+  MusicDefaults,
+  MusicItem,
+  MusicMode,
+  MusicNicheConfig,
   Quality,
   Ratio,
   SubtitlePosition,
@@ -20,12 +57,13 @@ const labelCls =
 const inputCls =
   "w-full rounded-xl border border-[#EADAC9] bg-white px-3 py-2 text-sm text-[#3E2723] outline-none transition focus:border-[#A66E43] focus:ring-2 focus:ring-[#C69763]/30 dark:border-[#533B32] dark:bg-[#241713] dark:text-[#FBF8F4]";
 
-type RenderTab = "judul" | "bingkai" | "subtitle" | "video";
+type RenderTab = "judul" | "bingkai" | "subtitle" | "musik" | "video";
 
 const RENDER_TABS: { id: RenderTab; label: string }[] = [
   { id: "judul", label: "Judul" },
   { id: "bingkai", label: "Bingkai" },
   { id: "subtitle", label: "Subtitle" },
+  { id: "musik", label: "Musik" },
   { id: "video", label: "Video" },
 ];
 
@@ -83,6 +121,11 @@ const TITLE_FORMAT_OPTS: { value: TitleFormat; label: string }[] = [
   { value: "bottom_white_card", label: "Kotak Bawah" },
   { value: "top_quote", label: "Quote Atas" },
   { value: "none", label: "Tanpa Judul" },
+];
+
+const MUSIC_MODE_OPTS: { value: MusicMode; label: string }[] = [
+  { value: "auto_niche", label: "Auto per Niche" },
+  { value: "manual", label: "1 Lagu Manual" },
 ];
 
 const BG_COLOR_PRESETS = [
@@ -562,20 +605,201 @@ export function ClipRenderSettings({
   sampleTitle,
   showCustomTitle = true,
   compact = false,
+  musicItems = [],
+  musicNiches,
+  onMusicNichesChange,
+  onDeleteNiche,
+  musicLoading = false,
+  musicBusy = false,
+  musicNotice = null,
+  onImportMusicUrl,
+  onUploadMusicFile,
+  onDeleteMusic,
+  onApplyMusicDefaults,
+  clipNiche,
+  clipMusicOverride = false,
+  resolvedClipMusic,
+  onResetClipMusicOverride,
 }: {
   value: ClipSettings;
   onChange: (v: ClipSettings) => void;
   sampleTitle?: string;
   showCustomTitle?: boolean;
   compact?: boolean;
+  musicItems?: MusicItem[];
+  musicNiches?: MusicNicheConfig[];
+  onMusicNichesChange?: (niches: MusicNicheConfig[]) => void;
+  onDeleteNiche?: (niche: MusicNicheConfig) => void;
+  musicLoading?: boolean;
+  musicBusy?: boolean;
+  musicNotice?: { tone: "ok" | "err"; text: string } | null;
+  onImportMusicUrl?: (url: string) => Promise<MusicItem | null>;
+  onUploadMusicFile?: (file: File) => Promise<MusicItem | null>;
+  onDeleteMusic?: (item: MusicItem) => void;
+  onApplyMusicDefaults?: (defaults: MusicDefaults) => void;
+  clipNiche?: string;
+  clipMusicOverride?: boolean;
+  resolvedClipMusic?: ResolvedClipMusic;
+  onResetClipMusicOverride?: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<RenderTab>("judul");
+  const [musicUrlInput, setMusicUrlInput] = useState("");
+  const [playingId, setPlayingId] = useState<string | null>(null);
+  const [localMusicErr, setLocalMusicErr] = useState<string | null>(null);
+  const [selectedNicheId, setSelectedNicheId] = useState<string>("umum");
+  const [addingNiche, setAddingNiche] = useState(false);
+  const [newNicheLabel, setNewNicheLabel] = useState("");
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const musicFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isClipMode = clipNiche !== undefined;
+  const nichesList = useMemo(
+    () => (musicNiches && musicNiches.length > 0 ? musicNiches : cloneBuiltInNiches()),
+    [musicNiches],
+  );
+  const musicMode = normalizeMusicMode(value.musicMode, DEFAULT_MUSIC_MODE);
+  const activeNiche = useMemo(
+    () => nichesList.find((n) => n.id === selectedNicheId) || nichesList[0],
+    [nichesList, selectedNicheId],
+  );
+
+  useEffect(() => {
+    if (!nichesList.some((n) => n.id === selectedNicheId)) {
+      setSelectedNicheId(nichesList[0]?.id || "umum");
+    }
+  }, [nichesList, selectedNicheId]);
+
+  const stopPreview = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = "";
+      audioRef.current = null;
+    }
+    setPlayingId(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = "";
+        audioRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (playingId && !musicItems.some((m) => m.id === playingId)) {
+      stopPreview();
+    }
+  }, [musicItems, playingId]);
+
+  const updateSelectedNiche = (patch: Partial<MusicNicheConfig>) => {
+    if (!onMusicNichesChange || !activeNiche) return;
+    const next = nichesList.map((n) => (n.id === activeNiche.id ? { ...n, ...patch } : n));
+    onMusicNichesChange(next);
+  };
+
+  const handleAddCustomNiche = () => {
+    if (!onMusicNichesChange) return;
+    const label = newNicheLabel.replace(/\s+/g, " ").trim().slice(0, 60);
+    if (!label) {
+      setLocalMusicErr("Masukkan nama niche terlebih dahulu.");
+      return;
+    }
+    const id = slugifyNicheId(label);
+    if (!id) {
+      setLocalMusicErr("Nama niche harus mengandung huruf atau angka.");
+      return;
+    }
+    if (nichesList.some((n) => n.id === id)) {
+      setLocalMusicErr(`Niche "${label}" sudah ada.`);
+      return;
+    }
+    setLocalMusicErr(null);
+    const created: MusicNicheConfig = {
+      id,
+      label,
+      musicId: null,
+      volume: DEFAULT_MUSIC_VOLUME,
+    };
+    onMusicNichesChange([...nichesList, created]);
+    setSelectedNicheId(created.id);
+    setNewNicheLabel("");
+    setAddingNiche(false);
+  };
+
+  const togglePlayPreview = (item: MusicItem, previewVol?: number) => {
+    setLocalMusicErr(null);
+    if (playingId === item.id) {
+      stopPreview();
+      return;
+    }
+    stopPreview();
+    try {
+      const audio = new Audio(musicAudioUrl(item.id));
+      const volPct = clampMusicVolume(previewVol ?? value.musicVolume, DEFAULT_MUSIC_VOLUME);
+      audio.volume = Math.max(0.05, volPct / 100);
+      audio.onended = () => setPlayingId(null);
+      audio.onerror = () => {
+        setPlayingId(null);
+        setLocalMusicErr("Gagal memutar preview audio.");
+      };
+      audioRef.current = audio;
+      setPlayingId(item.id);
+      const p = audio.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {
+          setPlayingId(null);
+          setLocalMusicErr("Preview audio diblokir browser.");
+        });
+      }
+    } catch {
+      setPlayingId(null);
+      setLocalMusicErr("Gagal memutar preview audio.");
+    }
+  };
+
+  const assignNewlyAddedTrack = (added: MusicItem) => {
+    if (!isClipMode && musicMode === "auto_niche" && onMusicNichesChange && activeNiche) {
+      updateSelectedNiche({ musicId: added.id });
+    } else {
+      onChange({ ...value, musicId: added.id });
+    }
+  };
+
+  const handleImportClick = async () => {
+    if (!onImportMusicUrl) return;
+    const trimmed = musicUrlInput.trim();
+    if (!trimmed) {
+      setLocalMusicErr("Tempel link TikTok atau YouTube terlebih dahulu.");
+      return;
+    }
+    setLocalMusicErr(null);
+    const added = await onImportMusicUrl(trimmed);
+    if (added) {
+      setMusicUrlInput("");
+      assignNewlyAddedTrack(added);
+    }
+  };
+
+  const handleMusicFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = e.target.files?.[0];
+    e.target.value = "";
+    if (!picked || !onUploadMusicFile) return;
+    setLocalMusicErr(null);
+    const added = await onUploadMusicFile(picked);
+    if (added) {
+      assignNewlyAddedTrack(added);
+    }
+  };
 
   const bg = value.titleBgColor || "#FFFFFF";
   const textCol = value.titleTextColor || "#111111";
   const accentCol = value.titleAccentColor || (value.titleFormat === "top_quote" ? "#FFD600" : "#C81E1E");
   const frameCol = value.frameColor || "#047857";
   const titleSize = normalizeTitleSize(value.titleSize);
+  const musicVol = clampMusicVolume(value.musicVolume, DEFAULT_MUSIC_VOLUME);
 
   const isBgCustom = !BG_COLOR_PRESETS.some((p) => p.hex.toLowerCase() === bg.toLowerCase());
   const isTextCustom = !TEXT_COLOR_PRESETS.some((p) => p.hex.toLowerCase() === textCol.toLowerCase());
@@ -597,14 +821,14 @@ export function ClipRenderSettings({
         <LiveMiniPreview settings={value} sampleTitle={sampleTitle} compact={compact} />
       </div>
 
-      {/* Kolom Kontrol: 4 Tab Segmen + Panel Isi Tab Aktif */}
+      {/* Kolom Kontrol: 5 Tab Segmen + Panel Isi Tab Aktif */}
       <div className="min-w-0 space-y-3">
-        {/* 4 Tab Segmen Ringkas */}
+        {/* 5 Tab Segmen Ringkas */}
         <div
           data-testid="render-settings-tabs"
           role="tablist"
           aria-label="Kategori pengaturan render"
-          className="grid grid-cols-4 gap-1 rounded-xl border border-[#EADAC9] bg-[#F5ECE3] p-1 dark:border-[#533B32] dark:bg-[#180F0C]"
+          className="grid grid-cols-5 gap-0.5 rounded-xl border border-[#EADAC9] bg-[#F5ECE3] p-0.5 sm:gap-1 sm:p-1 dark:border-[#533B32] dark:bg-[#180F0C]"
         >
           {RENDER_TABS.map((tab) => {
             const active = activeTab === tab.id;
@@ -616,7 +840,7 @@ export function ClipRenderSettings({
                 aria-selected={active}
                 data-testid={`render-tab-${tab.id}`}
                 onClick={() => setActiveTab(tab.id)}
-                className={`min-w-0 truncate rounded-lg px-1.5 py-2 text-center text-xs font-semibold transition ${
+                className={`min-w-0 truncate rounded-lg px-0.5 py-2 text-center text-[11px] font-semibold transition sm:px-1.5 sm:text-xs ${
                   active
                     ? "bg-white text-[#3E2723] shadow-sm dark:bg-[#3E2723] dark:text-[#FBF8F4]"
                     : "text-[#6D4C41] hover:text-[#3E2723] dark:text-[#D7B48C] dark:hover:text-[#FBF8F4]"
@@ -907,7 +1131,562 @@ export function ClipRenderSettings({
           </div>
         )}
 
-        {/* TAB 4: VIDEO */}
+        {/* TAB 4: MUSIK */}
+        {activeTab === "musik" && (
+          <div role="tabpanel" aria-label="Pengaturan musik latar" className="min-w-0 space-y-3">
+            {/* Banner status Auto Niche khusus mode edit per klip */}
+            {isClipMode && (
+              <div
+                data-testid="clip-music-override-banner"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EADAC9] bg-[#F5ECE3]/75 px-3 py-2 text-xs dark:border-[#533B32] dark:bg-[#180F0C]"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="flex flex-wrap items-center gap-1 font-semibold text-[#3E2723] dark:text-[#FBF8F4]">
+                    <Tag className="h-3.5 w-3.5 shrink-0 text-[#A66E43]" />
+                    <span>Niche: {getNicheLabel(clipNiche, nichesList)}</span>
+                    <span className="rounded-full bg-white px-1.5 py-0.5 text-[10px] font-bold text-[#6D4C41] dark:bg-[#3E2723] dark:text-[#D7B48C]">
+                      {clipMusicOverride ? "Override Manual" : musicMode === "auto_niche" ? "Auto Niche" : "Manual Global"}
+                    </span>
+                  </p>
+                  <p className="mt-0.5 truncate text-[11px] text-[#6D4C41] dark:text-[#D7B48C]">
+                    {resolvedClipMusic?.musicEnabled && resolvedClipMusic.musicName
+                      ? `Terpasang: ${resolvedClipMusic.musicName} (${resolvedClipMusic.musicVolume}%)`
+                      : "Belum ada musik aktif untuk klip ini"}
+                  </p>
+                </div>
+                {clipMusicOverride && onResetClipMusicOverride && (
+                  <button
+                    type="button"
+                    data-testid="clip-music-reset-override"
+                    onClick={onResetClipMusicOverride}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#EADAC9] bg-white px-2 py-1 text-[11px] font-semibold text-[#6D4C41] transition hover:bg-[#F5ECE3] dark:border-[#533B32] dark:bg-[#241713] dark:text-[#D7B48C]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>Ikuti Auto</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Switch Aktifkan Musik Latar */}
+            <div className="rounded-xl border border-[#EADAC9] bg-white/90 p-3 dark:border-[#533B32] dark:bg-[#241713]">
+              <ToggleSwitch
+                checked={Boolean(value.musicEnabled)}
+                onChange={(nextEnabled) => {
+                  const nextId =
+                    nextEnabled && !value.musicId && musicItems.length > 0 ? musicItems[0].id : value.musicId;
+                  onChange({ ...value, musicEnabled: nextEnabled, musicId: nextId });
+                }}
+                label="Aktifkan Musik Latar"
+                hint={
+                  isClipMode
+                    ? "Ubah untuk override musik khusus klip ini"
+                    : "Backsound halus di belakang suara pembicara"
+                }
+                testId="music-enabled-toggle"
+                accent="emerald"
+                icon={<Music2 className="h-4 w-4 shrink-0 text-[#047857] dark:text-emerald-400" />}
+              />
+            </div>
+
+            {/* Segmented Mode: Auto per Niche | 1 Lagu Manual (hanya di panel global/default) */}
+            {!isClipMode && (
+              <div>
+                <span className={labelCls}>Mode Musik</span>
+                <SegmentedControl
+                  options={MUSIC_MODE_OPTS}
+                  value={musicMode}
+                  onChange={(nextMode) => onChange({ ...value, musicMode: nextMode })}
+                  ariaLabel="Mode musik latar"
+                  getTestId={(v) => `music-mode-${v}`}
+                />
+              </div>
+            )}
+
+            {/* MODE AUTO PER NICHE (panel global/default) */}
+            {!isClipMode && musicMode === "auto_niche" ? (
+              <>
+                {/* Pemilih Niche Ringkas */}
+                <div
+                  data-testid="music-niche-picker"
+                  className="rounded-xl border border-[#EADAC9] bg-white/90 p-3 dark:border-[#533B32] dark:bg-[#241713]"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className={`${labelCls} mb-0`}>Niche / Topik ({nichesList.length})</span>
+                    {onMusicNichesChange && (
+                      <button
+                        type="button"
+                        data-testid="niche-add-toggle"
+                        onClick={() => {
+                          setLocalMusicErr(null);
+                          setAddingNiche((v) => !v);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#EADAC9] bg-[#FBF8F4] px-2 py-1 text-[11px] font-semibold text-[#6D4C41] transition hover:bg-[#F5ECE3] dark:border-[#533B32] dark:bg-[#180F0C] dark:text-[#D7B48C]"
+                      >
+                        {addingNiche ? <X className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+                        <span>{addingNiche ? "Tutup" : "Niche Baru"}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {addingNiche && onMusicNichesChange && (
+                    <div className="mb-2.5 flex items-center gap-1.5" data-testid="niche-add-form">
+                      <input
+                        type="text"
+                        data-testid="niche-new-input"
+                        value={newNicheLabel}
+                        onChange={(e) => setNewNicheLabel(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAddCustomNiche();
+                          }
+                        }}
+                        placeholder="Nama niche, mis. Gaming..."
+                        className={`${inputCls} min-w-0 flex-1 py-1.5 text-xs`}
+                      />
+                      <button
+                        type="button"
+                        data-testid="niche-add-submit"
+                        onClick={handleAddCustomNiche}
+                        className="inline-flex shrink-0 items-center justify-center rounded-xl bg-[#6D4C41] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#3E2723]"
+                      >
+                        Tambah
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="Pilih niche musik"
+                      data-testid="niche-select"
+                      value={activeNiche?.id || "umum"}
+                      onChange={(e) => setSelectedNicheId(e.target.value)}
+                      className={`${inputCls} min-w-0 flex-1 py-1.5 text-xs font-semibold`}
+                    >
+                      {nichesList.map((n) => {
+                        const track = n.musicId ? musicItems.find((m) => m.id === n.musicId) : null;
+                        const statusText = track
+                          ? `♪ ${track.name.slice(0, 22)}${track.name.length > 22 ? "…" : ""} (${clampMusicVolume(n.volume, DEFAULT_MUSIC_VOLUME)}%)`
+                          : "Belum diatur";
+                        return (
+                          <option key={n.id} value={n.id}>
+                            {n.label} — {statusText}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {activeNiche &&
+                      activeNiche.id !== "umum" &&
+                      !BUILT_IN_NICHE_IDS.has(activeNiche.id) &&
+                      onDeleteNiche && (
+                        <button
+                          type="button"
+                          data-testid={`niche-delete-${activeNiche.id}`}
+                          aria-label={`Hapus niche ${activeNiche.label}`}
+                          disabled={musicBusy}
+                          onClick={() => onDeleteNiche(activeNiche)}
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-600 transition hover:bg-red-100 disabled:opacity-50 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                  </div>
+
+                  {activeNiche && (
+                    <p className="mt-1.5 text-[11px] leading-snug text-[#6D4C41] dark:text-[#D7B48C]">
+                      {activeNiche.musicId && musicItems.some((m) => m.id === activeNiche.musicId) ? (
+                        <>
+                          Lagu aktif:{" "}
+                          <b className="text-[#3E2723] dark:text-[#FBF8F4]">
+                            {musicItems.find((m) => m.id === activeNiche.musicId)?.name}
+                          </b>
+                        </>
+                      ) : activeNiche.id === "umum" ? (
+                        "Pilih lagu default untuk niche netral atau fallback niche lain."
+                      ) : (
+                        "Belum ada lagu khusus — otomatis fallback ke Umum / Default."
+                      )}
+                    </p>
+                  )}
+                </div>
+
+                {/* Pilih Lagu dari Perpustakaan untuk Niche Terpilih */}
+                <div className="rounded-xl border border-[#EADAC9] bg-white/90 p-3 dark:border-[#533B32] dark:bg-[#241713]">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className={`${labelCls} mb-0 truncate`}>
+                      Lagu · {activeNiche?.label || "Umum"} ({musicItems.length})
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {activeNiche?.musicId && onMusicNichesChange && (
+                        <button
+                          type="button"
+                          data-testid="niche-clear-song"
+                          onClick={() => updateSelectedNiche({ musicId: null })}
+                          className="text-[11px] font-semibold text-[#A66E43] underline hover:text-[#6D4C41]"
+                        >
+                          Kosongkan
+                        </button>
+                      )}
+                      {musicLoading && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A66E43]" />}
+                    </div>
+                  </div>
+
+                  {musicItems.length === 0 ? (
+                    <p className="rounded-lg border border-dashed border-[#EADAC9] bg-[#FBF8F4] px-2.5 py-2 text-xs text-[#6D4C41] dark:border-[#533B32] dark:bg-[#180F0C] dark:text-[#D7B48C]">
+                      Belum ada musik tersimpan. Tempel link TikTok/YouTube atau upload file di bawah.
+                    </p>
+                  ) : (
+                    <ul className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5" data-testid="music-list">
+                      {musicItems.map((item) => {
+                        const selected = activeNiche?.musicId === item.id;
+                        const isPlaying = playingId === item.id;
+                        const nicheVol = clampMusicVolume(activeNiche?.volume, DEFAULT_MUSIC_VOLUME);
+                        return (
+                          <li
+                            key={item.id}
+                            className={`flex min-w-0 items-center gap-1.5 rounded-xl border px-2 py-1.5 transition ${
+                              selected
+                                ? "border-[#6D4C41] bg-[#F5ECE3] dark:border-[#D7B48C] dark:bg-[#3E2723]"
+                                : "border-[#EADAC9]/80 bg-[#FBF8F4] dark:border-[#533B32] dark:bg-[#180F0C]"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => updateSelectedNiche({ musicId: item.id })}
+                              data-testid={`music-select-${item.id}`}
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                            >
+                              <span
+                                className={`h-3.5 w-3.5 shrink-0 rounded-full border-2 ${
+                                  selected
+                                    ? "border-[#6D4C41] bg-[#6D4C41] dark:border-[#D7B48C] dark:bg-[#D7B48C]"
+                                    : "border-[#C69763]"
+                                }`}
+                              />
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-xs font-semibold text-[#3E2723] dark:text-[#FBF8F4]">
+                                  {item.name}
+                                </span>
+                                <span className="block text-[10px] text-[#6D4C41] dark:text-[#D7B48C]">
+                                  {formatTime(item.durationSec)}
+                                </span>
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => togglePlayPreview(item, nicheVol)}
+                              aria-label={isPlaying ? `Stop ${item.name}` : `Putar ${item.name}`}
+                              data-testid={`music-play-${item.id}`}
+                              className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition ${
+                                isPlaying
+                                  ? "border-[#6D4C41] bg-[#6D4C41] text-white"
+                                  : "border-[#EADAC9] bg-white text-[#3E2723] hover:bg-[#F5ECE3] dark:border-[#533B32] dark:bg-[#241713] dark:text-[#FBF8F4]"
+                              }`}
+                            >
+                              {isPlaying ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                            </button>
+                            {onDeleteMusic && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isPlaying) stopPreview();
+                                  onDeleteMusic(item);
+                                }}
+                                disabled={musicBusy}
+                                aria-label={`Hapus ${item.name}`}
+                                data-testid={`music-delete-${item.id}`}
+                                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-red-600 transition hover:bg-red-50 disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+
+                {/* Volume Niche Terpilih */}
+                {activeNiche && (
+                  <div className="rounded-xl border border-[#EADAC9] bg-white/90 p-3 dark:border-[#533B32] dark:bg-[#241713]">
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[#3E2723] dark:text-[#FBF8F4]">
+                        <Volume2 className="h-3.5 w-3.5 shrink-0 text-[#A66E43]" />
+                        <span className="truncate">Volume · {activeNiche.label}</span>
+                      </span>
+                      <span
+                        data-testid="niche-volume-value"
+                        className="shrink-0 rounded-md bg-[#F5ECE3] px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-[#3E2723] dark:bg-[#3E2723] dark:text-[#FBF8F4]"
+                      >
+                        {clampMusicVolume(activeNiche.volume, DEFAULT_MUSIC_VOLUME)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      aria-label={`Volume niche ${activeNiche.label}`}
+                      data-testid="niche-volume-slider"
+                      value={clampMusicVolume(activeNiche.volume, DEFAULT_MUSIC_VOLUME)}
+                      onChange={(e) => {
+                        const nextVol = clampMusicVolume(e.target.value, DEFAULT_MUSIC_VOLUME);
+                        if (audioRef.current) {
+                          audioRef.current.volume = Math.max(0.02, nextVol / 100);
+                        }
+                        updateSelectedNiche({ volume: nextVol });
+                      }}
+                      className="h-2 w-full cursor-pointer accent-[#6D4C41]"
+                    />
+                  </div>
+                )}
+
+                {/* Tombol Simpan Seterusnya (Auto per Niche) */}
+                {onApplyMusicDefaults && (
+                  <button
+                    type="button"
+                    data-testid="music-apply-forever"
+                    disabled={musicBusy}
+                    onClick={() =>
+                      onApplyMusicDefaults({
+                        musicEnabled: Boolean(value.musicEnabled),
+                        musicMode: "auto_niche",
+                        musicId: value.musicId || null,
+                        musicVolume: musicVol,
+                        niches: nichesList,
+                      })
+                    }
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#6D4C41] px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-[#3E2723] disabled:opacity-60"
+                  >
+                    {musicBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                    <span>Simpan Seterusnya</span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {/* MODE 1 LAGU MANUAL / OVERRIDE PER KLIP */}
+                {/* Daftar Musik Tersimpan */}
+                <div className="rounded-xl border border-[#EADAC9] bg-white/90 p-3 dark:border-[#533B32] dark:bg-[#241713]">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className={`${labelCls} mb-0`}>Musik Tersimpan ({musicItems.length})</span>
+                    {musicLoading && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A66E43]" />}
+                  </div>
+
+                  {musicItems.length === 0 ? (
+                    <p className="rounded-lg border border-dashed border-[#EADAC9] bg-[#FBF8F4] px-2.5 py-2 text-xs text-[#6D4C41] dark:border-[#533B32] dark:bg-[#180F0C] dark:text-[#D7B48C]">
+                      Belum ada musik tersimpan. Tempel link TikTok/YouTube atau upload file di bawah.
+                    </p>
+                  ) : (
+                    <ul className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5" data-testid="music-list">
+                      {musicItems.map((item) => {
+                        const selected = value.musicId === item.id;
+                        const isPlaying = playingId === item.id;
+                        return (
+                          <li
+                            key={item.id}
+                            className={`flex min-w-0 items-center gap-1.5 rounded-xl border px-2 py-1.5 transition ${
+                              selected
+                                ? "border-[#6D4C41] bg-[#F5ECE3] dark:border-[#D7B48C] dark:bg-[#3E2723]"
+                                : "border-[#EADAC9]/80 bg-[#FBF8F4] dark:border-[#533B32] dark:bg-[#180F0C]"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onChange({ ...value, musicId: item.id })}
+                              data-testid={`music-select-${item.id}`}
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                            >
+                              <span
+                                className={`h-3.5 w-3.5 shrink-0 rounded-full border-2 ${
+                                  selected
+                                    ? "border-[#6D4C41] bg-[#6D4C41] dark:border-[#D7B48C] dark:bg-[#D7B48C]"
+                                    : "border-[#C69763]"
+                                }`}
+                              />
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-xs font-semibold text-[#3E2723] dark:text-[#FBF8F4]">
+                                  {item.name}
+                                </span>
+                                <span className="block text-[10px] text-[#6D4C41] dark:text-[#D7B48C]">
+                                  {formatTime(item.durationSec)}
+                                </span>
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => togglePlayPreview(item, musicVol)}
+                              aria-label={isPlaying ? `Stop ${item.name}` : `Putar ${item.name}`}
+                              data-testid={`music-play-${item.id}`}
+                              className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition ${
+                                isPlaying
+                                  ? "border-[#6D4C41] bg-[#6D4C41] text-white"
+                                  : "border-[#EADAC9] bg-white text-[#3E2723] hover:bg-[#F5ECE3] dark:border-[#533B32] dark:bg-[#241713] dark:text-[#FBF8F4]"
+                              }`}
+                            >
+                              {isPlaying ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                            </button>
+                            {onDeleteMusic && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isPlaying) stopPreview();
+                                  onDeleteMusic(item);
+                                }}
+                                disabled={musicBusy}
+                                aria-label={`Hapus ${item.name}`}
+                                data-testid={`music-delete-${item.id}`}
+                                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-red-600 transition hover:bg-red-50 disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+
+                {/* Volume Musik 0%-100% */}
+                <div className="rounded-xl border border-[#EADAC9] bg-white/90 p-3 dark:border-[#533B32] dark:bg-[#241713]">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-[#3E2723] dark:text-[#FBF8F4]">
+                      <Volume2 className="h-3.5 w-3.5 shrink-0 text-[#A66E43]" />
+                      <span>Volume Musik</span>
+                    </span>
+                    <span
+                      data-testid="music-volume-value"
+                      className="rounded-md bg-[#F5ECE3] px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-[#3E2723] dark:bg-[#3E2723] dark:text-[#FBF8F4]"
+                    >
+                      {musicVol}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    aria-label="Volume musik latar"
+                    data-testid="music-volume-slider"
+                    value={musicVol}
+                    onChange={(e) => {
+                      const nextVol = clampMusicVolume(e.target.value, DEFAULT_MUSIC_VOLUME);
+                      if (audioRef.current) {
+                        audioRef.current.volume = Math.max(0.02, nextVol / 100);
+                      }
+                      onChange({ ...value, musicVolume: nextVol });
+                    }}
+                    className="h-2 w-full cursor-pointer accent-[#6D4C41]"
+                  />
+                  <p className="mt-1 text-[11px] text-[#6D4C41] dark:text-[#D7B48C]">
+                    Default 18% agar lembut dan tidak menutupi suara pembicara.
+                  </p>
+                </div>
+
+                {/* Tombol Simpan / Terapkan Seterusnya (hanya di panel global/default) */}
+                {!isClipMode && onApplyMusicDefaults && (
+                  <button
+                    type="button"
+                    data-testid="music-apply-forever"
+                    disabled={musicBusy}
+                    onClick={() =>
+                      onApplyMusicDefaults({
+                        musicEnabled: Boolean(value.musicEnabled),
+                        musicMode: "manual",
+                        musicId: value.musicId || null,
+                        musicVolume: musicVol,
+                        niches: nichesList,
+                      })
+                    }
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#6D4C41] px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-[#3E2723] disabled:opacity-60"
+                  >
+                    {musicBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                    <span>Simpan Seterusnya</span>
+                  </button>
+                )}
+              </>
+            )}
+
+            {(localMusicErr || musicNotice) && (
+              <div
+                role="status"
+                className={`flex items-start gap-1.5 rounded-lg px-2.5 py-2 text-xs ${
+                  localMusicErr || musicNotice?.tone === "err"
+                    ? "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-200"
+                    : "bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
+                }`}
+              >
+                {localMusicErr || musicNotice?.tone === "err" ? (
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="min-w-0 break-words">{localMusicErr || musicNotice?.text}</span>
+              </div>
+            )}
+
+            {/* Tambah Musik (Ringkas) */}
+            {(onImportMusicUrl || onUploadMusicFile) && (
+              <div className="rounded-xl border border-[#EADAC9] bg-white/90 p-3 dark:border-[#533B32] dark:bg-[#241713]">
+                <span className={labelCls}>Tambah Musik</span>
+                {onImportMusicUrl && (
+                  <div className="flex flex-col gap-1.5 sm:flex-row">
+                    <div className="relative min-w-0 flex-1">
+                      <Link2 className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A66E43]" />
+                      <input
+                        type="url"
+                        inputMode="url"
+                        data-testid="music-url-input"
+                        value={musicUrlInput}
+                        disabled={musicBusy}
+                        onChange={(e) => setMusicUrlInput(e.target.value)}
+                        placeholder="Tempel link TikTok / YouTube..."
+                        className={`${inputCls} py-1.5 pl-8 text-xs`}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="music-import-url-btn"
+                      disabled={musicBusy}
+                      onClick={handleImportClick}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#3E2723] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#241713] disabled:opacity-50"
+                    >
+                      {musicBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Music2 className="h-3.5 w-3.5" />}
+                      <span>Ambil Audio</span>
+                    </button>
+                  </div>
+                )}
+
+                {onUploadMusicFile && (
+                  <div className="mt-2">
+                    <input
+                      ref={musicFileInputRef}
+                      type="file"
+                      accept=".mp3,.m4a,.wav,.ogg,.aac,.mp4,.mov,.webm,audio/*,video/*"
+                      className="hidden"
+                      onChange={handleMusicFilePicked}
+                    />
+                    <button
+                      type="button"
+                      data-testid="music-upload-btn"
+                      disabled={musicBusy}
+                      onClick={() => musicFileInputRef.current?.click()}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#C69763] bg-[#FBF8F4] px-3 py-1.5 text-xs font-semibold text-[#3E2723] transition hover:bg-[#F5ECE3] disabled:opacity-50 dark:border-[#533B32] dark:bg-[#180F0C] dark:text-[#FBF8F4] dark:hover:bg-[#3E2723]"
+                    >
+                      <Upload className="h-3.5 w-3.5 text-[#A66E43]" />
+                      <span>Upload File Audio/Video</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 5: VIDEO */}
         {activeTab === "video" && (
           <div role="tabpanel" aria-label="Pengaturan video" className="min-w-0 space-y-3">
             <div>

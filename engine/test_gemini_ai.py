@@ -136,6 +136,7 @@ class TestGeminiAnalyzeSuccessAndValidation(unittest.TestCase):
                         "score": 96,
                         "reason": "[Tertawa] Fakta penting soal bahaya kurang tidur (musik)",
                         "title": "[Musik] Bahaya Tidur Cuma *2-3 Jam* Sehari",
+                        "niche": "kesehatan",
                     },
                     {
                         # Overlap > 65% dengan highlight pertama -> harus dibuang
@@ -213,6 +214,8 @@ class TestGeminiAnalyzeSuccessAndValidation(unittest.TestCase):
         self.assertEqual(h1["startSec"], 40.0)
         self.assertEqual(h1["endSec"], 100.0)
         self.assertEqual(h1["title"], "Pembersihan *Ribuan Polisi* Terkait *Kasus Makar*")
+        # Highlight pertama tidak punya field niche dari Gemini -> fallback klasifikasi lokal ke 'berita'
+        self.assertEqual(h1["niche"], "berita")
         self.assertIn("polisi", h1["matchedTopics"])
         self.assertGreater(len(h1["subtitles"]), 0)
 
@@ -220,6 +223,10 @@ class TestGeminiAnalyzeSuccessAndValidation(unittest.TestCase):
         self.assertEqual(h2["startSec"], 0.0)
         self.assertEqual(h2["endSec"], 34.0)
         self.assertEqual(h2["title"], "Bahaya Tidur Cuma *2-3 Jam* Sehari")
+        # Highlight kedua memakai niche yang dikembalikan Gemini
+        self.assertEqual(h2["niche"], "kesehatan")
+        self.assertIn("Daftar niche aktif:", prompt_text)
+        self.assertIn('"niche": string', prompt_text)
         self.assertNotIn("[Musik]", h2["title"])
         self.assertNotIn("[Tertawa]", h2["reason"])
         self.assertNotIn("(musik)", h2["reason"].lower())
@@ -342,6 +349,9 @@ class TestGeminiFallbackToLocal(unittest.TestCase):
 
         self.assertEqual(source, "local")
         self.assertGreater(len(highlights), 0)
+        for h in highlights:
+            self.assertIn("niche", h)
+            self.assertTrue(bool(h["niche"]))
 
     def test_network_error_falls_back_smoothly_to_local(self):
         segs = _make_sample_segments()
@@ -358,6 +368,9 @@ class TestGeminiFallbackToLocal(unittest.TestCase):
 
         self.assertEqual(source, "local")
         self.assertGreater(len(highlights), 0)
+        for h in highlights:
+            self.assertIn("niche", h)
+            self.assertTrue(bool(h["niche"]))
 
     def test_corrupt_json_falls_back_smoothly_to_local(self):
         segs = _make_sample_segments()
@@ -377,6 +390,9 @@ class TestGeminiFallbackToLocal(unittest.TestCase):
 
         self.assertEqual(source, "local")
         self.assertGreater(len(highlights), 0)
+        for h in highlights:
+            self.assertIn("niche", h)
+            self.assertTrue(bool(h["niche"]))
 
     def test_empty_key_uses_local_without_network_call(self):
         segs = _make_sample_segments()
@@ -394,6 +410,9 @@ class TestGeminiFallbackToLocal(unittest.TestCase):
         mocked_open.assert_not_called()
         self.assertEqual(source, "local")
         self.assertGreater(len(highlights), 0)
+        for h in highlights:
+            self.assertIn("niche", h)
+            self.assertTrue(bool(h["niche"]))
 
     def test_ai_enabled_false_uses_local_without_network_call(self):
         segs = _make_sample_segments()
@@ -410,6 +429,9 @@ class TestGeminiFallbackToLocal(unittest.TestCase):
         mocked_open.assert_not_called()
         self.assertEqual(source, "local")
         self.assertGreater(len(highlights), 0)
+        for h in highlights:
+            self.assertIn("niche", h)
+            self.assertTrue(bool(h["niche"]))
 
 
 if __name__ == "__main__":

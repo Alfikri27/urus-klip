@@ -16,6 +16,7 @@ import {
   Link2,
   Loader2,
   Moon,
+  Music2,
   Plus,
   RefreshCw,
   Scissors,
@@ -23,6 +24,7 @@ import {
   Settings2,
   Sparkles,
   Sun,
+  Tag,
   Trash2,
   Upload,
   Youtube,
@@ -41,19 +43,29 @@ import {
   bulkDeleteJobs,
   deleteAiKey,
   deleteJob,
+  deleteMusicItem,
   fetchAiSettings,
   fetchCookiesStatus,
   fetchHealth,
+  fetchMusicLibrary,
   getJob,
+  importMusicUrl,
   listJobs,
   renderClips,
   saveAiSettings,
+  saveMusicDefaults,
+  uploadMusicFile,
   zipUrlFor,
 } from "@/lib/api";
 import {
+  BUILT_IN_NICHE_IDS,
   DEFAULT_DELETE_SOURCE_AFTER,
+  DEFAULT_MUSIC_MODE,
+  DEFAULT_MUSIC_VOLUME,
   DEFAULT_SETTINGS,
+  clampMusicVolume,
   clampRange,
+  cloneBuiltInNiches,
   formatBytes,
   formatDateTime,
   formatTime,
@@ -61,9 +73,13 @@ import {
   isYouTubeUrl,
   makeManualHighlight,
   normalizeAppSettings,
+  normalizeMusicDefaults,
+  normalizeMusicMode,
+  normalizeMusicNiches,
   normalizeTitleSize,
   parseTime,
   readDeleteSourceAfterPref,
+  resolveMusicForClip,
   scoreTone,
   statusLabel,
   writeDeleteSourceAfterPref,
@@ -76,6 +92,9 @@ import type {
   CookiesStatus,
   Highlight,
   JobRecord,
+  MusicDefaults,
+  MusicItem,
+  MusicNicheConfig,
   Quality,
   RenderClipPayload,
   SourceTab,
@@ -89,6 +108,7 @@ interface ClipDraft {
   selected: boolean;
   expanded: boolean;
   customized?: boolean;
+  musicCustomized?: boolean;
   titleEdited?: boolean;
   title: string;
   startText: string;
@@ -124,6 +144,10 @@ function pickClipSettings(s: AppSettings): ClipSettings {
     customTitle: s.customTitle || "",
     frameEnabled: s.frameEnabled ?? true,
     frameColor: s.frameColor || "#047857",
+    musicEnabled: Boolean(s.musicEnabled),
+    musicMode: normalizeMusicMode(s.musicMode, DEFAULT_MUSIC_MODE),
+    musicId: s.musicId || null,
+    musicVolume: clampMusicVolume(s.musicVolume, DEFAULT_MUSIC_VOLUME),
   };
 }
 
@@ -161,6 +185,12 @@ export function UrusKlipApp() {
   const [aiModelDraft, setAiModelDraft] = useState(DEFAULT_GEMINI_MODEL);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiPanelMsg, setAiPanelMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+
+  const [musicItems, setMusicItems] = useState<MusicItem[]>([]);
+  const [musicNiches, setMusicNiches] = useState<MusicNicheConfig[]>(() => cloneBuiltInNiches());
+  const [musicLoading, setMusicLoading] = useState(false);
+  const [musicBusy, setMusicBusy] = useState(false);
+  const [musicNotice, setMusicNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
 
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsDraft, setSettingsDraft] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -211,6 +241,7 @@ export function UrusKlipApp() {
         setSettings(s);
         setSettingsDraft(s);
         setRenderStyle(pickClipSettings(s));
+        setMusicNiches(normalizeMusicNiches(s.musicNiches));
         setDuration(s.targetDuration);
         setDownloadQuality(s.downloadQuality);
         setMaxHighlights(s.maxHighlights);
@@ -257,6 +288,61 @@ export function UrusKlipApp() {
     }
   }, [applyAiStatus]);
 
+  const applyMusicDefaultsToState = useCallback(
+    (def: Partial<MusicDefaults>, options?: { persistLocal?: boolean; overwriteAllDrafts?: boolean }) => {
+      const normalized = normalizeMusicDefaults(def);
+      const clipMusicPatch = {
+        musicEnabled: normalized.musicEnabled,
+        musicMode: normalized.musicMode,
+        musicId: normalized.musicId,
+        musicVolume: normalized.musicVolume,
+      };
+      setMusicNiches(normalized.niches);
+      setSettings((prev) => {
+        const next: AppSettings = { ...prev, ...clipMusicPatch, musicNiches: normalized.niches };
+        if (options?.persistLocal) {
+          try {
+            localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+          } catch {}
+        }
+        return next;
+      });
+      setSettingsDraft((prev) => ({ ...prev, ...clipMusicPatch, musicNiches: normalized.niches }));
+      setRenderStyle((prev) => ({ ...prev, ...clipMusicPatch }));
+      setDrafts((prev) => {
+        const next: Record<string, ClipDraft> = {};
+        for (const [id, dr] of Object.entries(prev)) {
+          if (options?.overwriteAllDrafts) {
+            next[id] = { ...dr, musicCustomized: false, settings: { ...dr.settings, ...clipMusicPatch } };
+          } else if (!dr.musicCustomized && !dr.customized) {
+            next[id] = { ...dr, settings: { ...dr.settings, ...clipMusicPatch } };
+          } else if (!dr.musicCustomized) {
+            next[id] = { ...dr, settings: { ...dr.settings, ...clipMusicPatch } };
+          } else {
+            next[id] = dr;
+          }
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const refreshMusic = useCallback(async () => {
+    setMusicLoading(true);
+    try {
+      const data = await fetchMusicLibrary();
+      setMusicItems(data.items || []);
+      if (data.defaults) {
+        applyMusicDefaultsToState(data.defaults);
+      }
+    } catch {
+      // worker offline or older endpoint
+    } finally {
+      setMusicLoading(false);
+    }
+  }, [applyMusicDefaultsToState]);
+
   const refreshHistory = useCallback(async () => {
     setHistoryLoading(true);
     try {
@@ -271,9 +357,10 @@ export function UrusKlipApp() {
   useEffect(() => {
     refreshStatus();
     refreshHistory();
+    refreshMusic();
     const t = setInterval(refreshStatus, 30000);
     return () => clearInterval(t);
-  }, [refreshStatus, refreshHistory]);
+  }, [refreshStatus, refreshHistory, refreshMusic]);
 
   const toggleTheme = () => {
     const next = !dark;
@@ -321,6 +408,7 @@ export function UrusKlipApp() {
             selected: true,
             expanded: false,
             customized: false,
+            musicCustomized: false,
             titleEdited: false,
             title: h.title || "",
             startText: formatTime(h.startSec),
@@ -340,7 +428,22 @@ export function UrusKlipApp() {
     setDrafts((prev) => {
       const next: Record<string, ClipDraft> = {};
       for (const [id, dr] of Object.entries(prev)) {
-        next[id] = dr.customized ? dr : { ...dr, settings: { ...nextStyle } };
+        if (!dr.customized && !dr.musicCustomized) {
+          next[id] = { ...dr, settings: { ...nextStyle } };
+        } else if (dr.customized && !dr.musicCustomized) {
+          next[id] = {
+            ...dr,
+            settings: {
+              ...dr.settings,
+              musicEnabled: nextStyle.musicEnabled,
+              musicMode: nextStyle.musicMode,
+              musicId: nextStyle.musicId,
+              musicVolume: nextStyle.musicVolume,
+            },
+          };
+        } else {
+          next[id] = dr;
+        }
       }
       return next;
     });
@@ -350,11 +453,11 @@ export function UrusKlipApp() {
     setDrafts((prev) => {
       const next: Record<string, ClipDraft> = {};
       for (const [id, dr] of Object.entries(prev)) {
-        next[id] = { ...dr, customized: false, settings: { ...renderStyle } };
+        next[id] = { ...dr, customized: false, musicCustomized: false, settings: { ...renderStyle } };
       }
       return next;
     });
-    setNotice("Pengaturan tampilan & bingkai diterapkan ke semua klip.");
+    setNotice("Pengaturan tampilan, bingkai & musik diterapkan ke semua klip.");
   };
 
   const startAnalyze = async () => {
@@ -628,6 +731,197 @@ export function UrusKlipApp() {
     });
   };
 
+  const handleImportMusicUrl = async (rawUrl: string): Promise<MusicItem | null> => {
+    setMusicBusy(true);
+    setMusicNotice(null);
+    try {
+      const res = await importMusicUrl(rawUrl);
+      setMusicItems(res.items || []);
+      setMusicNotice({ tone: "ok", text: `Musik "${res.item.name}" berhasil diambil dan disimpan permanen.` });
+      setNotice(`Musik "${res.item.name}" berhasil ditambahkan.`);
+      return res.item;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Gagal mengambil audio dari link.";
+      setMusicNotice({ tone: "err", text: msg });
+      return null;
+    } finally {
+      setMusicBusy(false);
+    }
+  };
+
+  const handleUploadMusicFile = async (pickedFile: File): Promise<MusicItem | null> => {
+    setMusicBusy(true);
+    setMusicNotice(null);
+    try {
+      const res = await uploadMusicFile(pickedFile);
+      setMusicItems(res.items || []);
+      setMusicNotice({ tone: "ok", text: `Musik "${res.item.name}" berhasil diunggah dan disimpan permanen.` });
+      setNotice(`Musik "${res.item.name}" berhasil ditambahkan.`);
+      return res.item;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Gagal mengunggah file musik.";
+      setMusicNotice({ tone: "err", text: msg });
+      return null;
+    } finally {
+      setMusicBusy(false);
+    }
+  };
+
+  const askDeleteMusic = (item: MusicItem) => {
+    setConfirm({
+      title: "Hapus musik latar?",
+      message: `Musik "${item.name}" akan dihapus permanen dari server worker.`,
+      confirmLabel: "Ya, Hapus",
+      tone: "danger",
+      onConfirm: async () => {
+        setMusicBusy(true);
+        setMusicNotice(null);
+        try {
+          const res = await deleteMusicItem(item.id);
+          setMusicItems(res.items || []);
+          const clearDeletedId = (curId: string | null) => (curId === item.id ? null : curId);
+          const clearNiches = (list: MusicNicheConfig[] | undefined) =>
+            normalizeMusicNiches(list).map((n) => (n.musicId === item.id ? { ...n, musicId: null } : n));
+          setMusicNiches((prev) => clearNiches(prev));
+          setSettings((prev) => ({
+            ...prev,
+            musicId: clearDeletedId(prev.musicId),
+            musicNiches: clearNiches(prev.musicNiches),
+          }));
+          setSettingsDraft((prev) => ({
+            ...prev,
+            musicId: clearDeletedId(prev.musicId),
+            musicNiches: clearNiches(prev.musicNiches),
+          }));
+          setRenderStyle((prev) => ({
+            ...prev,
+            musicId: clearDeletedId(prev.musicId),
+          }));
+          setDrafts((prev) => {
+            const next: Record<string, ClipDraft> = {};
+            for (const [id, dr] of Object.entries(prev)) {
+              next[id] =
+                dr.settings.musicId === item.id
+                  ? { ...dr, settings: { ...dr.settings, musicId: null } }
+                  : dr;
+            }
+            return next;
+          });
+          setMusicNotice({ tone: "ok", text: `Musik "${item.name}" berhasil dihapus.` });
+          setNotice(`Musik "${item.name}" telah dihapus.`);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "Gagal menghapus musik.";
+          setMusicNotice({ tone: "err", text: msg });
+          throw e;
+        } finally {
+          setMusicBusy(false);
+        }
+      },
+    });
+  };
+
+  const handleMusicNichesChange = (nextNiches: MusicNicheConfig[]) => {
+    const normalized = normalizeMusicNiches(nextNiches);
+    setMusicNiches(normalized);
+    setSettingsDraft((prev) => ({ ...prev, musicNiches: normalized }));
+  };
+
+  const askDeleteNiche = (niche: MusicNicheConfig) => {
+    if (niche.id === "umum" || BUILT_IN_NICHE_IDS.has(niche.id)) {
+      setMusicNotice({ tone: "err", text: "Niche bawaan tidak dapat dihapus." });
+      return;
+    }
+    setConfirm({
+      title: "Hapus niche kustom?",
+      message: `Niche "${niche.label}" akan dihapus dari daftar musik otomatis. Klip tanpa niche khusus akan fallback ke Umum / Default.`,
+      confirmLabel: "Ya, Hapus Niche",
+      tone: "danger",
+      onConfirm: async () => {
+        setMusicBusy(true);
+        setMusicNotice(null);
+        const filtered = normalizeMusicNiches(musicNiches.filter((n) => n.id !== niche.id));
+        try {
+          const res = await saveMusicDefaults({
+            musicEnabled: Boolean(renderStyle.musicEnabled),
+            musicMode: normalizeMusicMode(renderStyle.musicMode, DEFAULT_MUSIC_MODE),
+            musicId: renderStyle.musicId || null,
+            musicVolume: clampMusicVolume(renderStyle.musicVolume, DEFAULT_MUSIC_VOLUME),
+            niches: filtered,
+          });
+          applyMusicDefaultsToState(res.defaults, { persistLocal: true });
+          setMusicNotice({ tone: "ok", text: `Niche "${niche.label}" berhasil dihapus.` });
+          setNotice(`Niche "${niche.label}" telah dihapus.`);
+        } catch {
+          // Tetap hapus di state lokal bila worker belum terhubung
+          handleMusicNichesChange(filtered);
+          setMusicNotice({ tone: "ok", text: `Niche "${niche.label}" dihapus dari daftar (klik Simpan Seterusnya saat worker online).` });
+        } finally {
+          setMusicBusy(false);
+        }
+      },
+    });
+  };
+
+  const askApplyMusicDefaults = (nextDefaults: MusicDefaults) => {
+    const normalized = normalizeMusicDefaults(nextDefaults);
+    const chosen = musicItems.find((m) => m.id === normalized.musicId);
+    const configuredNicheCount = normalized.niches.filter((n) => Boolean(n.musicId)).length;
+    const summary = normalized.musicEnabled
+      ? normalized.musicMode === "auto_niche"
+        ? `Mode Auto per Niche aktif (${configuredNicheCount} niche punya lagu)`
+        : chosen
+          ? `Mode 1 Lagu Manual: "${chosen.name}" aktif dengan volume ${normalized.musicVolume}%`
+          : `Mode 1 Lagu Manual aktif (volume ${normalized.musicVolume}%)`
+      : `Musik latar dimatikan (mode ${normalized.musicMode === "auto_niche" ? "Auto per Niche" : "1 Lagu Manual"})`;
+    setConfirm({
+      title: "Simpan pengaturan musik seterusnya?",
+      message: `${summary}. Pengaturan ini beserta daftar niche akan disimpan permanen di server worker dan perangkat ini untuk semua klip berikutnya.`,
+      confirmLabel: "Ya, Simpan Seterusnya",
+      tone: "primary",
+      onConfirm: async () => {
+        setMusicBusy(true);
+        setMusicNotice(null);
+        try {
+          const res = await saveMusicDefaults(normalized);
+          applyMusicDefaultsToState(res.defaults, { persistLocal: true, overwriteAllDrafts: true });
+          setMusicNotice({ tone: "ok", text: "Pengaturan musik & niche tersimpan permanen untuk seterusnya." });
+          setNotice("Default musik latar & niche berhasil disimpan seterusnya.");
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "Gagal menyimpan pengaturan musik permanen.";
+          setMusicNotice({ tone: "err", text: msg });
+          throw e;
+        } finally {
+          setMusicBusy(false);
+        }
+      },
+    });
+  };
+
+  const currentMusicDefaults = useMemo<MusicDefaults>(
+    () => ({
+      musicEnabled: Boolean(renderStyle.musicEnabled),
+      musicMode: normalizeMusicMode(renderStyle.musicMode, DEFAULT_MUSIC_MODE),
+      musicId: renderStyle.musicId || null,
+      musicVolume: clampMusicVolume(renderStyle.musicVolume, DEFAULT_MUSIC_VOLUME),
+      niches: musicNiches,
+    }),
+    [renderStyle.musicEnabled, renderStyle.musicMode, renderStyle.musicId, renderStyle.musicVolume, musicNiches],
+  );
+
+  const musicPanelProps = {
+    musicItems,
+    musicNiches,
+    onMusicNichesChange: handleMusicNichesChange,
+    onDeleteNiche: askDeleteNiche,
+    musicLoading,
+    musicBusy,
+    musicNotice,
+    onImportMusicUrl: handleImportMusicUrl,
+    onUploadMusicFile: handleUploadMusicFile,
+    onDeleteMusic: askDeleteMusic,
+    onApplyMusicDefaults: askApplyMusicDefaults,
+  };
+
   const askSaveSettings = () => {
     setConfirm({
       title: "Simpan pengaturan default?",
@@ -635,10 +929,11 @@ export function UrusKlipApp() {
       confirmLabel: "Ya, Simpan",
       tone: "primary",
       onConfirm: () => {
-        const s = normalizeAppSettings(settingsDraft);
+        const s = normalizeAppSettings({ ...settingsDraft, musicNiches });
         setSettings(s);
         setSettingsDraft(s);
         setRenderStyle(pickClipSettings(s));
+        setMusicNiches(normalizeMusicNiches(s.musicNiches));
         setDuration(s.targetDuration);
         setDownloadQuality(s.downloadQuality);
         setMaxHighlights(s.maxHighlights);
@@ -663,8 +958,10 @@ export function UrusKlipApp() {
     const effectiveCustomTitle = clipCustom || (!d.titleEdited ? globalCustom : "");
     const titleFormat = d.settings.titleFormat || "bottom_white_card";
     const showTitle = titleFormat !== "none";
+    const isMusicOverride = Boolean(d.musicCustomized);
     return {
       id: h.id,
+      niche: h.niche || "umum",
       startSec: range.startSec,
       endSec: range.endSec,
       title: d.title.trim() || h.title,
@@ -681,6 +978,19 @@ export function UrusKlipApp() {
       titleAccentColor: d.settings.titleAccentColor || (titleFormat === "top_quote" ? "#FFD600" : "#C81E1E"),
       frameEnabled: d.settings.frameEnabled ?? true,
       frameColor: d.settings.frameColor || "#047857",
+      musicOverride: isMusicOverride,
+      musicMode: currentMusicDefaults.musicMode,
+      ...(isMusicOverride
+        ? {
+            musicEnabled: Boolean(d.settings.musicEnabled),
+            musicId: d.settings.musicId || null,
+            musicVolume: clampMusicVolume(d.settings.musicVolume, DEFAULT_MUSIC_VOLUME),
+          }
+        : {
+            musicEnabled: Boolean(currentMusicDefaults.musicEnabled),
+            musicId: undefined,
+            musicVolume: undefined,
+          }),
     };
   };
 
@@ -695,7 +1005,7 @@ export function UrusKlipApp() {
     setNotice(null);
     setRendering(true);
     try {
-      const res = await renderClips(job.id, clips, deleteSourceAfter);
+      const res = await renderClips(job.id, clips, deleteSourceAfter, currentMusicDefaults);
       setJob(res.job || (await getJob(job.id)));
     } catch (e) {
       setRendering(false);
@@ -1074,6 +1384,13 @@ export function UrusKlipApp() {
                     : "Tanpa Judul"}{" "}
                 · {renderStyle.frameEnabled ? "Bingkai Aktif" : "Tanpa Bingkai"} ·{" "}
                 {STYLE_OPTS.find((s) => s.value === renderStyle.subtitleStyle)?.label}
+                {renderStyle.musicEnabled
+                  ? renderStyle.musicMode === "auto_niche"
+                    ? " · Musik Auto Niche"
+                    : renderStyle.musicId
+                      ? ` · Musik ${clampMusicVolume(renderStyle.musicVolume, DEFAULT_MUSIC_VOLUME)}%`
+                      : " · Musik Aktif"
+                  : ""}
               </span>
             </span>
             <ChevronDown className={`h-4 w-4 shrink-0 text-[#A66E43] transition ${renderStyleOpen ? "rotate-180" : ""}`} />
@@ -1084,6 +1401,7 @@ export function UrusKlipApp() {
                 value={renderStyle}
                 onChange={handleGlobalRenderStyleChange}
                 sampleTitle={highlights[0]?.title}
+                {...musicPanelProps}
               />
             </div>
           )}
@@ -1249,6 +1567,7 @@ export function UrusKlipApp() {
                   value={renderStyle}
                   onChange={handleGlobalRenderStyleChange}
                   sampleTitle={drafts[highlights[0]?.id]?.title || highlights[0]?.title}
+                  {...musicPanelProps}
                 />
               </div>
               <div className="mt-3 grid gap-3 lg:grid-cols-2">
@@ -1259,6 +1578,30 @@ export function UrusKlipApp() {
                   const s = parseTime(d.startText);
                   const e = parseTime(d.endText);
                   const dur = s !== null && e !== null ? Math.max(0, e - s) : h.endSec - h.startSec;
+                  const resolvedMusic = resolveMusicForClip({
+                    niche: h.niche,
+                    musicOverride: Boolean(d.musicCustomized),
+                    clipMusicEnabled: d.settings.musicEnabled,
+                    clipMusicId: d.settings.musicId,
+                    clipMusicVolume: d.settings.musicVolume,
+                    defaults: currentMusicDefaults,
+                    items: musicItems,
+                  });
+                  const musicBadgeText = d.musicCustomized
+                    ? resolvedMusic.musicEnabled && resolvedMusic.musicName
+                      ? `Manual: ${resolvedMusic.musicName} (${resolvedMusic.musicVolume}%)`
+                      : "Musik: Mati (Manual)"
+                    : currentMusicDefaults.musicEnabled
+                      ? resolvedMusic.musicEnabled && resolvedMusic.musicName
+                        ? resolvedMusic.source === "umum_fallback"
+                          ? `Auto (Umum): ${resolvedMusic.musicName} (${resolvedMusic.musicVolume}%)`
+                          : resolvedMusic.source === "default_fallback"
+                            ? `Auto (Default): ${resolvedMusic.musicName} (${resolvedMusic.musicVolume}%)`
+                            : resolvedMusic.source === "manual"
+                              ? `${resolvedMusic.musicName} (${resolvedMusic.musicVolume}%)`
+                              : `Auto: ${resolvedMusic.musicName} (${resolvedMusic.musicVolume}%)`
+                        : "Belum ada lagu niche"
+                      : "Musik nonaktif";
                   return (
                     <article
                       key={h.id}
@@ -1292,6 +1635,27 @@ export function UrusKlipApp() {
                             ) : (
                               <span className="rounded-md bg-[#6D4C41] px-2 py-0.5 text-xs font-bold text-white">Manual</span>
                             )}
+                            <span
+                              data-testid="clip-niche-badge"
+                              className="inline-flex max-w-full items-center gap-1 rounded-md border border-[#EADAC9] bg-[#F5ECE3] px-1.5 py-0.5 text-[11px] font-semibold text-[#6D4C41] dark:border-[#533B32] dark:bg-[#3E2723] dark:text-[#E8C9A0]"
+                            >
+                              <Tag className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{resolvedMusic.nicheLabel}</span>
+                            </span>
+                            <span
+                              data-testid="clip-music-badge"
+                              title={musicBadgeText}
+                              className={`inline-flex max-w-[210px] items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${
+                                resolvedMusic.musicEnabled
+                                  ? d.musicCustomized
+                                    ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+                                    : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                                  : "border-[#EADAC9] bg-white/80 text-[#6D4C41] dark:border-[#533B32] dark:bg-[#241713] dark:text-[#D7B48C]"
+                              }`}
+                            >
+                              <Music2 className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{musicBadgeText}</span>
+                            </span>
                             <span className="text-xs text-[#6D4C41] dark:text-[#D7B48C]">
                               {formatTime(h.startSec)} – {formatTime(h.endSec)} · {Math.round(dur)}d
                             </span>
@@ -1338,13 +1702,49 @@ export function UrusKlipApp() {
                         </button>
                       </div>
 
-                      {d.expanded && (
+                      {d.expanded && (() => {
+                        const effectiveClipSettings: ClipSettings = d.musicCustomized
+                          ? d.settings
+                          : {
+                              ...d.settings,
+                              musicEnabled: currentMusicDefaults.musicEnabled,
+                              musicMode: currentMusicDefaults.musicMode,
+                              musicId: resolvedMusic.musicId ?? d.settings.musicId,
+                              musicVolume: resolvedMusic.musicId ? resolvedMusic.musicVolume : d.settings.musicVolume,
+                            };
+                        return (
                         <div className="mt-3 space-y-3 rounded-xl border border-[#EADAC9] bg-white p-3 dark:border-[#533B32] dark:bg-[#241713]">
                           <ClipRenderSettings
-                            value={d.settings}
-                            onChange={(v) => updateDraft(h.id, { settings: v, customized: true })}
+                            value={effectiveClipSettings}
+                            onChange={(v) => {
+                              const musicChanged =
+                                v.musicEnabled !== effectiveClipSettings.musicEnabled ||
+                                v.musicId !== effectiveClipSettings.musicId ||
+                                v.musicVolume !== effectiveClipSettings.musicVolume;
+                              updateDraft(h.id, {
+                                settings: v,
+                                customized: true,
+                                ...(musicChanged ? { musicCustomized: true } : {}),
+                              });
+                            }}
                             sampleTitle={d.title}
                             compact
+                            clipNiche={h.niche || "umum"}
+                            clipMusicOverride={Boolean(d.musicCustomized)}
+                            resolvedClipMusic={resolvedMusic}
+                            onResetClipMusicOverride={() =>
+                              updateDraft(h.id, {
+                                musicCustomized: false,
+                                settings: {
+                                  ...d.settings,
+                                  musicEnabled: currentMusicDefaults.musicEnabled,
+                                  musicMode: currentMusicDefaults.musicMode,
+                                  musicId: currentMusicDefaults.musicId,
+                                  musicVolume: currentMusicDefaults.musicVolume,
+                                },
+                              })
+                            }
+                            {...musicPanelProps}
                           />
                           <div>
                             <div className="flex items-center justify-between">
@@ -1405,7 +1805,8 @@ export function UrusKlipApp() {
                             </div>
                           </div>
                         </div>
-                      )}
+                        );
+                      })()}
                     </article>
                   );
                 })}
@@ -1817,6 +2218,7 @@ export function UrusKlipApp() {
                 value={pickClipSettings(settingsDraft)}
                 onChange={(v) => setSettingsDraft({ ...settingsDraft, ...v })}
                 compact
+                {...musicPanelProps}
               />
             </div>
             <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">

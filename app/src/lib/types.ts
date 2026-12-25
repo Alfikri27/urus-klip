@@ -8,6 +8,7 @@ export type SubtitlePosition = "bottom" | "middle";
 export type TitleFormat = "bottom_white_card" | "top_quote" | "none";
 export type TitleSize = "small" | "medium" | "large";
 export type AnalysisSource = "gemini" | "local";
+export type MusicMode = "auto_niche" | "manual";
 export type JobStatus = "analyzing" | "ready" | "rendering" | "done" | "error" | string;
 
 export interface AiSettingsStatus {
@@ -18,6 +19,37 @@ export interface AiSettingsStatus {
   aiProvider: "gemini" | string;
 }
 
+export interface MusicItem {
+  id: string;
+  name: string;
+  filename: string;
+  durationSec: number;
+  sizeBytes: number;
+  sourceUrl?: string | null;
+  createdAt: string;
+}
+
+export interface MusicNicheConfig {
+  id: string;
+  label: string;
+  musicId: string | null;
+  volume: number;
+}
+
+export interface MusicDefaults {
+  musicEnabled: boolean;
+  musicMode: MusicMode;
+  musicId: string | null;
+  musicVolume: number;
+  niches: MusicNicheConfig[];
+}
+
+export interface MusicLibraryResponse {
+  ok: boolean;
+  items: MusicItem[];
+  defaults: MusicDefaults;
+}
+
 export interface SubtitleWord { start: number; end: number; word: string }
 export interface SubtitleLine { start: number; end: number; text: string; words?: SubtitleWord[] }
 
@@ -25,6 +57,7 @@ export interface Highlight {
   id: string;
   title: string;
   reason?: string;
+  niche?: string;
   score?: number;
   startSec: number;
   endSec: number;
@@ -126,6 +159,10 @@ export interface ClipSettings {
   customTitle?: string;
   frameEnabled: boolean;
   frameColor: string;
+  musicEnabled: boolean;
+  musicMode: MusicMode;
+  musicId: string | null;
+  musicVolume: number;
 }
 
 export interface AppSettings extends ClipSettings {
@@ -133,10 +170,12 @@ export interface AppSettings extends ClipSettings {
   maxHighlights: number;
   downloadQuality: Quality;
   language: string;
+  musicNiches?: MusicNicheConfig[];
 }
 
 export interface RenderClipPayload {
   id: string;
+  niche?: string;
   startSec: number;
   endSec: number;
   title: string;
@@ -159,6 +198,11 @@ export interface RenderClipPayload {
   ratio: Ratio;
   quality: Quality;
   faceFocus: FaceFocus;
+  musicEnabled?: boolean;
+  musicMode?: MusicMode;
+  musicOverride?: boolean;
+  musicId?: string | null;
+  musicVolume?: number;
 }
 
 export interface CookiesStatus {
