@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo } from "react";
-import { Frame, LayoutTemplate, Quote, Slash } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Frame, Pipette } from "lucide-react";
 import { normalizeTitleSize, parseTitleEmphasis, switchTitleFormat } from "@/lib/format";
 import type {
   ClipSettings,
@@ -15,15 +15,25 @@ import type {
   TitleSize,
 } from "@/lib/types";
 
-const labelCls = "mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[#6D4C41] dark:text-[#D7B48C]";
+const labelCls =
+  "mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-[#6D4C41] dark:text-[#D7B48C]";
 const inputCls =
-  "w-full rounded-xl border border-[#EADAC9] bg-[#FBF8F4] px-3 py-2 text-sm outline-none transition focus:border-[#A66E43] focus:ring-2 focus:ring-[#C69763]/30 dark:border-[#533B32] dark:bg-[#180F0C]";
+  "w-full rounded-xl border border-[#EADAC9] bg-white px-3 py-2 text-sm text-[#3E2723] outline-none transition focus:border-[#A66E43] focus:ring-2 focus:ring-[#C69763]/30 dark:border-[#533B32] dark:bg-[#241713] dark:text-[#FBF8F4]";
+
+type RenderTab = "judul" | "bingkai" | "subtitle" | "video";
+
+const RENDER_TABS: { id: RenderTab; label: string }[] = [
+  { id: "judul", label: "Judul" },
+  { id: "bingkai", label: "Bingkai" },
+  { id: "subtitle", label: "Subtitle" },
+  { id: "video", label: "Video" },
+];
 
 export const RATIO_OPTS: { value: Ratio; label: string }[] = [
-  { value: "9:16", label: "9:16 Vertikal" },
-  { value: "16:9", label: "16:9 YouTube" },
-  { value: "1:1", label: "1:1 Kotak" },
-  { value: "4:5", label: "4:5 Portrait" },
+  { value: "9:16", label: "9:16" },
+  { value: "16:9", label: "16:9" },
+  { value: "1:1", label: "1:1" },
+  { value: "4:5", label: "4:5" },
 ];
 
 export const QUALITY_OPTS: { value: Quality; label: string }[] = [
@@ -33,17 +43,24 @@ export const QUALITY_OPTS: { value: Quality; label: string }[] = [
 ];
 
 export const FOCUS_OPTS: { value: FaceFocus; label: string }[] = [
-  { value: "auto", label: "Otomatis Fokus Wajah" },
+  { value: "auto", label: "Fokus Wajah" },
   { value: "center", label: "Tengah" },
   { value: "blur_bg", label: "Latar Blur" },
 ];
 
 export const STYLE_OPTS: { value: SubtitleStyle; label: string }[] = [
-  { value: "hijau", label: "Viral (Hijau Sorot)" },
-  { value: "kasual", label: "Kasual (Kuning Sorot)" },
-  { value: "tegas", label: "Tegas (Putih Bold)" },
-  { value: "minimal", label: "Minimal (Kotak Gelap)" },
+  { value: "hijau", label: "Hijau Sorot" },
+  { value: "kasual", label: "Kuning Sorot" },
+  { value: "tegas", label: "Putih Bold" },
+  { value: "minimal", label: "Kotak Gelap" },
 ];
+
+const SUBTITLE_STYLE_META: Record<SubtitleStyle, { swatchBg: string; swatchText: string; sample: string }> = {
+  hijau: { swatchBg: "bg-[#1c1917]", swatchText: "text-[#22FF55]", sample: "Aa" },
+  kasual: { swatchBg: "bg-[#1c1917]", swatchText: "text-[#FFD600]", sample: "Aa" },
+  tegas: { swatchBg: "bg-[#1c1917]", swatchText: "text-white", sample: "Aa" },
+  minimal: { swatchBg: "bg-black/80", swatchText: "text-white", sample: "Aa" },
+};
 
 export const SIZE_OPTS: { value: SubtitleSize; label: string }[] = [
   { value: "sm", label: "Kecil" },
@@ -62,30 +79,10 @@ export const POS_OPTS: { value: SubtitlePosition; label: string }[] = [
   { value: "middle", label: "Tengah" },
 ];
 
-const TITLE_FORMAT_CARDS: {
-  value: TitleFormat;
-  label: string;
-  desc: string;
-  icon: typeof LayoutTemplate;
-}[] = [
-  {
-    value: "bottom_white_card",
-    label: "Kotak Putih Bawah",
-    desc: "Kapital tebal 2 warna di bawah",
-    icon: LayoutTemplate,
-  },
-  {
-    value: "top_quote",
-    label: "Quote Atas",
-    desc: "Badge kutip & strip baris kiri atas",
-    icon: Quote,
-  },
-  {
-    value: "none",
-    label: "Tanpa Judul",
-    desc: "Video bersih tanpa kotak judul",
-    icon: Slash,
-  },
+const TITLE_FORMAT_OPTS: { value: TitleFormat; label: string }[] = [
+  { value: "bottom_white_card", label: "Kotak Bawah" },
+  { value: "top_quote", label: "Quote Atas" },
+  { value: "none", label: "Tanpa Judul" },
 ];
 
 const BG_COLOR_PRESETS = [
@@ -188,24 +185,207 @@ export function ChipGroup<T extends string | number>({
   );
 }
 
+function SegmentedControl<T extends string>({
+  options,
+  value,
+  onChange,
+  ariaLabel,
+  getTestId,
+}: {
+  options: { value: T; label: string }[];
+  value: T;
+  onChange: (v: T) => void;
+  ariaLabel: string;
+  getTestId?: (v: T) => string;
+}) {
+  const colsCls =
+    options.length === 2
+      ? "grid-cols-2"
+      : options.length === 4
+        ? "grid-cols-4"
+        : "grid-cols-3";
+  return (
+    <div
+      className={`grid gap-1 rounded-xl border border-[#EADAC9] bg-[#F5ECE3]/75 p-1 dark:border-[#533B32] dark:bg-[#180F0C] ${colsCls}`}
+      role="radiogroup"
+      aria-label={ariaLabel}
+    >
+      {options.map((o) => {
+        const active = o.value === value;
+        return (
+          <button
+            key={o.value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            data-testid={getTestId ? getTestId(o.value) : undefined}
+            onClick={() => onChange(o.value)}
+            className={`min-w-0 rounded-lg px-1.5 py-1.5 text-center text-[11px] font-semibold leading-tight transition sm:px-2 sm:text-xs ${
+              active
+                ? "bg-[#6D4C41] text-white shadow-sm dark:bg-[#A66E43] dark:text-white"
+                : "text-[#3E2723] hover:bg-white/70 dark:text-[#EADAC9] dark:hover:bg-[#241713]"
+            }`}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ToggleSwitch({
+  checked,
+  onChange,
+  label,
+  hint,
+  testId,
+  accent = "cocoa",
+  icon,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+  hint: string;
+  testId?: string;
+  accent?: "emerald" | "cocoa";
+  icon?: React.ReactNode;
+}) {
+  const checkedTrackCls =
+    accent === "emerald"
+      ? "peer-checked:bg-[#047857] dark:peer-checked:bg-emerald-600"
+      : "peer-checked:bg-[#6D4C41] dark:peer-checked:bg-[#A66E43]";
+  return (
+    <label className="flex cursor-pointer items-center justify-between gap-3">
+      <span className="min-w-0 flex-1">
+        <span className="flex items-start gap-1.5 text-xs font-bold leading-snug text-[#3E2723] sm:items-center sm:text-sm dark:text-[#FBF8F4]">
+          {icon}
+          <span className="break-words">{label}</span>
+        </span>
+        <span className="mt-0.5 block text-[11px] leading-snug text-[#6D4C41] dark:text-[#D7B48C]">{hint}</span>
+      </span>
+      <span className="relative inline-flex shrink-0 items-center">
+        <input
+          type="checkbox"
+          data-testid={testId}
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+          className="peer sr-only"
+        />
+        <span
+          className={`h-6 w-11 rounded-full bg-[#D7B48C]/65 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-[#A66E43] peer-focus-visible:ring-offset-2 dark:bg-[#3E2723] dark:peer-focus-visible:ring-offset-[#241713] ${checkedTrackCls}`}
+        />
+        <span className="pointer-events-none absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform peer-checked:translate-x-5" />
+      </span>
+    </label>
+  );
+}
+
+function ColorSwatchCircle({
+  hex,
+  label,
+  ariaLabel,
+  active,
+  size = "sm",
+  onSelect,
+}: {
+  hex: string;
+  label: string;
+  ariaLabel: string;
+  active: boolean;
+  size?: "sm" | "md";
+  onSelect: () => void;
+}) {
+  const sizeCls = size === "md" ? "h-8 w-8" : "h-7 w-7 sm:h-8 sm:w-8";
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={ariaLabel}
+      aria-pressed={active}
+      onClick={onSelect}
+      className={`${sizeCls} shrink-0 rounded-full border border-black/20 shadow-sm transition hover:scale-105 focus:outline-none dark:border-white/25 ${
+        active
+          ? "ring-2 ring-[#6D4C41] ring-offset-2 ring-offset-white dark:ring-[#D7B48C] dark:ring-offset-[#241713]"
+          : ""
+      }`}
+      style={{ backgroundColor: hex }}
+    />
+  );
+}
+
+function ColorPickerCircle({
+  value,
+  ariaLabel,
+  active,
+  size = "sm",
+  onChange,
+}: {
+  value: string;
+  ariaLabel: string;
+  active: boolean;
+  size?: "sm" | "md";
+  onChange: (hex: string) => void;
+}) {
+  const sizeCls = size === "md" ? "h-8 w-8" : "h-7 w-7 sm:h-8 sm:w-8";
+  return (
+    <label
+      title="Pilih warna kustom"
+      className={`relative inline-flex ${sizeCls} shrink-0 cursor-pointer items-center justify-center rounded-full p-[2px] shadow-sm transition hover:scale-105 ${
+        active
+          ? "ring-2 ring-[#6D4C41] ring-offset-2 ring-offset-white dark:ring-[#D7B48C] dark:ring-offset-[#241713]"
+          : ""
+      }`}
+      style={{
+        background:
+          "conic-gradient(from 0deg, #ef4444, #f59e0b, #22c55e, #3b82f6, #a855f7, #ef4444)",
+      }}
+    >
+      <span className="flex h-full w-full items-center justify-center rounded-full bg-white text-[#3E2723] dark:bg-[#241713] dark:text-[#FBF8F4]">
+        <Pipette className="h-3.5 w-3.5" />
+      </span>
+      <input
+        type="color"
+        aria-label={ariaLabel}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+      />
+    </label>
+  );
+}
+
 export function LiveMiniPreview({
   settings,
   sampleTitle,
+  compact = false,
 }: {
   settings: ClipSettings;
   sampleTitle?: string;
+  compact?: boolean;
 }) {
-  const effectiveTitle = (settings.customTitle || "").trim() || (sampleTitle || "").trim() || "PEMBERSIHAN *RIBUAN POLISI* TERKAIT *KASUS MAKAR*";
+  const effectiveTitle =
+    (settings.customTitle || "").trim() ||
+    (sampleTitle || "").trim() ||
+    "PEMBERSIHAN *RIBUAN POLISI* TERKAIT *KASUS MAKAR*";
   const titleSize = normalizeTitleSize(settings.titleSize);
   const quoteMaxChars = titleSize === "small" ? 24 : titleSize === "large" ? 16 : 20;
   const tokens = useMemo(() => parseTitleEmphasis(effectiveTitle), [effectiveTitle]);
-  const quoteLines = useMemo(() => splitQuotePreviewLines(effectiveTitle, quoteMaxChars), [effectiveTitle, quoteMaxChars]);
+  const quoteLines = useMemo(
+    () => splitQuotePreviewLines(effectiveTitle, quoteMaxChars),
+    [effectiveTitle, quoteMaxChars],
+  );
 
   const bg = settings.titleBgColor || "#FFFFFF";
   const textCol = settings.titleTextColor || "#111111";
   const accentCol = settings.titleAccentColor || (settings.titleFormat === "top_quote" ? "#FFD600" : "#C81E1E");
   const frameCol = settings.frameColor || "#047857";
-  const activeSubColor = settings.subtitleStyle === "hijau" ? "#22FF55" : "#FFD600";
+  const activeSubColor =
+    settings.subtitleStyle === "hijau"
+      ? "#22FF55"
+      : settings.subtitleStyle === "kasual"
+        ? "#FFD600"
+        : "#FFFFFF";
 
   const bottomCardSubClass =
     titleSize === "large"
@@ -227,44 +407,52 @@ export function LiveMiniPreview({
 
   const quoteBadgeSizeCls =
     titleSize === "small"
-      ? "h-5 w-5 rounded"
+      ? "h-4 w-4 rounded lg:h-5 lg:w-5"
       : titleSize === "large"
-        ? "h-8 w-8 rounded-md"
-        : "h-7 w-7 rounded-md";
+        ? "h-7 w-7 rounded-md lg:h-8 lg:w-8"
+        : "h-6 w-6 rounded-md lg:h-7 lg:w-7";
   const quoteBadgeSvgCls =
-    titleSize === "small" ? "h-3 w-3" : titleSize === "large" ? "h-5 w-5" : "h-4 w-4";
+    titleSize === "small"
+      ? "h-2.5 w-2.5 lg:h-3 lg:w-3"
+      : titleSize === "large"
+        ? "h-4 w-4 lg:h-5 lg:w-5"
+        : "h-3.5 w-3.5 lg:h-4 lg:w-4";
   const quoteStripCls =
     titleSize === "small"
-      ? "px-1.5 py-0.5 text-[8.5px]"
+      ? "px-1.5 py-0.5 text-[7.5px] lg:text-[8.5px]"
       : titleSize === "large"
-        ? "px-2 py-1 text-[12px]"
-        : "px-1.5 py-0.5 text-[10px]";
+        ? "px-1.5 py-0.5 text-[10.5px] lg:px-2 lg:py-1 lg:text-[12px]"
+        : "px-1.5 py-0.5 text-[9px] lg:text-[10px]";
   const bottomCardPadCls =
     titleSize === "small"
-      ? "px-1.5 py-1.5"
+      ? "px-1.5 py-1 lg:py-1.5"
       : titleSize === "large"
-        ? "px-2.5 py-2.5"
-        : "px-2 py-2";
+        ? "px-2 py-2 lg:px-2.5 lg:py-2.5"
+        : "px-1.5 py-1.5 lg:px-2 lg:py-2";
   const bottomCardTextCls =
     titleSize === "small"
-      ? "text-[8.5px] leading-[1.16]"
+      ? "text-[7.5px] leading-[1.15] lg:text-[8.5px]"
       : titleSize === "large"
-        ? "text-[13.5px] leading-[1.08]"
-        : "text-[11px] leading-[1.12]";
+        ? "text-[11px] leading-[1.08] lg:text-[13px]"
+        : "text-[9.5px] leading-[1.12] lg:text-[11px]";
+
+  const frameWidthCls = compact
+    ? "w-[148px] lg:w-full lg:max-w-[168px]"
+    : "w-[160px] lg:w-full lg:max-w-[196px]";
 
   return (
     <div className="flex flex-col items-center">
-      <span className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#6D4C41] dark:text-[#D7B48C]">
+      <span className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-[#6D4C41] lg:text-[11px] dark:text-[#D7B48C]">
         Live Mini-Preview 9:16
       </span>
       <div
         data-testid="live-mini-preview"
-        className="relative aspect-[9/16] w-full max-w-[205px] overflow-hidden rounded-2xl border-2 border-[#3E2723]/25 bg-gradient-to-b from-[#2b2623] via-[#1c1917] to-[#11100f] shadow-md dark:border-[#D7B48C]/25"
+        className={`relative aspect-[9/16] ${frameWidthCls} overflow-hidden rounded-2xl border-2 border-[#3E2723]/25 bg-gradient-to-b from-[#2b2623] via-[#1c1917] to-[#11100f] shadow-md dark:border-[#D7B48C]/25`}
       >
         {/* Simulasi siluet pembicara di latar */}
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center opacity-30">
-          <div className="h-12 w-12 rounded-full bg-white/25" />
-          <div className="mt-2 h-16 w-24 rounded-t-full bg-white/20" />
+          <div className="h-10 w-10 rounded-full bg-white/25 lg:h-12 lg:w-12" />
+          <div className="mt-1.5 h-14 w-20 rounded-t-full bg-white/20 lg:mt-2 lg:h-16 lg:w-24" />
         </div>
 
         {/* Layer Bingkai Warna (100% TANPA TEKS, di belakang kotak judul & subtitle) */}
@@ -291,7 +479,7 @@ export function LiveMiniPreview({
           <div
             data-testid="preview-top-quote"
             data-title-size={titleSize}
-            className="pointer-events-none absolute left-[6%] right-[8%] top-[9%] z-10 flex flex-col items-start gap-1.5"
+            className="pointer-events-none absolute left-[6%] right-[8%] top-[9%] z-10 flex flex-col items-start gap-1"
           >
             <div
               data-testid="preview-quote-badge"
@@ -319,15 +507,15 @@ export function LiveMiniPreview({
 
         {/* Subtitle Modern Bold (selalu di atas kotak putih bawah) */}
         {settings.subtitleEnabled && (
-          <div className={`pointer-events-none absolute inset-x-2 z-20 text-center ${subBottomClass}`}>
+          <div className={`pointer-events-none absolute inset-x-1.5 z-20 text-center ${subBottomClass}`}>
             <span
               className={`inline-block rounded px-1.5 py-0.5 font-black uppercase tracking-tight text-white ${
                 settings.subtitleSize === "lg"
-                  ? "text-[12px]"
+                  ? "text-[10.5px] lg:text-[12px]"
                   : settings.subtitleSize === "sm"
-                    ? "text-[9px]"
-                    : "text-[10.5px]"
-              } ${settings.subtitleStyle === "minimal" ? "bg-black/65" : ""}`}
+                    ? "text-[8px] lg:text-[9px]"
+                    : "text-[9px] lg:text-[10.5px]"
+              } ${settings.subtitleStyle === "minimal" ? "bg-black/70" : ""}`}
               style={
                 settings.subtitleStyle === "minimal"
                   ? undefined
@@ -337,8 +525,7 @@ export function LiveMiniPreview({
                     }
               }
             >
-              INI POIN{" "}
-              <span style={{ color: activeSubColor }}>TERPENTING</span>
+              INI POIN <span style={{ color: activeSubColor }}>TERPENTING</span>
             </span>
           </div>
         )}
@@ -353,10 +540,7 @@ export function LiveMiniPreview({
           >
             <p className={`break-words font-black uppercase tracking-tight transition-all ${bottomCardTextCls}`}>
               {tokens.map((t, idx) => (
-                <span
-                  key={idx}
-                  style={{ color: t.accent ? accentCol : textCol }}
-                >
+                <span key={idx} style={{ color: t.accent ? accentCol : textCol }}>
                   {idx > 0 ? " " : ""}
                   {t.word.toUpperCase()}
                 </span>
@@ -365,8 +549,8 @@ export function LiveMiniPreview({
           </div>
         )}
       </div>
-      <p className="mt-1.5 text-center text-[11px] text-[#6D4C41] dark:text-[#D7B48C]">
-        {settings.frameEnabled ? "Bingkai warna aktif (tanpa teks)" : "Bingkai warna nonaktif"}
+      <p className="mt-1.5 text-center text-[10px] text-[#6D4C41] lg:text-[11px] dark:text-[#D7B48C]">
+        {settings.frameEnabled ? "Bingkai aktif · tanpa teks" : "Tanpa bingkai warna"}
       </p>
     </div>
   );
@@ -385,306 +569,378 @@ export function ClipRenderSettings({
   showCustomTitle?: boolean;
   compact?: boolean;
 }) {
+  const [activeTab, setActiveTab] = useState<RenderTab>("judul");
+
   const bg = value.titleBgColor || "#FFFFFF";
   const textCol = value.titleTextColor || "#111111";
   const accentCol = value.titleAccentColor || (value.titleFormat === "top_quote" ? "#FFD600" : "#C81E1E");
   const frameCol = value.frameColor || "#047857";
   const titleSize = normalizeTitleSize(value.titleSize);
 
+  const isBgCustom = !BG_COLOR_PRESETS.some((p) => p.hex.toLowerCase() === bg.toLowerCase());
+  const isTextCustom = !TEXT_COLOR_PRESETS.some((p) => p.hex.toLowerCase() === textCol.toLowerCase());
+  const isAccentCustom = !ACCENT_COLOR_PRESETS.some((p) => p.hex.toLowerCase() === accentCol.toLowerCase());
+  const activeFramePreset = FRAME_COLOR_PRESETS.find((p) => p.hex.toLowerCase() === frameCol.toLowerCase());
+  const isFrameCustom = !activeFramePreset;
+
   return (
-    <div className={`grid items-start gap-4 ${compact ? "md:grid-cols-[minmax(0,1fr)_195px]" : "lg:grid-cols-[minmax(0,1fr)_215px]"}`}>
-      <div className="min-w-0 space-y-4">
-        {/* 1. Pilihan Format Judul */}
-        <div>
-          <span className={labelCls}>Pilihan Format Judul</span>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Format judul">
-            {TITLE_FORMAT_CARDS.map((card) => {
-              const Icon = card.icon;
-              const active = value.titleFormat === card.value;
-              return (
-                <button
-                  key={card.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  data-testid={`title-format-${card.value}`}
-                  onClick={() => onChange(switchTitleFormat(value, card.value))}
-                  className={`flex min-w-0 items-start gap-2 rounded-xl border p-2.5 text-left transition ${
-                    active
-                      ? "border-[#6D4C41] bg-[#F5ECE3] ring-2 ring-[#C69763]/40 dark:border-[#D7B48C] dark:bg-[#3E2723]"
-                      : "border-[#EADAC9] bg-[#FBF8F4] hover:border-[#C69763] dark:border-[#533B32] dark:bg-[#180F0C]"
-                  }`}
-                >
-                  <span
-                    className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                      active
-                        ? "bg-[#6D4C41] text-white"
-                        : "bg-[#EADAC9]/60 text-[#6D4C41] dark:bg-[#3E2723] dark:text-[#D7B48C]"
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-xs font-bold">{card.label}</span>
-                    <span className="mt-0.5 block text-[11px] leading-snug text-[#6D4C41] dark:text-[#D7B48C]">
-                      {card.desc}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 2. Input Teks Judul Sendiri */}
-        {showCustomTitle && value.titleFormat !== "none" && (
-          <div>
-            <label className={labelCls}>Teks Judul Sendiri (Opsional)</label>
-            <input
-              type="text"
-              data-testid="custom-title-input"
-              value={value.customTitle || ""}
-              onChange={(e) => onChange({ ...value, customTitle: e.target.value })}
-              placeholder="Kosongkan untuk pakai judul hook otomatis tiap klip..."
-              className={inputCls}
-            />
-            <p className="mt-1 text-[11px] leading-relaxed text-[#6D4C41] dark:text-[#D7B48C]">
-              Tip: Apit kata penting dengan <b>*bintang*</b> untuk warna aksen, contoh:{" "}
-              <span className="font-mono">PEMBERSIHAN *RIBUAN POLISI* TERKAIT *KASUS MAKAR*</span>
-            </p>
-          </div>
-        )}
-
-        {/* 3. Pengaturan Warna Judul */}
-        {value.titleFormat !== "none" && (
-          <div className="rounded-xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C]">
-            <span className={labelCls}>Pengaturan Warna Judul</span>
-            <div className="space-y-3">
-              {/* Warna Latar Kotak */}
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="w-full text-xs font-semibold sm:w-32">Latar Kotak</span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {BG_COLOR_PRESETS.map((p) => {
-                    const active = bg.toLowerCase() === p.hex.toLowerCase();
-                    return (
-                      <button
-                        key={p.hex}
-                        type="button"
-                        title={p.label}
-                        onClick={() => onChange({ ...value, titleBgColor: p.hex })}
-                        className={`h-7 w-7 rounded-lg border shadow-sm transition ${
-                          active ? "ring-2 ring-[#6D4C41] ring-offset-1" : ""
-                        }`}
-                        style={{ backgroundColor: p.hex, borderColor: "rgba(0,0,0,0.2)" }}
-                        aria-label={`Latar kotak ${p.label}`}
-                      />
-                    );
-                  })}
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#EADAC9] bg-white px-2 py-1 text-xs dark:border-[#533B32] dark:bg-[#241713]">
-                    <input
-                      type="color"
-                      aria-label="Pilih warna latar kotak"
-                      value={bg}
-                      onChange={(e) => onChange({ ...value, titleBgColor: e.target.value })}
-                      className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0"
-                    />
-                    <span data-testid="title-bg-hex" className="font-mono text-[11px]">{bg.toUpperCase()}</span>
-                  </label>
-                </div>
-              </div>
-
-              {/* Warna Teks Utama */}
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="w-full text-xs font-semibold sm:w-32">Teks Utama</span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {TEXT_COLOR_PRESETS.map((p) => {
-                    const active = textCol.toLowerCase() === p.hex.toLowerCase();
-                    return (
-                      <button
-                        key={p.hex}
-                        type="button"
-                        title={p.label}
-                        onClick={() => onChange({ ...value, titleTextColor: p.hex })}
-                        className={`h-7 w-7 rounded-lg border shadow-sm transition ${
-                          active ? "ring-2 ring-[#6D4C41] ring-offset-1" : ""
-                        }`}
-                        style={{ backgroundColor: p.hex, borderColor: "rgba(0,0,0,0.2)" }}
-                        aria-label={`Teks utama ${p.label}`}
-                      />
-                    );
-                  })}
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#EADAC9] bg-white px-2 py-1 text-xs dark:border-[#533B32] dark:bg-[#241713]">
-                    <input
-                      type="color"
-                      aria-label="Pilih warna teks utama"
-                      value={textCol}
-                      onChange={(e) => onChange({ ...value, titleTextColor: e.target.value })}
-                      className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0"
-                    />
-                    <span className="font-mono text-[11px]">{textCol.toUpperCase()}</span>
-                  </label>
-                </div>
-              </div>
-
-              {/* Warna Aksen Penekanan / Badge Kutip */}
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="w-full text-xs font-semibold sm:w-32">
-                  {value.titleFormat === "top_quote" ? "Badge Kutip" : "Warna Aksen"}
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {ACCENT_COLOR_PRESETS.map((p) => {
-                    const active = accentCol.toLowerCase() === p.hex.toLowerCase();
-                    return (
-                      <button
-                        key={p.hex}
-                        type="button"
-                        onClick={() => onChange({ ...value, titleAccentColor: p.hex })}
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition ${
-                          active
-                            ? "border-[#6D4C41] bg-white ring-2 ring-[#6D4C41]/40 dark:bg-[#241713]"
-                            : "border-[#EADAC9] bg-white/80 hover:border-[#C69763] dark:border-[#533B32] dark:bg-[#241713]"
-                        }`}
-                      >
-                        <span
-                          className="h-3.5 w-3.5 rounded-full border border-black/15"
-                          style={{ backgroundColor: p.hex }}
-                        />
-                        {p.label}
-                      </button>
-                    );
-                  })}
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#EADAC9] bg-white px-2 py-1 text-xs dark:border-[#533B32] dark:bg-[#241713]">
-                    <input
-                      type="color"
-                      aria-label="Pilih warna aksen"
-                      value={accentCol}
-                      onChange={(e) => onChange({ ...value, titleAccentColor: e.target.value })}
-                      className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0"
-                    />
-                    <span data-testid="title-accent-hex" className="font-mono text-[11px]">{accentCol.toUpperCase()}</span>
-                  </label>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* 3b. Ukuran Judul */}
-        {value.titleFormat !== "none" && (
-          <div data-testid="title-size-control">
-            <span className={labelCls}>Ukuran Judul</span>
-            <ChipGroup
-              options={TITLE_SIZE_OPTS}
-              value={titleSize}
-              onChange={(nextSize) => onChange({ ...value, titleSize: nextSize })}
-              ariaLabel="Ukuran judul"
-            />
-          </div>
-        )}
-
-        {/* 4. Fitur Bingkai Warna (Thumbnail & Video, Tanpa Teks) */}
-        <div className="rounded-xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C]">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-semibold">
-              <input
-                type="checkbox"
-                data-testid="frame-enabled-toggle"
-                className="h-4 w-4 accent-[#047857]"
-                checked={value.frameEnabled}
-                onChange={(e) => onChange({ ...value, frameEnabled: e.target.checked })}
-              />
-              <Frame className="h-4 w-4 text-[#047857] dark:text-emerald-400" />
-              Bingkai Warna (Thumbnail &amp; Video)
-            </label>
-            <span className="text-[11px] text-[#6D4C41] dark:text-[#D7B48C]">
-              Gradasi &amp; bingkai warna lembut tanpa teks.
-            </span>
-          </div>
-          {value.frameEnabled && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              {FRAME_COLOR_PRESETS.map((p) => {
-                const active = frameCol.toLowerCase() === p.hex.toLowerCase();
-                return (
-                  <button
-                    key={p.hex}
-                    type="button"
-                    onClick={() => onChange({ ...value, frameColor: p.hex })}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-semibold transition ${
-                      active
-                        ? "border-[#6D4C41] bg-white ring-2 ring-[#6D4C41]/40 dark:bg-[#241713]"
-                        : "border-[#EADAC9] bg-white/80 hover:border-[#C69763] dark:border-[#533B32] dark:bg-[#241713]"
-                    }`}
-                  >
-                    <span
-                      className="h-3.5 w-3.5 rounded-full border border-black/20"
-                      style={{ backgroundColor: p.hex }}
-                    />
-                    {p.label}
-                  </button>
-                );
-              })}
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#EADAC9] bg-white px-2 py-1 text-xs dark:border-[#533B32] dark:bg-[#241713]">
-                <input
-                  type="color"
-                  aria-label="Pilih warna bingkai bebas"
-                  value={frameCol}
-                  onChange={(e) => onChange({ ...value, frameColor: e.target.value })}
-                  className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0"
-                />
-                <span className="font-mono text-[11px]">{frameCol.toUpperCase()}</span>
-              </label>
-            </div>
-          )}
-        </div>
-
-        {/* 5. Pengaturan Video & Subtitle */}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <span className={labelCls}>Rasio</span>
-            <ChipGroup options={RATIO_OPTS} value={value.ratio} onChange={(ratio) => onChange({ ...value, ratio })} ariaLabel="Rasio" />
-          </div>
-          <div>
-            <span className={labelCls}>Kualitas</span>
-            <ChipGroup options={QUALITY_OPTS} value={value.quality} onChange={(quality) => onChange({ ...value, quality })} ariaLabel="Kualitas" />
-          </div>
-          <div>
-            <span className={labelCls}>Fokus Pembicara</span>
-            <ChipGroup options={FOCUS_OPTS} value={value.faceFocus} onChange={(faceFocus) => onChange({ ...value, faceFocus })} ariaLabel="Fokus pembicara" />
-          </div>
-          <div>
-            <span className={labelCls}>Gaya Subtitle</span>
-            <ChipGroup options={STYLE_OPTS} value={value.subtitleStyle} onChange={(subtitleStyle) => onChange({ ...value, subtitleStyle })} ariaLabel="Gaya subtitle" />
-          </div>
-          <div>
-            <span className={labelCls}>Ukuran Subtitle</span>
-            <ChipGroup options={SIZE_OPTS} value={value.subtitleSize} onChange={(subtitleSize) => onChange({ ...value, subtitleSize })} ariaLabel="Ukuran subtitle" />
-          </div>
-          <div>
-            <span className={labelCls}>Posisi Subtitle</span>
-            <ChipGroup options={POS_OPTS} value={value.subtitlePosition} onChange={(subtitlePosition) => onChange({ ...value, subtitlePosition })} ariaLabel="Posisi subtitle" />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium">
-              <input
-                type="checkbox"
-                className="h-4 w-4 accent-[#6D4C41]"
-                checked={value.subtitleEnabled}
-                onChange={(e) => onChange({ ...value, subtitleEnabled: e.target.checked })}
-              />
-              Tampilkan Subtitle (Montserrat Bold)
-            </label>
-          </div>
-        </div>
-      </div>
-
-      {/* Live Mini-Preview 9:16 */}
+    <div
+      className={`grid items-start gap-3.5 ${
+        compact ? "lg:grid-cols-[minmax(0,1fr)_184px]" : "lg:grid-cols-[minmax(0,1fr)_212px]"
+      }`}
+    >
+      {/* Live Mini-Preview 9:16: di paling atas pada HP (< lg), sticky di kolom kanan pada desktop (lg+) */}
       <div
         data-testid="live-mini-preview-panel"
-        className={`order-first flex flex-col items-center justify-start rounded-2xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C] ${
-          compact ? "md:order-last md:sticky md:top-4" : "lg:order-last lg:sticky lg:top-4"
-        }`}
+        className="order-first flex flex-col items-center justify-start rounded-2xl border border-[#EADAC9] bg-white/90 p-2.5 lg:order-last lg:sticky lg:top-4 lg:p-3 dark:border-[#533B32] dark:bg-[#241713]"
       >
-        <LiveMiniPreview settings={value} sampleTitle={sampleTitle} />
+        <LiveMiniPreview settings={value} sampleTitle={sampleTitle} compact={compact} />
+      </div>
+
+      {/* Kolom Kontrol: 4 Tab Segmen + Panel Isi Tab Aktif */}
+      <div className="min-w-0 space-y-3">
+        {/* 4 Tab Segmen Ringkas */}
+        <div
+          data-testid="render-settings-tabs"
+          role="tablist"
+          aria-label="Kategori pengaturan render"
+          className="grid grid-cols-4 gap-1 rounded-xl border border-[#EADAC9] bg-[#F5ECE3] p-1 dark:border-[#533B32] dark:bg-[#180F0C]"
+        >
+          {RENDER_TABS.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`render-tab-${tab.id}`}
+                onClick={() => setActiveTab(tab.id)}
+                className={`min-w-0 truncate rounded-lg px-1.5 py-2 text-center text-xs font-semibold transition ${
+                  active
+                    ? "bg-white text-[#3E2723] shadow-sm dark:bg-[#3E2723] dark:text-[#FBF8F4]"
+                    : "text-[#6D4C41] hover:text-[#3E2723] dark:text-[#D7B48C] dark:hover:text-[#FBF8F4]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* TAB 1: JUDUL */}
+        {activeTab === "judul" && (
+          <div role="tabpanel" aria-label="Pengaturan judul" className="min-w-0 space-y-3">
+            {/* Format Judul */}
+            <div>
+              <span className={labelCls}>Format Judul</span>
+              <SegmentedControl
+                options={TITLE_FORMAT_OPTS}
+                value={value.titleFormat}
+                onChange={(nextFormat) => onChange(switchTitleFormat(value, nextFormat))}
+                ariaLabel="Format judul"
+                getTestId={(v) => `title-format-${v}`}
+              />
+            </div>
+
+            {value.titleFormat === "none" ? (
+              <p className="rounded-xl border border-dashed border-[#EADAC9] bg-white/70 px-3 py-2.5 text-xs text-[#6D4C41] dark:border-[#533B32] dark:bg-[#241713]/70 dark:text-[#D7B48C]">
+                Video dirender bersih tanpa kotak atau teks judul.
+              </p>
+            ) : (
+              <>
+                {/* Teks Judul Sendiri */}
+                {showCustomTitle && (
+                  <div>
+                    <label className={labelCls}>Teks Judul Sendiri</label>
+                    <input
+                      type="text"
+                      data-testid="custom-title-input"
+                      value={value.customTitle || ""}
+                      onChange={(e) => onChange({ ...value, customTitle: e.target.value })}
+                      placeholder="Kosongkan untuk judul hook otomatis..."
+                      className={inputCls}
+                    />
+                    <p className="mt-1 break-words text-[11px] leading-snug text-[#6D4C41] dark:text-[#D7B48C]">
+                      Pakai <b>*kata*</b> untuk aksen, mis.{" "}
+                      <span className="font-mono">PEMBERSIHAN *RIBUAN POLISI*</span>
+                    </p>
+                  </div>
+                )}
+
+                {/* Ukuran Judul */}
+                <div data-testid="title-size-control">
+                  <span className={labelCls}>Ukuran Judul</span>
+                  <SegmentedControl
+                    options={TITLE_SIZE_OPTS}
+                    value={titleSize}
+                    onChange={(nextSize) => onChange({ ...value, titleSize: nextSize })}
+                    ariaLabel="Ukuran judul"
+                  />
+                </div>
+
+                {/* Warna Judul */}
+                <div className="rounded-xl border border-[#EADAC9] bg-white/90 p-3 dark:border-[#533B32] dark:bg-[#241713]">
+                  <span className={labelCls}>Warna Judul</span>
+                  <div className="space-y-2.5">
+                    {/* Latar */}
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-xs font-semibold text-[#3E2723] dark:text-[#FBF8F4]">Latar</span>
+                        <span
+                          data-testid="title-bg-hex"
+                          className="font-mono text-[10px] text-[#6D4C41]/80 dark:text-[#D7B48C]/80"
+                        >
+                          {bg.toUpperCase()}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {BG_COLOR_PRESETS.map((p) => (
+                          <ColorSwatchCircle
+                            key={p.hex}
+                            hex={p.hex}
+                            label={p.label}
+                            ariaLabel={`Latar ${p.label}`}
+                            active={bg.toLowerCase() === p.hex.toLowerCase()}
+                            onSelect={() => onChange({ ...value, titleBgColor: p.hex })}
+                          />
+                        ))}
+                        <ColorPickerCircle
+                          value={bg}
+                          ariaLabel="Pilih warna latar kotak"
+                          active={isBgCustom}
+                          onChange={(hex) => onChange({ ...value, titleBgColor: hex })}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Teks */}
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-[#EADAC9]/60 pt-2.5 dark:border-[#533B32]/60">
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-xs font-semibold text-[#3E2723] dark:text-[#FBF8F4]">Teks</span>
+                        <span className="font-mono text-[10px] text-[#6D4C41]/80 dark:text-[#D7B48C]/80">
+                          {textCol.toUpperCase()}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {TEXT_COLOR_PRESETS.map((p) => (
+                          <ColorSwatchCircle
+                            key={p.hex}
+                            hex={p.hex}
+                            label={p.label}
+                            ariaLabel={`Teks ${p.label}`}
+                            active={textCol.toLowerCase() === p.hex.toLowerCase()}
+                            onSelect={() => onChange({ ...value, titleTextColor: p.hex })}
+                          />
+                        ))}
+                        <ColorPickerCircle
+                          value={textCol}
+                          ariaLabel="Pilih warna teks utama"
+                          active={isTextCustom}
+                          onChange={(hex) => onChange({ ...value, titleTextColor: hex })}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Aksen / Badge Kutip */}
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-[#EADAC9]/60 pt-2.5 dark:border-[#533B32]/60">
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-xs font-semibold text-[#3E2723] dark:text-[#FBF8F4]">
+                          {value.titleFormat === "top_quote" ? "Badge Kutip" : "Aksen"}
+                        </span>
+                        <span
+                          data-testid="title-accent-hex"
+                          className="font-mono text-[10px] text-[#6D4C41]/80 dark:text-[#D7B48C]/80"
+                        >
+                          {accentCol.toUpperCase()}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {ACCENT_COLOR_PRESETS.map((p) => (
+                          <ColorSwatchCircle
+                            key={p.hex}
+                            hex={p.hex}
+                            label={p.label}
+                            ariaLabel={`${value.titleFormat === "top_quote" ? "Badge kutip" : "Aksen"} ${p.label}`}
+                            active={accentCol.toLowerCase() === p.hex.toLowerCase()}
+                            onSelect={() => onChange({ ...value, titleAccentColor: p.hex })}
+                          />
+                        ))}
+                        <ColorPickerCircle
+                          value={accentCol}
+                          ariaLabel="Pilih warna aksen"
+                          active={isAccentCustom}
+                          onChange={(hex) => onChange({ ...value, titleAccentColor: hex })}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: BINGKAI */}
+        {activeTab === "bingkai" && (
+          <div role="tabpanel" aria-label="Pengaturan bingkai" className="min-w-0 space-y-3">
+            <div className="rounded-xl border border-[#EADAC9] bg-white/90 p-3 dark:border-[#533B32] dark:bg-[#241713]">
+              <ToggleSwitch
+                checked={value.frameEnabled}
+                onChange={(frameEnabled) => onChange({ ...value, frameEnabled })}
+                label="Bingkai Warna (Thumbnail & Video)"
+                hint="Gradasi lembut tanpa teks"
+                testId="frame-enabled-toggle"
+                accent="emerald"
+                icon={<Frame className="h-4 w-4 shrink-0 text-[#047857] dark:text-emerald-400" />}
+              />
+
+              {value.frameEnabled && (
+                <div className="mt-3 border-t border-[#EADAC9]/70 pt-3 dark:border-[#533B32]/70">
+                  <div className="mb-2.5 flex items-center justify-between gap-2">
+                    <span
+                      data-testid="frame-active-color-label"
+                      className="min-w-0 truncate text-xs font-semibold text-[#3E2723] dark:text-[#FBF8F4]"
+                    >
+                      Warna · {activeFramePreset ? activeFramePreset.label : "Kustom"}
+                    </span>
+                    <span className="shrink-0 font-mono text-[10px] text-[#6D4C41]/80 dark:text-[#D7B48C]/80">
+                      {frameCol.toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {FRAME_COLOR_PRESETS.map((p) => (
+                      <ColorSwatchCircle
+                        key={p.hex}
+                        hex={p.hex}
+                        label={p.label}
+                        ariaLabel={`Warna bingkai ${p.label}`}
+                        active={frameCol.toLowerCase() === p.hex.toLowerCase()}
+                        size="md"
+                        onSelect={() => onChange({ ...value, frameColor: p.hex })}
+                      />
+                    ))}
+                    <ColorPickerCircle
+                      value={frameCol}
+                      ariaLabel="Pilih warna bingkai bebas"
+                      active={isFrameCustom}
+                      size="md"
+                      onChange={(hex) => onChange({ ...value, frameColor: hex })}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: SUBTITLE */}
+        {activeTab === "subtitle" && (
+          <div role="tabpanel" aria-label="Pengaturan subtitle" className="min-w-0 space-y-3">
+            <div className="rounded-xl border border-[#EADAC9] bg-white/90 p-3 dark:border-[#533B32] dark:bg-[#241713]">
+              <ToggleSwitch
+                checked={value.subtitleEnabled}
+                onChange={(subtitleEnabled) => onChange({ ...value, subtitleEnabled })}
+                label="Tampilkan Subtitle"
+                hint="Montserrat Bold"
+                testId="subtitle-enabled-toggle"
+              />
+            </div>
+
+            {value.subtitleEnabled && (
+              <>
+                <div>
+                  <span className={labelCls}>Gaya Subtitle</span>
+                  <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Gaya subtitle">
+                    {STYLE_OPTS.map((opt) => {
+                      const active = value.subtitleStyle === opt.value;
+                      const meta = SUBTITLE_STYLE_META[opt.value];
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => onChange({ ...value, subtitleStyle: opt.value })}
+                          className={`flex min-w-0 items-center gap-1.5 rounded-xl border px-2 py-2 text-left transition sm:gap-2 sm:px-2.5 ${
+                            active
+                              ? "border-[#6D4C41] bg-[#F5ECE3] ring-2 ring-[#C69763]/40 dark:border-[#D7B48C] dark:bg-[#3E2723]"
+                              : "border-[#EADAC9] bg-white/90 hover:border-[#C69763] dark:border-[#533B32] dark:bg-[#241713]"
+                          }`}
+                        >
+                          <span
+                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[10px] font-black tracking-tight sm:w-7 ${meta.swatchBg} ${meta.swatchText}`}
+                          >
+                            {meta.sample}
+                          </span>
+                          <span className="min-w-0 text-[11px] font-semibold leading-tight text-[#3E2723] sm:text-xs dark:text-[#FBF8F4]">
+                            {opt.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+                  <div className="min-w-0">
+                    <span className={labelCls}>Ukuran</span>
+                    <SegmentedControl
+                      options={SIZE_OPTS}
+                      value={value.subtitleSize}
+                      onChange={(subtitleSize) => onChange({ ...value, subtitleSize })}
+                      ariaLabel="Ukuran subtitle"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <span className={labelCls}>Posisi</span>
+                    <SegmentedControl
+                      options={POS_OPTS}
+                      value={value.subtitlePosition}
+                      onChange={(subtitlePosition) => onChange({ ...value, subtitlePosition })}
+                      ariaLabel="Posisi subtitle"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* TAB 4: VIDEO */}
+        {activeTab === "video" && (
+          <div role="tabpanel" aria-label="Pengaturan video" className="min-w-0 space-y-3">
+            <div>
+              <span className={labelCls}>Rasio</span>
+              <SegmentedControl
+                options={RATIO_OPTS}
+                value={value.ratio}
+                onChange={(ratio) => onChange({ ...value, ratio })}
+                ariaLabel="Rasio"
+              />
+            </div>
+
+            <div>
+              <span className={labelCls}>Kualitas</span>
+              <SegmentedControl
+                options={QUALITY_OPTS}
+                value={value.quality}
+                onChange={(quality) => onChange({ ...value, quality })}
+                ariaLabel="Kualitas"
+              />
+            </div>
+
+            <div>
+              <span className={labelCls}>Fokus Pembicara</span>
+              <SegmentedControl
+                options={FOCUS_OPTS}
+                value={value.faceFocus}
+                onChange={(faceFocus) => onChange({ ...value, faceFocus })}
+                ariaLabel="Fokus pembicara"
+              />
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
