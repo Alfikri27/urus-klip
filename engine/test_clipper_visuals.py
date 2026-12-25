@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Unit tests for Urus Klip visual overlays, TTF fonts, hook titles, emphasis, and FFmpeg/libass pipeline."""
+
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageFont
+
+import sys
+
+ENGINE_DIR = Path(__file__).resolve().parent
+if str(ENGINE_DIR) not in sys.path:
+    sys.path.insert(0, str(ENGINE_DIR))
+
+import clipper
+
+
+class TestClipperFonts(unittest.TestCase):
+    def test_required_ttf_fonts_valid_and_loadable(self):
+        fonts_dir = clipper.FONTS_DIR
+        self.assertTrue(fonts_dir.is_dir(), f"Folder font tidak ditemukan: {fonts_dir}")
+        ttf_files = sorted(fonts_dir.glob("*.ttf"))
+        self.assertGreaterEqual(len(ttf_files), 3, "Minimal 3 file TTF harus tersedia di engine/fonts/")
+
+        valid_headers = {b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1"}
+        for p in ttf_files:
+            size = p.stat().st_size
+            self.assertGreater(size, 30_000, f"Ukuran font terlalu kecil (kemungkinan korup): {p.name}")
+            header = p.read_bytes()[:4]
+            self.assertIn(header, valid_headers, f"Header biner TTF/OTF tidak valid pada {p.name}: {header!r}")
+            font = ImageFont.truetype(str(p), 40)
+            self.assertIsNotNone(font.getname())
+
+        # Pastikan ketiga loader utama berhasil memuat dari engine/fonts
+        f_anton = clipper.load_font(clipper.ANTON_FONT_CANDIDATES, 48)
+        f_black = clipper.load_font(clipper.MONTSERRAT_BLACK_CANDIDATES, 48)
+        f_ebold = clipper.load_font(clipper.MONTSERRAT_EXTRABOLD_CANDIDATES, 36)
+        self.assertIsNotNone(f_anton)
+        self.assertIsNotNone(f_black)
+        self.assertIsNotNone(f_ebold)
+
+
+class TestHookTitleAndEmphasis(unittest.TestCase):
+    def test_make_hook_title_removes_raw_fillers(self):
+        t1 = clipper.make_hook_title("E aku takut lupa kan ini apa tadi?")
+        words1 = t1.split()
+        self.assertGreaterEqual(len(words1), 4)
+        self.assertLessEqual(len(words1), 9)
+        self.assertNotIn("takut lupa", t1.lower())
+        self.assertNotIn("apa tadi", t1.lower())
+        self.assertFalse(t1.lower().startswith("e "))
+
+        t1_ctx = clipper.make_hook_title(
+            "E aku takut lupa kan ini apa tadi?",
+            source_title="Rahasia Bisnis Kopi Omzet Ratusan Juta",
+        )
+        self.assertIn("kopi", t1_ctx.lower())
+        self.assertNotIn("takut lupa", t1_ctx.lower())
+
+        t2 = clipper.make_hook_title(
+            "E aku takut lupa kan ini apa tadi? Ternyata rahasia sukses bisnis kopi itu di konsistensi rasa."
+        )
+        self.assertGreaterEqual(len(t2.split()), 4)
+        self.assertLessEqual(len(t2.split()), 9)
+        self.assertNotIn("takut lupa", t2.lower())
+        self.assertIn("kopi", t2.lower())
+
+        t3 = clipper.make_hook_title("16 gr proteinnya. Dok, kalau bisulan gimana, Dok?")
+        self.assertGreaterEqual(len(t3.split()), 4)
+        self.assertLessEqual(len(t3.split()), 9)
+        self.assertNotIn("dok", t3.lower())
+        self.assertNotIn("16 gr proteinnya.", t3.lower())
+        self.assertIn("bisulan", t3.lower())
+
+        t4 = clipper.make_hook_title("Nah jadi gini, banyak orang rugi besar karena salah pilih lokasi usaha.")
+        self.assertFalse(t4.lower().startswith("nah"))
+        self.assertFalse(t4.lower().startswith("jadi"))
+        self.assertGreaterEqual(len(t4.split()), 4)
+        self.assertLessEqual(len(t4.split()), 9)
+
+    def test_parse_title_emphasis_explicit_asterisks(self):
+        tokens = clipper.parse_title_emphasis("PEMBERSIHAN *RIBUAN POLISI* TERKAIT *KASUS MAKAR*")
+        self.assertEqual(
+            tokens,
+            [
+                ("PEMBERSIHAN", False),
+                ("RIBUAN", True),
+                ("POLISI", True),
+                ("TERKAIT", False),
+                ("KASUS", True),
+                ("MAKAR", True),
+            ],
+        )
+        for word, _ in tokens:
+            self.assertNotIn("*", word)
+
+    def test_parse_title_emphasis_auto_avoids_stopwords(self):
+        forbidden = {"yang", "dan", "di", "ke", "dari", "terkait", "kalau", "ini", "itu", "untuk", "akan", "bisa", "ada"}
+        samples = [
+            "PEMBERSIHAN RIBUAN POLISI TERKAIT KASUS MAKAR",
+            "16 GR PROTEIN YANG PENTING UNTUK TUBUH",
+            "RAHASIA SUKSES BISNIS KOPI DI ERA DIGITAL",
+            "KESALAHAN FATAL YANG SERING TERJADI PADA PEMULA",
+        ]
+        for s in samples:
+            tokens = clipper.parse_title_emphasis(s)
+            accented = [w for w, acc in tokens if acc]
+            self.assertGreater(len(accented), 0, f"Harus ada kata aksen pada: {s}")
+            self.assertLess(len(accented), len(tokens), f"Tidak boleh menyorot semua kata pada: {s}")
+            for w in accented:
+                norm = clipper._norm_word(w)
+                self.assertNotIn(norm, forbidden, f"Stopword '{w}' tidak boleh dipilih sebagai aksen pada: {s}")
+
+        # Cek khusus frasa angka dipilih
+        t_num = clipper.parse_title_emphasis("16 GR PROTEIN YANG PENTING UNTUK TUBUH")
+        acc_num = {w for w, acc in t_num if acc}
+        self.assertIn("16", acc_num)
+        self.assertIn("GR", acc_num)
+        self.assertIn("PROTEIN", acc_num)
+
+
+class TestOverlayRendering(unittest.TestCase):
+    def test_color_frame_layer_dimensions_and_gradient(self):
+        img = clipper.render_color_frame_layer(720, 1280, frame_color="#047857")
+        self.assertEqual(img.mode, "RGBA")
+        self.assertEqual(img.size, (720, 1280))
+        arr = np.array(img)
+        # Bagian paling bawah pekat (~225)
+        self.assertGreaterEqual(int(arr[1279, 360, 3]), 210)
+        # Tengah frame (y=640, x=360) transparan penuh (0)
+        self.assertEqual(int(arr[640, 360, 3]), 0)
+        # Tepi kiri/kanan/atas memiliki tint lembut (~35-50)
+        self.assertGreaterEqual(int(arr[300, 0, 3]), 30)
+        self.assertLessEqual(int(arr[300, 0, 3]), 60)
+        self.assertGreaterEqual(int(arr[0, 360, 3]), 30)
+        self.assertLessEqual(int(arr[0, 360, 3]), 60)
+        # Warna RGB sesuai #047857 (4, 120, 87)
+        self.assertEqual(tuple(int(x) for x in arr[1279, 360, :3]), (4, 120, 87))
+
+    def test_bottom_white_card_overlay_png(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_png = Path(tmp) / "bottom_card.png"
+            img, metrics = clipper.render_clip_overlay_png(
+                out_path=out_png,
+                width=720,
+                height=1280,
+                frame_enabled=True,
+                frame_color="#047857",
+                title="PEMBERSIHAN *RIBUAN POLISI* TERKAIT *KASUS MAKAR*",
+                title_format="bottom_white_card",
+                title_bg_color="#FFFFFF",
+                title_text_color="#111111",
+                title_accent_color="#C81E1E",
+            )
+            self.assertTrue(out_png.is_file())
+            self.assertEqual(img.mode, "RGBA")
+            self.assertEqual(img.size, (720, 1280))
+            self.assertGreater(metrics["bottomOccupiedPx"], 120)
+            self.assertGreaterEqual(metrics["lineCount"], 1)
+            self.assertLessEqual(metrics["lineCount"], 3)
+
+            arr = np.array(img)
+            # Pastikan ada piksel kartu putih (#FFFFFF) di area bawah
+            bottom_area = arr[900:1240, 40:680]
+            white_mask = (
+                (bottom_area[:, :, 0] > 245)
+                & (bottom_area[:, :, 1] > 245)
+                & (bottom_area[:, :, 2] > 245)
+                & (bottom_area[:, :, 3] > 245)
+            )
+            self.assertGreater(int(white_mask.sum()), 10_000)
+
+            # Pastikan ada piksel aksen merah (#C81E1E) dan piksel teks hitam (#111111) di dalam kartu
+            red_mask = (
+                (bottom_area[:, :, 0] > 170)
+                & (bottom_area[:, :, 1] < 60)
+                & (bottom_area[:, :, 2] < 60)
+                & (bottom_area[:, :, 3] > 200)
+            )
+            dark_mask = (
+                (bottom_area[:, :, 0] < 45)
+                & (bottom_area[:, :, 1] < 45)
+                & (bottom_area[:, :, 2] < 45)
+                & (bottom_area[:, :, 3] > 200)
+            )
+            self.assertGreater(int(red_mask.sum()), 200, "Teks aksen merah harus tergambar pada kotak putih bawah")
+            self.assertGreater(int(dark_mask.sum()), 200, "Teks hitam utama harus tergambar pada kotak putih bawah")
+
+    def test_top_quote_overlay_png(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_png = Path(tmp) / "top_quote.png"
+            img, metrics = clipper.render_clip_overlay_png(
+                out_path=out_png,
+                width=720,
+                height=1280,
+                frame_enabled=True,
+                frame_color="#1E3A8A",
+                title="Rahasia Sukses Bisnis Kopi Ada di Konsistensi Rasa",
+                title_format="top_quote",
+                title_bg_color="#FFFFFF",
+                title_text_color="#111111",
+                title_accent_color="#FFD600",
+            )
+            self.assertTrue(out_png.is_file())
+            self.assertEqual(img.mode, "RGBA")
+            self.assertEqual(img.size, (720, 1280))
+            self.assertGreater(metrics["topOccupiedPx"], 200)
+            self.assertLessEqual(metrics["lineCount"], 3)
+
+            arr = np.array(img)
+            # Pastikan badge kutip kuning (#FFD600) ada di area kiri atas
+            top_left = arr[90:220, 30:140]
+            yellow_mask = (
+                (top_left[:, :, 0] > 235)
+                & (top_left[:, :, 1] > 195)
+                & (top_left[:, :, 2] < 40)
+                & (top_left[:, :, 3] > 240)
+            )
+            self.assertGreater(int(yellow_mask.sum()), 1_500, "Badge kutip kuning harus tergambar di kiri atas")
+
+    def test_none_format_without_frame_is_transparent(self):
+        img, metrics = clipper.render_clip_overlay_png(
+            out_path=None,
+            width=720,
+            height=1280,
+            frame_enabled=False,
+            title="Judul Tidak Tampil",
+            title_format="none",
+        )
+        self.assertEqual(img.mode, "RGBA")
+        self.assertEqual(img.size, (720, 1280))
+        self.assertEqual(metrics["bottomOccupiedPx"], 0)
+        self.assertEqual(int(np.array(img)[:, :, 3].max()), 0)
+
+    def test_ass_subtitle_lifts_above_white_card_and_uses_montserrat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ass_path = Path(tmp) / "test.ass"
+            overlay_metrics = {"titleFormat": "bottom_white_card", "bottomOccupiedPx": 240, "topOccupiedPx": 0}
+            clipper.generate_ass_file(
+                ass_path=ass_path,
+                out_w=720,
+                out_h=1280,
+                duration_sec=5.0,
+                title="JUDUL TES",
+                show_title=True,
+                subtitle_enabled=True,
+                subtitle_style="hijau",
+                subtitle_size="md",
+                subtitle_position="bottom",
+                subtitles=[{"start": 0.0, "end": 2.5, "text": "Ini poin penting sekali"}],
+                overlay_metrics=overlay_metrics,
+            )
+            content = ass_path.read_text(encoding="utf-8")
+            self.assertIn("Style: Sub,Montserrat Black,", content)
+            self.assertNotIn("TitleHook", content)
+            self.assertIn("&H0055FF22&", content)  # Hijau neon #22FF55
+            m = re.search(r"Style: Sub,[^\n]+", content)
+            self.assertIsNotNone(m)
+            fields = m.group(0).split(",")
+            margin_v = int(fields[21])
+            self.assertGreaterEqual(margin_v, 240 + 36, f"MarginV ({margin_v}) harus di atas kartu putih + jarak aman")
+
+    def test_ffmpeg_overlay_and_libass_fontsdir_smoke(self):
+        """Verifikasi FFmpeg dapat mengompositkan overlay PNG + subtitle libass fontsdir=engine/fonts tanpa error."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            src = tmp_dir / "src.mp4"
+            overlay_png = tmp_dir / "overlay.png"
+            ass_path = tmp_dir / "sub.ass"
+            out_mp4 = tmp_dir / "out.mp4"
+            thumb_jpg = tmp_dir / "clip-1_thumb.jpg"
+
+            # Buat video sumber sintetis 1 detik 1280x720
+            mk = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=duration=1:size=1280x720:rate=25",
+                    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "1",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(mk.returncode, 0, f"Gagal membuat video uji: {mk.stderr[-300:]}")
+
+            _, metrics = clipper.render_clip_overlay_png(
+                out_path=overlay_png,
+                width=720,
+                height=1280,
+                frame_enabled=True,
+                frame_color="#047857",
+                title="PEMBERSIHAN *RIBUAN POLISI* TERKAIT *KASUS MAKAR*",
+                title_format="bottom_white_card",
+            )
+            clipper.generate_ass_file(
+                ass_path=ass_path,
+                out_w=720,
+                out_h=1280,
+                duration_sec=1.0,
+                title="PEMBERSIHAN RIBUAN POLISI",
+                show_title=True,
+                subtitle_enabled=True,
+                subtitle_style="hijau",
+                subtitle_size="md",
+                subtitle_position="bottom",
+                subtitles=[{"start": 0.0, "end": 1.0, "text": "Fakta penting hari ini"}],
+                overlay_metrics=metrics,
+            )
+            sub_filter = clipper.build_subtitles_filter(ass_path)
+            fc = (
+                f"[0:v]crop=404:720:438:0,scale=720:1280:flags=lanczos,setsar=1[vbase];"
+                f"[vbase][1:v]overlay=0:0:format=auto[vov];"
+                f"[vov]{sub_filter}[vout]"
+            )
+            rn = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", str(src), "-i", str(overlay_png),
+                    "-filter_complex", fc, "-map", "[vout]", "-map", "0:a?",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", str(out_mp4),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(rn.returncode, 0, f"FFmpeg overlay+libass gagal: {rn.stderr[-500:]}")
+            self.assertTrue(out_mp4.is_file() and out_mp4.stat().st_size > 10_000)
+
+            ok_thumb = clipper.generate_clip_thumbnail(
+                source_path=src,
+                thumb_path=thumb_jpg,
+                start_sec=0.0,
+                end_sec=1.0,
+                out_w=720,
+                out_h=1280,
+                face_focus="center",
+                frame_enabled=True,
+                frame_color="#047857",
+            )
+            self.assertTrue(ok_thumb and thumb_jpg.is_file())
+            with Image.open(thumb_jpg) as ti:
+                self.assertEqual(ti.size, (720, 1280))
+
+
+if __name__ == "__main__":
+    unittest.main()

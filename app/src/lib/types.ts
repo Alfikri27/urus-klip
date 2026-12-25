@@ -5,6 +5,7 @@ export type FaceFocus = "auto" | "center" | "blur_bg";
 export type SubtitleStyle = "kasual" | "hijau" | "tegas" | "minimal";
 export type SubtitleSize = "sm" | "md" | "lg";
 export type SubtitlePosition = "bottom" | "middle";
+export type TitleFormat = "bottom_white_card" | "top_quote" | "none";
 export type JobStatus = "analyzing" | "ready" | "rendering" | "done" | "error" | string;
 
 export interface SubtitleWord { start: number; end: number; word: string }
@@ -46,7 +47,12 @@ export interface JobMeta {
 export interface RenderedClip {
   id: string;
   fileName: string;
+  thumbnailFileName?: string;
+  thumbnailUrl?: string;
   title: string;
+  titleFormat?: TitleFormat | string;
+  frameEnabled?: boolean;
+  frameColor?: string;
   startSec: number;
   endSec: number;
   durationSec: number;
@@ -99,8 +105,13 @@ export interface ClipSettings {
   subtitleSize: SubtitleSize;
   subtitlePosition: SubtitlePosition;
   showTitle: boolean;
-  titleBgColor?: string;
-  titleTextColor?: string;
+  titleFormat: TitleFormat;
+  titleBgColor: string;
+  titleTextColor: string;
+  titleAccentColor: string;
+  customTitle?: string;
+  frameEnabled: boolean;
+  frameColor: string;
 }
 
 export interface AppSettings extends ClipSettings {
@@ -115,10 +126,16 @@ export interface RenderClipPayload {
   startSec: number;
   endSec: number;
   title: string;
+  customTitle?: string;
+  isCustomTitle?: boolean;
   showTitle: boolean;
   showTitleOverlay?: boolean;
+  titleFormat: TitleFormat;
   titleBgColor?: string;
   titleTextColor?: string;
+  titleAccentColor?: string;
+  frameEnabled: boolean;
+  frameColor?: string;
   subtitleEnabled: boolean;
   subtitleStyle: SubtitleStyle;
   subtitleSize: SubtitleSize;

@@ -1,15 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DEFAULT_SETTINGS,
   clampRange,
   formatBytes,
   formatTime,
   isDriveUrl,
   isYouTubeUrl,
   makeManualHighlight,
+  normalizeAppSettings,
   parseTime,
+  parseTitleEmphasis,
   scoreTone,
   subtitlesFromTranscript,
+  switchTitleFormat,
 } from "./format";
 
 test("formatTime", () => {
@@ -58,4 +62,44 @@ test("clampRange", () => {
   assert.deepEqual(clampRange(-5, 10), { startSec: 0, endSec: 10 });
   assert.deepEqual(clampRange(10, 5), { startSec: 10, endSec: 11 });
   assert.deepEqual(clampRange(10, 300, 200), { startSec: 10, endSec: 200 });
+});
+
+test("parseTitleEmphasis handles *asterisk* markup and auto core emphasis", () => {
+  const explicit = parseTitleEmphasis("PEMBERSIHAN *RIBUAN POLISI* TERKAIT *KASUS MAKAR*");
+  assert.deepEqual(
+    explicit,
+    [
+      { word: "PEMBERSIHAN", accent: false },
+      { word: "RIBUAN", accent: true },
+      { word: "POLISI", accent: true },
+      { word: "TERKAIT", accent: false },
+      { word: "KASUS", accent: true },
+      { word: "MAKAR", accent: true },
+    ],
+  );
+
+  const auto = parseTitleEmphasis("16 GR PROTEIN YANG PENTING UNTUK TUBUH");
+  const accentedWords = auto.filter((t) => t.accent).map((t) => t.word);
+  assert.ok(accentedWords.includes("16"));
+  assert.ok(accentedWords.includes("GR"));
+  assert.ok(!accentedWords.includes("YANG"));
+  assert.ok(!accentedWords.includes("UNTUK"));
+});
+
+test("switchTitleFormat updates default accent automatically and preserves custom accent", () => {
+  const s1 = switchTitleFormat(DEFAULT_SETTINGS, "top_quote");
+  assert.equal(s1.titleFormat, "top_quote");
+  assert.equal(s1.titleAccentColor, "#FFD600");
+  assert.equal(s1.showTitle, true);
+
+  const s2 = switchTitleFormat(s1, "bottom_white_card");
+  assert.equal(s2.titleAccentColor, "#C81E1E");
+
+  const custom = switchTitleFormat({ ...DEFAULT_SETTINGS, titleAccentColor: "#1D4ED8" }, "top_quote");
+  assert.equal(custom.titleAccentColor, "#1D4ED8");
+
+  const migrated = normalizeAppSettings({ showTitle: false });
+  assert.equal(migrated.titleFormat, "none");
+  assert.equal(migrated.frameEnabled, true);
+  assert.equal(migrated.frameColor, "#047857");
 });

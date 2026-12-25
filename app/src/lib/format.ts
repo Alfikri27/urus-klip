@@ -1,4 +1,10 @@
-import type { AppSettings, Highlight, SubtitleLine, TranscriptSegment } from "./types";
+import type { AppSettings, ClipSettings, Highlight, SubtitleLine, TitleFormat, TranscriptSegment } from "./types";
+
+export const DEFAULT_TITLE_ACCENTS: Record<TitleFormat, string> = {
+  bottom_white_card: "#C81E1E",
+  top_quote: "#FFD600",
+  none: "#C81E1E",
+};
 
 export const DEFAULT_SETTINGS: AppSettings = {
   targetDuration: 60,
@@ -9,13 +15,162 @@ export const DEFAULT_SETTINGS: AppSettings = {
   quality: "720p",
   faceFocus: "auto",
   subtitleEnabled: true,
-  subtitleStyle: "kasual",
+  subtitleStyle: "hijau",
   subtitleSize: "md",
   subtitlePosition: "bottom",
   showTitle: true,
-  titleBgColor: "#FFF6E0",
+  titleFormat: "bottom_white_card",
+  titleBgColor: "#FFFFFF",
   titleTextColor: "#111111",
+  titleAccentColor: "#C81E1E",
+  customTitle: "",
+  frameEnabled: true,
+  frameColor: "#047857",
 };
+
+export function resolveDefaultAccentColor(format: TitleFormat): string {
+  return DEFAULT_TITLE_ACCENTS[format] || "#C81E1E";
+}
+
+export function normalizeAppSettings(raw: Partial<AppSettings> | null | undefined): AppSettings {
+  const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
+  let titleFormat: TitleFormat = merged.titleFormat;
+  if (!raw?.titleFormat) {
+    titleFormat = raw?.showTitle === false ? "none" : "bottom_white_card";
+  }
+  const showTitle = titleFormat !== "none";
+  const titleBgColor =
+    !raw?.titleFormat && merged.titleBgColor?.toUpperCase() === "#FFF6E0"
+      ? "#FFFFFF"
+      : merged.titleBgColor || "#FFFFFF";
+  const titleAccentColor = merged.titleAccentColor || resolveDefaultAccentColor(titleFormat);
+  const frameEnabled = raw?.frameEnabled !== undefined ? Boolean(raw.frameEnabled) : true;
+  const frameColor = merged.frameColor || "#047857";
+  return {
+    ...merged,
+    titleFormat,
+    showTitle,
+    titleBgColor,
+    titleTextColor: merged.titleTextColor || "#111111",
+    titleAccentColor,
+    customTitle: merged.customTitle || "",
+    frameEnabled,
+    frameColor,
+  };
+}
+
+export function switchTitleFormat(settings: ClipSettings, nextFormat: TitleFormat): ClipSettings {
+  const prevDefault = resolveDefaultAccentColor(settings.titleFormat).toUpperCase();
+  const curAccent = (settings.titleAccentColor || "").toUpperCase();
+  const nextAccent =
+    !curAccent || curAccent === prevDefault
+      ? resolveDefaultAccentColor(nextFormat)
+      : settings.titleAccentColor;
+  return {
+    ...settings,
+    titleFormat: nextFormat,
+    showTitle: nextFormat !== "none",
+    titleAccentColor: nextAccent,
+  };
+}
+
+const PREVIEW_STOPWORDS = new Set([
+  "yang", "dan", "di", "ke", "dari", "terkait", "kalau", "jika", "bila", "ini", "itu", "untuk",
+  "buat", "akan", "bisa", "dapat", "ada", "adalah", "dengan", "pada", "dalam", "oleh", "atau",
+  "tapi", "tetapi", "namun", "karena", "agar", "bahwa", "sebagai", "seperti", "juga", "sudah",
+  "harus", "tidak", "tak", "bukan", "jangan", "lebih", "sangat", "hanya", "cuma", "saja", "kita",
+  "kami", "kamu", "anda", "mereka", "dia", "aku", "saya", "soal", "tentang", "saat", "ketika",
+  "the", "a", "an", "and", "or", "in", "on", "at", "to", "for", "of", "with", "from", "is", "are",
+]);
+const PREVIEW_QUANT = new Set([
+  "ribu", "ribuan", "juta", "jutaan", "miliar", "triliun", "ratus", "ratusan", "persen",
+  "gr", "gram", "kg", "mg", "ml", "liter", "kali", "detik", "menit", "jam", "hari", "tahun",
+]);
+
+export interface EmphasisToken {
+  word: string;
+  accent: boolean;
+}
+
+export function parseTitleEmphasis(title: string): EmphasisToken[] {
+  const raw = (title || "").replace(/\s+/g, " ").trim();
+  if (!raw) return [];
+
+  if (/\*[^*]+\*/.test(raw)) {
+    const tokens: EmphasisToken[] = [];
+    const re = /\*([^*]+)\*/g;
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(raw)) !== null) {
+      const before = raw.slice(lastIndex, match.index);
+      for (const w of before.split(/\s+/)) {
+        const clean = w.replace(/\*/g, "").trim();
+        if (clean) tokens.push({ word: clean, accent: false });
+      }
+      for (const w of match[1].split(/\s+/)) {
+        const clean = w.replace(/\*/g, "").trim();
+        if (clean) tokens.push({ word: clean, accent: true });
+      }
+      lastIndex = match.index + match[0].length;
+    }
+    for (const w of raw.slice(lastIndex).split(/\s+/)) {
+      const clean = w.replace(/\*/g, "").trim();
+      if (clean) tokens.push({ word: clean, accent: false });
+    }
+    const merged: EmphasisToken[] = [];
+    for (const t of tokens) {
+      if (merged.length > 0 && /^[,.;:!?]+$/.test(t.word)) {
+        merged[merged.length - 1] = {
+          word: merged[merged.length - 1].word + t.word,
+          accent: merged[merged.length - 1].accent,
+        };
+      } else {
+        merged.push(t);
+      }
+    }
+    return merged;
+  }
+
+  const words = raw
+    .split(/\s+/)
+    .map((w) => w.replace(/\*/g, "").trim())
+    .filter(Boolean);
+  const n = words.length;
+  if (n <= 1) return words.map((w) => ({ word: w, accent: true }));
+
+  const norm = (w: string) => w.toLowerCase().replace(/[^\w-]/g, "");
+  const isStop = words.map((w) => {
+    const nm = norm(w);
+    return !nm || PREVIEW_STOPWORDS.has(nm);
+  });
+
+  const maxAcc = Math.max(1, Math.min(n - 1, Math.ceil(n * 0.52)));
+  const selected = new Set<number>();
+
+  // 1. Sorot frasa berangka/kuantifier + kata konten terdekat
+  for (let i = 0; i < n && selected.size < maxAcc; i++) {
+    if (isStop[i]) continue;
+    if (/\d/.test(words[i]) || PREVIEW_QUANT.has(norm(words[i]))) {
+      selected.add(i);
+      if (i + 1 < n && !isStop[i + 1] && selected.size < maxAcc) selected.add(i + 1);
+      if (i + 2 < n && !isStop[i + 2] && /\d/.test(words[i]) && selected.size < maxAcc) selected.add(i + 2);
+    }
+  }
+
+  // 2. Sorot frasa klimaks di paruh akhir judul (menghindari stopword)
+  for (let i = n - 1; i >= Math.floor(n / 2) && selected.size < maxAcc; i--) {
+    if (!isStop[i]) selected.add(i);
+  }
+  if (selected.size === 0) {
+    for (let i = n - 1; i >= 0; i--) {
+      if (!isStop[i]) {
+        selected.add(i);
+        break;
+      }
+    }
+  }
+  return words.map((w, i) => ({ word: w, accent: selected.has(i) }));
+}
 
 export function formatTime(sec: number | undefined | null): string {
   const s = Math.max(0, Math.floor(Number(sec) || 0));

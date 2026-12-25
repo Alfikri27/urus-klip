@@ -29,6 +29,12 @@ import {
 import { ConfirmModal } from "./ConfirmModal";
 import { CookiesPanel } from "./CookiesPanel";
 import {
+  ChipGroup,
+  ClipRenderSettings,
+  QUALITY_OPTS,
+  STYLE_OPTS,
+} from "./ClipRenderSettings";
+import {
   analyzeUpload,
   analyzeUrl,
   bulkDeleteJobs,
@@ -49,6 +55,7 @@ import {
   isDriveUrl,
   isYouTubeUrl,
   makeManualHighlight,
+  normalizeAppSettings,
   parseTime,
   scoreTone,
   statusLabel,
@@ -58,17 +65,12 @@ import type {
   ClipSettings,
   ConfirmDialogConfig,
   CookiesStatus,
-  FaceFocus,
   Highlight,
   JobRecord,
   Quality,
-  Ratio,
   RenderClipPayload,
   SourceTab,
   SubtitleLine,
-  SubtitlePosition,
-  SubtitleSize,
-  SubtitleStyle,
 } from "@/lib/types";
 
 const SETTINGS_KEY = "urus-klip-settings";
@@ -77,6 +79,8 @@ const THEME_KEY = "urus-klip-theme";
 interface ClipDraft {
   selected: boolean;
   expanded: boolean;
+  customized?: boolean;
+  titleEdited?: boolean;
   title: string;
   startText: string;
   endText: string;
@@ -102,200 +106,15 @@ function pickClipSettings(s: AppSettings): ClipSettings {
     subtitleStyle: s.subtitleStyle,
     subtitleSize: s.subtitleSize,
     subtitlePosition: s.subtitlePosition,
-    showTitle: s.showTitle,
-    titleBgColor: s.titleBgColor || "#FFF6E0",
+    showTitle: s.titleFormat !== "none",
+    titleFormat: s.titleFormat || "bottom_white_card",
+    titleBgColor: s.titleBgColor || "#FFFFFF",
     titleTextColor: s.titleTextColor || "#111111",
+    titleAccentColor: s.titleAccentColor || (s.titleFormat === "top_quote" ? "#FFD600" : "#C81E1E"),
+    customTitle: s.customTitle || "",
+    frameEnabled: s.frameEnabled ?? true,
+    frameColor: s.frameColor || "#047857",
   };
-}
-
-function ChipGroup<T extends string | number>({
-  options,
-  value,
-  onChange,
-  ariaLabel,
-}: {
-  options: { value: T; label: string }[];
-  value: T;
-  onChange: (v: T) => void;
-  ariaLabel: string;
-}) {
-  return (
-    <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={ariaLabel}>
-      {options.map((o) => {
-        const active = o.value === value;
-        return (
-          <button
-            key={String(o.value)}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            onClick={() => onChange(o.value)}
-            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-              active
-                ? "border-[#6D4C41] bg-[#6D4C41] text-white shadow-sm"
-                : "border-[#EADAC9] bg-[#FBF8F4] text-[#3E2723] hover:border-[#C69763] dark:border-[#533B32] dark:bg-[#180F0C] dark:text-[#FBF8F4]"
-            }`}
-          >
-            {o.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-const RATIO_OPTS: { value: Ratio; label: string }[] = [
-  { value: "9:16", label: "9:16 Vertikal" },
-  { value: "16:9", label: "16:9 YouTube" },
-  { value: "1:1", label: "1:1 Kotak" },
-  { value: "4:5", label: "4:5 Portrait" },
-];
-const QUALITY_OPTS: { value: Quality; label: string }[] = [
-  { value: "480p", label: "480p" },
-  { value: "720p", label: "720p" },
-  { value: "1080p", label: "1080p" },
-];
-const FOCUS_OPTS: { value: FaceFocus; label: string }[] = [
-  { value: "auto", label: "Otomatis Fokus Wajah" },
-  { value: "center", label: "Tengah" },
-  { value: "blur_bg", label: "Latar Blur" },
-];
-const STYLE_OPTS: { value: SubtitleStyle; label: string }[] = [
-  { value: "kasual", label: "Kasual (Kuning Sorot)" },
-  { value: "hijau", label: "Viral (Hijau Sorot)" },
-  { value: "tegas", label: "Tegas (Putih Bold)" },
-  { value: "minimal", label: "Minimal (Kotak Gelap)" },
-];
-const SIZE_OPTS: { value: SubtitleSize; label: string }[] = [
-  { value: "sm", label: "Kecil" },
-  { value: "md", label: "Sedang" },
-  { value: "lg", label: "Besar" },
-];
-const POS_OPTS: { value: SubtitlePosition; label: string }[] = [
-  { value: "bottom", label: "Bawah" },
-  { value: "middle", label: "Tengah" },
-];
-
-function ClipSettingsEditor({ value, onChange }: { value: ClipSettings; onChange: (v: ClipSettings) => void }) {
-  return (
-    <div className="grid gap-3 sm:grid-cols-2">
-      <div>
-        <span className={labelCls}>Rasio</span>
-        <ChipGroup options={RATIO_OPTS} value={value.ratio} onChange={(ratio) => onChange({ ...value, ratio })} ariaLabel="Rasio" />
-      </div>
-      <div>
-        <span className={labelCls}>Kualitas</span>
-        <ChipGroup options={QUALITY_OPTS} value={value.quality} onChange={(quality) => onChange({ ...value, quality })} ariaLabel="Kualitas" />
-      </div>
-      <div>
-        <span className={labelCls}>Fokus Pembicara</span>
-        <ChipGroup options={FOCUS_OPTS} value={value.faceFocus} onChange={(faceFocus) => onChange({ ...value, faceFocus })} ariaLabel="Fokus pembicara" />
-      </div>
-      <div>
-        <span className={labelCls}>Gaya Subtitle</span>
-        <ChipGroup options={STYLE_OPTS} value={value.subtitleStyle} onChange={(subtitleStyle) => onChange({ ...value, subtitleStyle })} ariaLabel="Gaya subtitle" />
-      </div>
-      <div>
-        <span className={labelCls}>Ukuran Subtitle</span>
-        <ChipGroup options={SIZE_OPTS} value={value.subtitleSize} onChange={(subtitleSize) => onChange({ ...value, subtitleSize })} ariaLabel="Ukuran subtitle" />
-      </div>
-      <div>
-        <span className={labelCls}>Posisi Subtitle</span>
-        <ChipGroup options={POS_OPTS} value={value.subtitlePosition} onChange={(subtitlePosition) => onChange({ ...value, subtitlePosition })} ariaLabel="Posisi subtitle" />
-      </div>
-      <div className="flex flex-wrap gap-4 sm:col-span-2">
-        <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            className="h-4 w-4 accent-[#6D4C41]"
-            checked={value.subtitleEnabled}
-            onChange={(e) => onChange({ ...value, subtitleEnabled: e.target.checked })}
-          />
-          Tampilkan Subtitle
-        </label>
-        <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            className="h-4 w-4 accent-[#6D4C41]"
-            checked={value.showTitle}
-            onChange={(e) => onChange({ ...value, showTitle: e.target.checked })}
-          />
-
-          Tampilkan judul di video
-        </label>
-      </div>
-      {value.showTitle && (
-        <div className="sm:col-span-2">
-          <TitleColorEditor value={value} onChange={onChange} />
-        </div>
-      )}
-    </div>
-  );
-}
-
-const TITLE_COLOR_PRESETS: { label: string; bg: string; text: string }[] = [
-  { label: "Krem", bg: "#FFF6E0", text: "#111111" },
-  { label: "Kuning", bg: "#FFD600", text: "#111111" },
-  { label: "Hijau", bg: "#22C55E", text: "#FFFFFF" },
-  { label: "Merah", bg: "#EF4444", text: "#FFFFFF" },
-  { label: "Putih", bg: "#FFFFFF", text: "#111111" },
-  { label: "Hitam", bg: "#111827", text: "#FFD600" },
-  { label: "Cokelat", bg: "#8D5B3E", text: "#FFF6E0" },
-];
-
-function TitleColorEditor({ value, onChange }: { value: ClipSettings; onChange: (v: ClipSettings) => void }) {
-  const bg = value.titleBgColor || "#FFF6E0";
-  const text = value.titleTextColor || "#111111";
-  return (
-    <div className="rounded-xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C]">
-      <span className={labelCls}>Warna judul (banner tetap di atas video)</span>
-      <div className="flex flex-wrap gap-2">
-        {TITLE_COLOR_PRESETS.map((p) => {
-          const active = bg.toLowerCase() === p.bg.toLowerCase() && text.toLowerCase() === p.text.toLowerCase();
-          return (
-            <button
-              key={p.label}
-              type="button"
-              aria-pressed={active}
-              onClick={() => onChange({ ...value, titleBgColor: p.bg, titleTextColor: p.text })}
-              className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold shadow-sm transition ${active ? "ring-2 ring-[#6D4C41] ring-offset-1" : ""}`}
-              style={{ backgroundColor: p.bg, color: p.text, borderColor: "rgba(0,0,0,0.15)" }}
-            >
-              {p.label}
-            </button>
-          );
-        })}
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-4">
-        <label className="inline-flex items-center gap-2 text-sm">
-          <input
-            type="color"
-            aria-label="Warna latar judul"
-            className="h-9 w-12 cursor-pointer rounded-md border border-[#EADAC9] bg-transparent p-0.5 dark:border-[#533B32]"
-            value={bg}
-            onChange={(e) => onChange({ ...value, titleBgColor: e.target.value })}
-          />
-          Latar judul
-        </label>
-        <label className="inline-flex items-center gap-2 text-sm">
-          <input
-            type="color"
-            aria-label="Warna teks judul"
-            className="h-9 w-12 cursor-pointer rounded-md border border-[#EADAC9] bg-transparent p-0.5 dark:border-[#533B32]"
-            value={text}
-            onChange={(e) => onChange({ ...value, titleTextColor: e.target.value })}
-          />
-          Teks judul
-        </label>
-        <span
-          className="inline-block max-w-full break-words rounded-md px-3 py-1.5 text-sm font-extrabold shadow-sm"
-          style={{ backgroundColor: bg, color: text }}
-        >
-          Contoh judul klip
-        </span>
-      </div>
-    </div>
-  );
 }
 
 function transcriptSourceLabel(job: JobRecord | null | undefined): string {
@@ -320,6 +139,8 @@ export function UrusKlipApp() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsDraft, setSettingsDraft] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [renderStyle, setRenderStyle] = useState<ClipSettings>(() => pickClipSettings(DEFAULT_SETTINGS));
+  const [renderStyleOpen, setRenderStyleOpen] = useState(true);
 
   const [tab, setTab] = useState<SourceTab>("youtube");
   const [url, setUrl] = useState("");
@@ -360,9 +181,10 @@ export function UrusKlipApp() {
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (raw) {
-        const s = { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<AppSettings>) };
+        const s = normalizeAppSettings(JSON.parse(raw) as Partial<AppSettings>);
         setSettings(s);
         setSettingsDraft(s);
+        setRenderStyle(pickClipSettings(s));
         setDuration(s.targetDuration);
         setDownloadQuality(s.downloadQuality);
         setMaxHighlights(s.maxHighlights);
@@ -448,18 +270,42 @@ export function UrusKlipApp() {
           prev[h.id] || {
             selected: true,
             expanded: false,
+            customized: false,
+            titleEdited: false,
             title: h.title || "",
             startText: formatTime(h.startSec),
             endText: formatTime(h.endSec),
             subtitles: (h.subtitles || []).map((s) => ({ ...s })),
-            settings: pickClipSettings(settings),
+            settings: { ...renderStyle },
           };
       }
       return next;
     });
-  }, [highlights, settings]);
+  }, [highlights, renderStyle]);
 
   const updateDraft = (id: string, patch: Partial<ClipDraft>) => setDrafts((d) => ({ ...d, [id]: { ...d[id], ...patch } }));
+
+  const handleGlobalRenderStyleChange = (nextStyle: ClipSettings) => {
+    setRenderStyle(nextStyle);
+    setDrafts((prev) => {
+      const next: Record<string, ClipDraft> = {};
+      for (const [id, dr] of Object.entries(prev)) {
+        next[id] = dr.customized ? dr : { ...dr, settings: { ...nextStyle } };
+      }
+      return next;
+    });
+  };
+
+  const applyRenderStyleToAll = () => {
+    setDrafts((prev) => {
+      const next: Record<string, ClipDraft> = {};
+      for (const [id, dr] of Object.entries(prev)) {
+        next[id] = { ...dr, customized: false, settings: { ...renderStyle } };
+      }
+      return next;
+    });
+    setNotice("Pengaturan tampilan & bingkai diterapkan ke semua klip.");
+  };
 
   const startAnalyze = async () => {
     setError(null);
@@ -648,8 +494,10 @@ export function UrusKlipApp() {
       confirmLabel: "Ya, Simpan",
       tone: "primary",
       onConfirm: () => {
-        const s = { ...settingsDraft };
+        const s = normalizeAppSettings(settingsDraft);
         setSettings(s);
+        setSettingsDraft(s);
+        setRenderStyle(pickClipSettings(s));
         setDuration(s.targetDuration);
         setDownloadQuality(s.downloadQuality);
         setMaxHighlights(s.maxHighlights);
@@ -669,16 +517,28 @@ export function UrusKlipApp() {
     const s = parseTime(d.startText);
     const e = parseTime(d.endText);
     const range = clampRange(s ?? h.startSec, e ?? h.endSec, job?.meta?.duration);
+    const clipCustom = (d.settings.customTitle || "").trim();
+    const globalCustom = (renderStyle.customTitle || "").trim();
+    const effectiveCustomTitle = clipCustom || (!d.titleEdited ? globalCustom : "");
+    const titleFormat = d.settings.titleFormat || "bottom_white_card";
+    const showTitle = titleFormat !== "none";
     return {
       id: h.id,
       startSec: range.startSec,
       endSec: range.endSec,
       title: d.title.trim() || h.title,
+      customTitle: effectiveCustomTitle || undefined,
+      isCustomTitle: Boolean(d.titleEdited || effectiveCustomTitle),
       customSubtitles: d.subtitles,
       ...d.settings,
-      showTitleOverlay: d.settings.showTitle,
-      titleBgColor: d.settings.titleBgColor || "#FFF6E0",
+      titleFormat,
+      showTitle,
+      showTitleOverlay: showTitle,
+      titleBgColor: d.settings.titleBgColor || "#FFFFFF",
       titleTextColor: d.settings.titleTextColor || "#111111",
+      titleAccentColor: d.settings.titleAccentColor || (titleFormat === "top_quote" ? "#FFD600" : "#C81E1E"),
+      frameEnabled: d.settings.frameEnabled ?? true,
+      frameColor: d.settings.frameColor || "#047857",
     };
   };
 
@@ -990,9 +850,35 @@ export function UrusKlipApp() {
           </div>
         </div>
 
-        <div className="mt-4 rounded-xl bg-[#FBF8F4] p-3 text-xs text-[#6D4C41] dark:bg-[#180F0C] dark:text-[#D7B48C]">
-          Default render: rasio <b>{settings.ratio}</b> · kualitas <b>{settings.quality}</b> · fokus <b>{FOCUS_OPTS.find((f) => f.value === settings.faceFocus)?.label}</b> · subtitle{" "}
-          <b>{STYLE_OPTS.find((s) => s.value === settings.subtitleStyle)?.label}</b>. Bisa diubah per klip setelah analisis.
+        <div className="mt-4 rounded-xl border border-[#EADAC9] bg-[#FBF8F4] dark:border-[#533B32] dark:bg-[#180F0C]">
+          <button
+            type="button"
+            onClick={() => setRenderStyleOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-xs font-semibold text-[#3E2723] dark:text-[#FBF8F4]"
+          >
+            <span className="min-w-0 truncate">
+              Pengaturan Render &amp; Preview 9:16 ·{" "}
+              <span className="font-normal text-[#6D4C41] dark:text-[#D7B48C]">
+                {renderStyle.titleFormat === "bottom_white_card"
+                  ? "Kotak Putih Bawah"
+                  : renderStyle.titleFormat === "top_quote"
+                    ? "Quote Atas"
+                    : "Tanpa Judul"}{" "}
+                · {renderStyle.frameEnabled ? "Bingkai Aktif" : "Tanpa Bingkai"} ·{" "}
+                {STYLE_OPTS.find((s) => s.value === renderStyle.subtitleStyle)?.label}
+              </span>
+            </span>
+            <ChevronDown className={`h-4 w-4 shrink-0 text-[#A66E43] transition ${renderStyleOpen ? "rotate-180" : ""}`} />
+          </button>
+          {renderStyleOpen && (
+            <div className="border-t border-[#EADAC9] p-3 sm:p-4 dark:border-[#533B32]">
+              <ClipRenderSettings
+                value={renderStyle}
+                onChange={handleGlobalRenderStyleChange}
+                sampleTitle={highlights[0]?.title}
+              />
+            </div>
+          )}
         </div>
 
         <button type="button" data-testid="analyze-button" onClick={startAnalyze} disabled={submitting || Boolean(processing)} className={`${btnPrimary} mt-4 w-full py-3 text-base`}>
@@ -1110,7 +996,22 @@ export function UrusKlipApp() {
                 <h4 className="flex items-center gap-2 text-base font-bold">
                   <Scissors className="h-4 w-4 text-[#A66E43]" /> Rekomendasi Klip ({highlights.length})
                 </h4>
-                <span className="text-xs text-[#6D4C41] dark:text-[#D7B48C]">{selectedIds.length} dipilih</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" onClick={applyRenderStyleToAll} className={`${btnGhost} px-2.5 py-1 text-xs`}>
+                    Terapkan Tampilan ke Semua Klip
+                  </button>
+                  <span className="text-xs text-[#6D4C41] dark:text-[#D7B48C]">{selectedIds.length} dipilih</span>
+                </div>
+              </div>
+              <div className="mt-3 rounded-2xl border border-[#EADAC9] bg-white p-3 sm:p-4 dark:border-[#533B32] dark:bg-[#241713]">
+                <p className="mb-3 text-xs font-bold uppercase tracking-wide text-[#A66E43]">
+                  Pengaturan Tampilan &amp; Render Semua Klip (Live Preview)
+                </p>
+                <ClipRenderSettings
+                  value={renderStyle}
+                  onChange={handleGlobalRenderStyleChange}
+                  sampleTitle={drafts[highlights[0]?.id]?.title || highlights[0]?.title}
+                />
               </div>
               <div className="mt-3 grid gap-3 lg:grid-cols-2">
                 {highlights.map((h, i) => {
@@ -1160,7 +1061,8 @@ export function UrusKlipApp() {
                           <input
                             aria-label="Judul klip"
                             value={d.title}
-                            onChange={(ev) => updateDraft(h.id, { title: ev.target.value })}
+                            onChange={(ev) => updateDraft(h.id, { title: ev.target.value, titleEdited: true })}
+                            placeholder="Edit judul klip... (pakai *kata* untuk warna aksen)"
                             className="mt-2 w-full rounded-lg border border-transparent bg-transparent px-1 py-1 text-sm font-semibold outline-none hover:border-[#EADAC9] focus:border-[#A66E43] focus:bg-white dark:focus:bg-[#241713]"
                           />
                           {h.reason && <p className="mt-0.5 px-1 text-xs text-[#6D4C41] dark:text-[#D7B48C]">{h.reason}</p>}
@@ -1200,7 +1102,12 @@ export function UrusKlipApp() {
 
                       {d.expanded && (
                         <div className="mt-3 space-y-3 rounded-xl border border-[#EADAC9] bg-white p-3 dark:border-[#533B32] dark:bg-[#241713]">
-                          <ClipSettingsEditor value={d.settings} onChange={(v) => updateDraft(h.id, { settings: v })} />
+                          <ClipRenderSettings
+                            value={d.settings}
+                            onChange={(v) => updateDraft(h.id, { settings: v, customized: true })}
+                            sampleTitle={d.title}
+                            compact
+                          />
                           <div>
                             <div className="flex items-center justify-between">
                               <span className={labelCls}>Edit Subtitle ({d.subtitles.length} baris)</span>
@@ -1348,7 +1255,14 @@ export function UrusKlipApp() {
                 {rendered.map((c) => (
                   <div key={c.fileName} className="rounded-2xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C]">
                     <div className="flex justify-center overflow-hidden rounded-xl bg-black">
-                      <video src={c.streamUrl} controls playsInline preload="metadata" className="max-h-[420px] w-full object-contain" />
+                      <video
+                        src={c.streamUrl}
+                        poster={c.thumbnailUrl}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        className="max-h-[420px] w-full object-contain"
+                      />
                     </div>
                     <p className="mt-2 line-clamp-2 text-sm font-semibold">{c.title}</p>
                     <div className="mt-1.5 flex flex-wrap gap-1 text-[11px]">
@@ -1532,7 +1446,11 @@ export function UrusKlipApp() {
               </div>
             </div>
             <div className="mt-4">
-              <ClipSettingsEditor value={pickClipSettings(settingsDraft)} onChange={(v) => setSettingsDraft({ ...settingsDraft, ...v })} />
+              <ClipRenderSettings
+                value={pickClipSettings(settingsDraft)}
+                onChange={(v) => setSettingsDraft({ ...settingsDraft, ...v })}
+                compact
+              />
             </div>
             <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button type="button" onClick={() => setSettingsOpen(false)} className={btnGhost}>

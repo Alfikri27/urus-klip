@@ -27,6 +27,44 @@ from pathlib import Path
 import cv2
 import numpy as np
 from faster_whisper import WhisperModel
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+FONTS_DIR = Path(__file__).resolve().parent / "fonts"
+if not FONTS_DIR.is_dir():
+    _fallback_fonts = Path(r"C:\kerja\urus-klip\engine\fonts")
+    if _fallback_fonts.is_dir():
+        FONTS_DIR = _fallback_fonts
+
+ANTON_FONT_CANDIDATES = ["Anton-Regular.ttf", "Oswald-Bold.ttf", "Montserrat-Black.ttf"]
+MONTSERRAT_BLACK_CANDIDATES = ["Montserrat-Black.ttf", "Poppins-Black.ttf", "Montserrat-ExtraBold.ttf"]
+MONTSERRAT_EXTRABOLD_CANDIDATES = ["Montserrat-ExtraBold.ttf", "Poppins-ExtraBold.ttf", "Montserrat-Black.ttf"]
+
+VALID_TITLE_FORMATS = ("bottom_white_card", "top_quote", "none")
+DEFAULT_TITLE_FORMAT = "bottom_white_card"
+DEFAULT_FRAME_COLOR = "#047857"
+DEFAULT_TITLE_BG_COLOR = "#FFFFFF"
+DEFAULT_TITLE_TEXT_COLOR = "#111111"
+DEFAULT_ACCENT_COLORS = {
+    "bottom_white_card": "#C81E1E",
+    "top_quote": "#FFD600",
+    "none": "#C81E1E",
+}
+
+
+def find_font_path(candidates: list[str]) -> Path:
+    for name in candidates:
+        p = FONTS_DIR / name
+        if p.is_file() and p.stat().st_size > 10_000:
+            return p
+    for p in sorted(FONTS_DIR.glob("*.ttf")):
+        if p.stat().st_size > 10_000:
+            return p
+    raise FileNotFoundError(f"Font TTF tidak ditemukan di {FONTS_DIR} (kandidat: {candidates})")
+
+
+def load_font(candidates: list[str], size: int) -> ImageFont.FreeTypeFont:
+    font_path = find_font_path(candidates)
+    return ImageFont.truetype(str(font_path), max(8, int(round(size))))
 
 YTDLP_PATHS = [
     r"C:\kerja\urus-klip\bin\yt-dlp.exe",
@@ -727,14 +765,101 @@ def transcribe_video(video_path: Path, language: str = "auto", model_name: str =
 
 
 FILLER_WORDS = {
-    "eh", "oh", "nah", "jadi", "ya", "terus", "kayak", "gitu", "cuman", "cuma", "nih", "sih", "tuh",
-    "anu", "kan", "deh", "dong", "loh", "lho", "hmm", "mmm", "ehm", "emm", "yah", "trus", "terus",
-    "oke", "ok", "nah,", "gitu,", "iya", "yaudah",
+    "e", "ee", "eee", "eh", "ehh", "em", "emm", "hm", "hmm", "mmm", "uh", "uhh", "um", "umm",
+    "oh", "ohh", "ah", "ahh", "nah", "jadi", "ya", "yah", "iya", "terus", "trus", "kayak", "kaya",
+    "gitu", "cuman", "cuma", "nih", "sih", "tuh", "anu", "kan", "deh", "dong", "loh", "lho",
+    "oke", "ok", "yaudah", "udah", "aja", "kok", "mah", "kek", "tapi", "dan", "atau", "berarti",
 }
+VOCATIVE_WORDS = {"dok", "dokter", "pak", "bapak", "bu", "ibu", "mas", "mbak", "bang", "bro", "sis", "guys", "gaes", "teman", "temen"}
+FILLER_PHRASES = [
+    r"\b(?:e+\s+)?(?:aku|saya|gua|gue)\s+takut\s+lupa\b",
+    r"\btakut\s+lupa\b",
+    r"\bini\s+apa\s+tadi\b",
+    r"\bapa\s+tadi\b",
+    r"\bnah\s+jadi\s+(?:gini|begini)\b",
+    r"\bjadi\s+(?:gini|begini)\b",
+    r"\bterus\s+habis\s+itu\b",
+    r"\bhabis\s+itu\b",
+    r"\bmaksud(?:nya)?\s+(?:tuh|gini|begini)\b",
+    r"\bapa\s+namanya\b",
+    r"\bgimana\s+ya\b",
+    r"\bapa\s+ya\b",
+    r"\beh\s+tunggu\b",
+    r"\btunggu\s+dulu\b",
+    r"\bbentar\s+deh\b",
+    r"\bkalau\s+boleh\s+tahu\b",
+    r"\bizin\s+tanya\b",
+    r"\bya\s+kan\b",
+    r"\bgitu\s+(?:kan|lho|loh|deh|ya)\b",
+    r"\bkayak\s+gitu\b",
+    r"\bsebenernya\s+tuh\b",
+]
 TITLE_KEYWORDS = {
     "ternyata", "diam-diam", "mark", "markup", "mark up", "bohong", "ketahuan", "rahasia", "kenapa",
-    "gimana", "bagaimana", "mengapa", "berapa", "padahal", "tapi", "akhirnya", "masalah", "uang",
-    "harga", "naik", "naikin", "dinaikin", "rugi", "untung", "penting", "jangan", "harus", "viral",
+    "gimana", "bagaimana", "mengapa", "berapa", "padahal", "akhirnya", "masalah", "uang", "modal",
+    "harga", "naik", "naikin", "dinaikin", "rugi", "untung", "cuan", "penting", "jangan", "harus",
+    "wajib", "viral", "fakta", "bahaya", "solusi", "strategi", "kesalahan", "penyebab", "akibat",
+    "dampak", "terbukti", "kunci", "kuncinya", "protein", "bisulan", "polisi", "kasus", "makar",
+    "pembersihan", "sukses", "gagal", "korupsi", "skandal", "cara", "tips", "trik", "risiko",
+}
+DANGLING_END_WORDS = {
+    "yang", "dan", "di", "ke", "dari", "untuk", "buat", "dengan", "pada", "dalam", "atau",
+    "karena", "kalau", "jika", "bila", "terkait", "adalah", "ialah", "ini", "itu", "nya",
+    "sebagai", "seperti", "akan", "bisa", "dapat", "mau", "sedang", "sudah", "telah", "belum",
+}
+DANGLING_START_WORDS = {
+    "dan", "atau", "tapi", "tetapi", "namun", "karena", "sehingga", "makanya", "maka", "lalu",
+    "terus", "trus", "yang", "padahal", "kalau", "nah", "jadi", "ya", "kan", "eh", "e", "ee",
+    "em", "hmm", "anu", "oh", "ah", "oke", "ok", "sih", "nih", "tuh", "dong", "lho", "gitu",
+}
+SLANG_REPLACEMENTS = {
+    "gimana": "bagaimana",
+    "nggak": "tidak",
+    "enggak": "tidak",
+    "gak": "tidak",
+    "ga": "tidak",
+    "biar": "agar",
+    "bikin": "membuat",
+    "banget": "sangat",
+    "dikit": "sedikit",
+    "udah": "sudah",
+    "cuman": "hanya",
+    "cuma": "hanya",
+    "sebenernya": "sebenarnya",
+    "emangnya": "memangnya",
+    "emang": "memang",
+    "pake": "pakai",
+    "pengen": "ingin",
+    "pingin": "ingin",
+    "kalo": "kalau",
+}
+ACCENT_STOPWORDS = {
+    "yang", "dan", "di", "ke", "dari", "terkait", "kalau", "jika", "bila", "ini", "itu", "untuk",
+    "buat", "akan", "bisa", "dapat", "ada", "adalah", "ialah", "dengan", "pada", "dalam", "oleh",
+    "atau", "tapi", "tetapi", "namun", "karena", "sebab", "agar", "supaya", "bahwa", "sebagai",
+    "seperti", "juga", "pun", "lagi", "masih", "sudah", "telah", "belum", "harus", "tidak", "tak",
+    "bukan", "jangan", "lebih", "sangat", "paling", "hanya", "cuma", "saja", "kita", "kami", "kamu",
+    "anda", "mereka", "dia", "ia", "aku", "saya", "nya", "soal", "tentang", "saat", "ketika",
+    "waktu", "hal", "jadi", "nah", "kan", "sih", "nih", "tuh", "dong", "lho", "gitu", "kayak",
+    "ya", "yah", "eh", "e", "anu", "hmm", "terus", "trus", "apa", "siapa", "mana", "dimana",
+    "kenapa", "mengapa", "bagaimana", "gimana", "berapa", "banyak", "semua", "setiap", "para",
+    "the", "a", "an", "and", "or", "in", "on", "at", "to", "for", "of", "with", "about", "from",
+    "is", "are", "was", "were", "be", "this", "that", "it", "you", "we", "they", "how", "why",
+    "what", "when", "if", "can", "will", "not", "but", "so", "just", "very",
+}
+QUANT_WORDS = {
+    "ribu", "ribuan", "juta", "jutaan", "miliar", "milyar", "triliun", "ratus", "ratusan",
+    "puluh", "puluhan", "persen", "gr", "gram", "kg", "mg", "ml", "liter", "kali", "detik",
+    "menit", "jam", "hari", "minggu", "bulan", "tahun", "rp", "usd", "ribuan", "belasan",
+}
+IMPACT_WORDS = {
+    "rahasia", "fakta", "bahaya", "korupsi", "makar", "skandal", "curang", "bohong", "rugi",
+    "untung", "cuan", "sukses", "gagal", "bangkrut", "viral", "meledak", "hancur", "larangan",
+    "wajib", "kesalahan", "strategi", "solusi", "protein", "penyakit", "bisulan", "kanker",
+    "diabetes", "kematian", "penjara", "dipecat", "ditangkap", "pembersihan", "terbongkar",
+    "terungkap", "mengejutkan", "fantastis", "mengerikan", "terbesar", "tertinggi", "terparah",
+    "gratis", "eksklusif", "polisi", "kasus", "konsistensi", "profit", "omzet", "modal", "risiko",
+    "jebakan", "ancaman", "dampak", "bukti", "terbukti", "darurat", "krisis", "panik", "fatal",
 }
 
 
@@ -742,109 +867,914 @@ def _norm_word(w: str) -> str:
     return re.sub(r"[^\w-]", "", (w or "").lower())
 
 
+def _strip_vocatives(text: str) -> str:
+    s = (text or "").strip()
+    voc_pat = "|".join(sorted(VOCATIVE_WORDS, key=len, reverse=True))
+    # Hapus sapaan di awal klausa: "Dok, ..." atau "Pak ..."
+    s = re.sub(rf"(?i)^\s*(?:{voc_pat})(?:\s*[,.:!]\s*|\s+)", "", s)
+    # Hapus sapaan di akhir klausa: "..., Dok?" atau "... Dok"
+    s = re.sub(rf"(?i)(?:[,.:]\s*|\s+)(?:{voc_pat})\s*([?!.]*)\s*$", r"\1", s)
+    return s.strip()
+
+
 def _strip_edge_fillers(words: list) -> list:
-    words = list(words)
-    while len(words) > 3 and _norm_word(words[0]) in (FILLER_WORDS | {"berarti"}):
+    words = [w for w in words if w and w.strip(" ,.;:-")]
+    while len(words) > 2 and _norm_word(words[0]) in (FILLER_WORDS | DANGLING_START_WORDS | VOCATIVE_WORDS):
         words.pop(0)
-    while len(words) > 4 and _norm_word(words[-1]) in FILLER_WORDS:
+    while len(words) > 2 and _norm_word(words[-1]) in (FILLER_WORDS | DANGLING_END_WORDS | VOCATIVE_WORDS):
         words.pop()
     return words
 
 
 def _sentence_case(s: str) -> str:
-    s = re.sub(r"\s+", " ", s).strip(" ,.-;:")
+    s = re.sub(r"\s+", " ", s or "").strip(" ,.-;:")
     if not s:
         return s
-    # Rapikan huruf kapital semua -> kecilkan dulu, lalu kapital awal
     if s.isupper():
         s = s.lower()
-    return s[0].upper() + s[1:]
+    # Pertahankan singkatan/unit umum dengan rapi
+    words = s.split()
+    out = []
+    for idx, w in enumerate(words):
+        if idx == 0:
+            out.append(w[0].upper() + w[1:] if len(w) > 1 else w.upper())
+        else:
+            out.append(w)
+    return " ".join(out)
 
 
-def make_hook_title(text: str) -> str:
-    """Judul hook otomatis 5-9 kata yang nyambung dengan inti klip (bukan potongan 2 kata)."""
-    clean = re.sub(r"\[[^\]]*\]", " ", text or "")
-    clean = re.sub(r"\s+", " ", clean).strip()
-    if not clean:
-        return "Momen Menarik di Podcast Ini"
-    clean = re.sub(r"(?i)(^|\s)(eh|oh|nah|anu|hmm|ehm)(?=\s|[,.!?])[,]?\s*", " ", clean)
-    clean = re.sub(r"\s+", " ", clean).strip()
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", clean) if s.strip()]
-    cands = []
-    for i, s in enumerate(sentences):
-        words = _strip_edge_fillers(s.split())
-        # kalimat sangat pendek tanpa isi (mis. "Bagus.") jangan dijadikan awal judul
-        if len(words) <= 2 and not re.search(r"\d", s):
+def _clean_clause_text(raw: str) -> tuple[str, bool]:
+    """Bersihkan 1 klausa dari filler percakapan, sapaan, dan slang mentah. Return (cleaned, is_question)."""
+    s = re.sub(r"\[[^\]]*\]", " ", raw or "")
+    s = re.sub(r"\s+", " ", s).strip()
+    is_q = "?" in s
+    s = _strip_vocatives(s)
+    for pat in FILLER_PHRASES:
+        s = re.sub(pat, " ", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+", " ", s).strip(" ,.;:-")
+    s = _strip_vocatives(s)
+
+    # Normalisasi pola tanya kasual: "kalau <topik> gimana?" -> "Bagaimana cara mengatasi <topik>?"
+    m_kg = re.match(r"(?i)^(?:kalau|kalo)\s+(.+?)\s+(?:gimana|bagaimana)\s*\??$", s)
+    if m_kg:
+        topic = _strip_vocatives(m_kg.group(1)).strip(" ,.?!")
+        topic_words = [w for w in topic.split() if _norm_word(w) not in (FILLER_WORDS | VOCATIVE_WORDS)]
+        if 1 <= len(topic_words) <= 4:
+            s = f"Bagaimana cara mengatasi {' '.join(topic_words)}?"
+            is_q = True
+        elif topic_words:
+            s = f"Bagaimana jika {' '.join(topic_words)}?"
+            is_q = True
+
+    # Normalisasi token slang & hapus filler sisipan
+    tokens = []
+    for tok in s.split():
+        norm = _norm_word(tok)
+        if not norm:
             continue
-        # Kalimat terlalu pendek: gabung dengan kalimat berikutnya supaya utuh
-        j = i
-        while len(words) < 5 and j + 1 < len(sentences) and len(words) < 9:
-            j += 1
-            words = words + _strip_edge_fillers(sentences[j].split())
-        if len(words) < 4:
+        if norm in {"e", "ee", "eee", "eh", "ehh", "em", "emm", "hm", "hmm", "mmm", "uh", "um", "anu", "sih", "nih", "tuh", "dong", "lho", "loh", "deh", "aja", "ya", "yah", "kan", "gitu", "nah"}:
             continue
-        is_q = "?" in s or (j > i and "?" in sentences[j])
-        cands.append((i, words, is_q))
-    if not cands:
-        words = _strip_edge_fillers(clean.split())
-        cands = [(0, words, "?" in clean)]
+        if norm in VOCATIVE_WORDS and (not tokens or tok.endswith(",") or tok.endswith("?")):
+            continue
+        if norm in SLANG_REPLACEMENTS:
+            punct = tok[len(tok.rstrip(".,!?")):]
+            tok = SLANG_REPLACEMENTS[norm] + punct
+        tokens.append(tok)
 
-    def score(c):
-        i, words, is_q = c
-        low = " ".join(words).lower()
-        sc = 0.0
-        n = len(words)
-        if 5 <= n <= 11:
-            sc += 4
-        elif n > 11:
-            sc += 2
-        if is_q:
-            sc += 3.0
-        if re.search(r"\d", low):
-            sc += 2.0
-        sc += 1.5 * sum(1 for k in TITLE_KEYWORDS if k in low)
-        # kalimat yang isinya cuma basa-basi dapat penalti
-        content = [w for w in words if _norm_word(w) not in FILLER_WORDS]
-        if len(content) < 4:
-            sc -= 5
-        sc -= 0.15 * i  # sedikit preferensi bagian awal
-        return sc
+    tokens = _strip_edge_fillers(tokens)
+    cleaned = " ".join(tokens).strip(" ,.;:-")
+    cleaned = re.sub(r"\s+([?!,.])", r"\1", cleaned)
+    if is_q and cleaned and not cleaned.endswith("?"):
+        cleaned = cleaned.rstrip(".!,;:") + "?"
+    return cleaned, is_q
 
-    best = max(cands, key=score)
-    words = list(best[1])
-    is_q = best[2]
-    if len(words) > 9:
-        # potong di 9 kata, tapi kalau ada tanda tanya lebih awal (>=5 kata) pakai itu
-        cut = 10 if (is_q and len(words) == 10) else 9
-        for k in range(4, min(9, len(words))):
-            if words[k].endswith("?"):
+
+def _compress_to_word_limit(words: list[str], is_q: bool, min_words: int = 4, max_words: int = 9) -> list[str]:
+    words = list(words)
+    if len(words) > max_words:
+        # Tahap 1: buang kata pengisi rendah nilai di tengah kalimat
+        low_val = {"itu", "ini", "kayak", "kaya", "sebenarnya", "memang", "banget", "sangat", "cukup", "agak", "lumayan", "juga", "pun", "lagi"}
+        pruned = []
+        for idx, w in enumerate(words):
+            if len(words) - (idx - len(pruned)) > max_words and 0 < idx < len(words) - 1 and _norm_word(w) in low_val:
+                continue
+            pruned.append(w)
+        words = pruned
+    if len(words) > max_words:
+        # Tahap 2: potong pada batas tanda baca atau sebelum max_words
+        cut = max_words
+        for k in range(min_words - 1, min(max_words, len(words))):
+            if words[k].endswith("?") or words[k].endswith(","):
                 cut = k + 1
                 break
         words = words[:cut]
-        is_q = is_q and words[-1].endswith("?")
     words = _strip_edge_fillers(words)
-    title = " ".join(words).strip(" ,.;:-")
-    if is_q and not title.endswith("?"):
-        title = title.rstrip("!.") + "?"
-    elif not is_q:
-        title = title.rstrip(",")
-    title = _sentence_case(title)
-    if len(title.split()) < 4:
-        # fallback: ambil 5-9 kata pertama yang bermakna dari seluruh teks
-        allw = _strip_edge_fillers(clean.split())[:8]
-        title = _sentence_case(" ".join(allw))
-    return title or "Momen Menarik di Podcast Ini"
+    while len(words) > min_words and _norm_word(words[-1]) in DANGLING_END_WORDS:
+        words.pop()
+    return words
+
+
+def make_hook_title(text: str, source_title: str = "") -> str:
+    """Generator judul hook tajam 4-9 kata tanpa filler mentah atau potongan transkrip."""
+    raw = re.sub(r"\[[^\]]*\]", " ", text or "")
+    raw = re.sub(r"\s+", " ", raw).strip()
+    src_title_clean = re.sub(r"\s+", " ", source_title or "").strip()
+    src_keywords = {
+        _norm_word(w)
+        for w in src_title_clean.split()
+        if len(_norm_word(w)) >= 4 and _norm_word(w) not in ACCENT_STOPWORDS
+    }
+
+    if not raw:
+        if src_title_clean:
+            cleaned_src, is_q_src = _clean_clause_text(src_title_clean)
+            sw = _compress_to_word_limit(cleaned_src.split(), is_q_src)
+            if len(sw) >= 4:
+                return _sentence_case(" ".join(sw))
+        return "Poin Penting yang Wajib Kamu Tahu"
+
+    # Pisahkan kalimat/klausa secara cerdas (jangan gabungkan dua ucapan berbeda seperti jawaban + pertanyaan baru)
+    raw_sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", raw) if s.strip()]
+    candidates = []
+    voc_start_re = re.compile(r"(?i)^(?:" + "|".join(VOCATIVE_WORDS) + r")(?:\s*[,.:]|\s+)")
+
+    for i, sent in enumerate(raw_sentences):
+        cleaned, is_q = _clean_clause_text(sent)
+        words = cleaned.split()
+        if words:
+            candidates.append((i, words, is_q, sent))
+        # Evaluasi sub-klausa jika kalimat panjang dipisahkan koma/titik koma
+        if len(words) > 10:
+            for sub in re.split(r"[,;—–]+", sent):
+                sc, sq = _clean_clause_text(sub)
+                sw = sc.split()
+                if len(sw) >= 4:
+                    candidates.append((i, sw, sq, sub))
+        # Hanya gabungkan 2 kalimat pendek bila keduanya 1 alur pikiran (bukan pergantian penanya/sapaan)
+        if 2 <= len(words) < 4 and i + 1 < len(raw_sentences):
+            nxt_raw = raw_sentences[i + 1]
+            if not voc_start_re.match(nxt_raw) and not is_q and "?" not in nxt_raw:
+                nxt_clean, nxt_q = _clean_clause_text(nxt_raw)
+                merged = _strip_edge_fillers(words + nxt_clean.split())
+                if 4 <= len(merged) <= 12:
+                    candidates.append((i, merged, nxt_q, sent + " " + nxt_raw))
+
+    def score_cand(cand):
+        idx, words, is_q, orig = cand
+        trimmed = _compress_to_word_limit(words, is_q)
+        n = len(trimmed)
+        if n == 0:
+            return -999.0
+        low_words = [_norm_word(w) for w in trimmed]
+        content = [w for w in low_words if w and w not in ACCENT_STOPWORDS and w not in FILLER_WORDS]
+        low_str = " ".join(low_words)
+
+        sc = 0.0
+        if 4 <= n <= 9:
+            sc += 7.0
+        elif n == 3:
+            sc += 1.0
+        elif n < 3:
+            sc -= 6.0
+        else:
+            sc += 3.0
+
+        if len(content) >= 3:
+            sc += 4.0
+        elif len(content) == 2:
+            sc += 1.5
+        else:
+            sc -= 8.0
+
+        if is_q and n >= 4:
+            sc += 4.0
+        if re.search(r"\b\d+\b", low_str):
+            sc += 3.5
+        sc += 2.2 * sum(1 for kw in TITLE_KEYWORDS if kw in low_words or (" " in kw and kw in low_str))
+        sc += 2.0 * sum(1 for kw in IMPACT_WORDS if kw in low_words)
+        if src_keywords:
+            sc += 2.0 * sum(1 for w in content if w in src_keywords)
+        if low_words[0] in DANGLING_START_WORDS:
+            sc -= 3.0
+        if low_words[-1] in DANGLING_END_WORDS:
+            sc -= 4.0
+        if re.search(r"(?i)\b(?:takut lupa|apa tadi|nah jadi gini|anu)\b", orig):
+            sc -= 4.0
+        sc -= 0.1 * idx
+        return sc
+
+    best_title = ""
+    if candidates:
+        best = max(candidates, key=score_cand)
+        best_score = score_cand(best)
+        if best_score > 0:
+            words = _compress_to_word_limit(best[1], best[2])
+            is_q = best[2] and (len(words) > 0 and ("?" in best[1][-1] or words[-1].endswith("?") or best[2]))
+            content = [w for w in words if _norm_word(w) not in ACCENT_STOPWORDS and _norm_word(w) not in FILLER_WORDS]
+            if len(words) >= 4 and len(content) >= 2:
+                title = " ".join(words).strip(" ,.;:-")
+                if is_q:
+                    title = title.rstrip(".!,;:") + "?"
+                else:
+                    title = title.rstrip(",.;:-")
+                best_title = _sentence_case(title)
+
+    # Fallback 1: gunakan konteks source_title bila transkrip penuh filler
+    if not best_title and src_title_clean:
+        sc_src, sq_src = _clean_clause_text(src_title_clean)
+        sw = _compress_to_word_limit(sc_src.split(), sq_src)
+        if len(sw) >= 4:
+            best_title = _sentence_case(" ".join(sw))
+
+    # Fallback 2: gabungkan kata bermakna dari seluruh teks bila cukup kuat
+    if not best_title:
+        full_clean, full_q = _clean_clause_text(raw)
+        fw = _compress_to_word_limit(full_clean.split(), full_q)
+        content = [w for w in fw if _norm_word(w) not in ACCENT_STOPWORDS and _norm_word(w) not in FILLER_WORDS]
+        if len(fw) >= 4 and len(content) >= 2:
+            t = " ".join(fw).strip(" ,.;:-")
+            if full_q and not t.endswith("?"):
+                t = t.rstrip(".!,;:") + "?"
+            best_title = _sentence_case(t)
+        elif content and re.search(r"\d", " ".join(fw)):
+            best_title = _sentence_case(f"Fakta penting soal {' '.join(fw)}")
+
+    return best_title or "Poin Penting yang Wajib Kamu Tahu"
 
 
 make_clip_title = make_hook_title
 
 
 def _title_is_fragment(title: str) -> bool:
-    words = [w for w in (title or "").split() if w.strip()]
+    t = (title or "").strip()
+    if not t:
+        return True
+    # Jika user menandai aksen dengan *...*, jangan pernah timpa
+    if "*" in t:
+        return False
+    words = [w for w in t.split() if w.strip()]
     if len(words) <= 3:
         return True
-    content = [w for w in words if _norm_word(w) not in FILLER_WORDS]
-    return len(content) <= 2
+    content = [w for w in words if _norm_word(w) not in FILLER_WORDS and _norm_word(w) not in ACCENT_STOPWORDS]
+    if len(content) <= 1:
+        return True
+    # Deteksi potongan transkrip mentah / filler pembuka yang lolos
+    if re.search(r"(?i)(?:^|\b)(?:e+\s+aku|aku\s+takut\s+lupa|apa\s+tadi|nah\s+jadi\s+gini|dok,)(?:\b|$)", t):
+        return True
+    if _norm_word(words[0]) in {"e", "ee", "eh", "em", "hmm", "anu", "nah"}:
+        return True
+    return False
+
+
+def select_accent_indices(words: list[str]) -> set[int]:
+    """Pilih indeks kata poin inti untuk warna aksen secara cerdas (tanpa stopword & tidak acak)."""
+    n = len(words)
+    if n == 0:
+        return set()
+    if n == 1:
+        return {0}
+
+    norms = [_norm_word(w) for w in words]
+    is_stop = [not nm or nm in ACCENT_STOPWORDS for nm in norms]
+    content_indices = [i for i in range(n) if not is_stop[i]]
+    if not content_indices:
+        return {n - 1}
+
+    # Batas ideal: ~35-55% kata, tidak pernah seluruh judul
+    max_accent = max(1, min(n - 1, int(math.ceil(n * 0.52))))
+    target_min = min(max_accent, max(2, int(round(n * 0.35))))
+
+    # Bentuk segmen (span) kata konten yang berurutan tanpa disela stopword
+    spans: list[list[int]] = []
+    cur: list[int] = []
+    for i in range(n):
+        if not is_stop[i]:
+            cur.append(i)
+        else:
+            if cur:
+                spans.append(cur)
+                cur = []
+    if cur:
+        spans.append(cur)
+
+    def word_weight(i: int) -> float:
+        nm = norms[i]
+        raw = words[i]
+        w = 1.0
+        if re.search(r"\d", raw):
+            w += 4.5
+        if nm in QUANT_WORDS:
+            w += 3.5
+        if nm in IMPACT_WORDS:
+            w += 3.5
+        if nm in TITLE_KEYWORDS:
+            w += 1.5
+        # Preferensi frasa klimaks di paruh akhir judul
+        pos = i / max(1.0, float(n - 1))
+        if pos >= 0.5:
+            w += 1.8 + 0.8 * pos
+        elif i == 0:
+            w -= 0.4
+        return w
+
+    # Evaluasi kandidat sub-span 1..3 kata yang solid (tidak pernah mengandung stopword)
+    cand_spans: list[tuple[float, list[int]]] = []
+    for sp in spans:
+        L = len(sp)
+        for a in range(L):
+            for b in range(a + 1, min(L, a + 3) + 1):
+                sub = sp[a:b]
+                if len(sub) > max_accent:
+                    continue
+                avg_w = sum(word_weight(i) for i in sub) / float(len(sub))
+                # Bonus frasa berangka/kuantifier + kata benda ("16 GR PROTEIN", "RIBUAN POLISI")
+                has_num_or_quant = any(re.search(r"\d", words[i]) or norms[i] in QUANT_WORDS for i in sub)
+                has_impact = any(norms[i] in IMPACT_WORDS for i in sub)
+                bonus = 0.0
+                if has_num_or_quant and len(sub) >= 2:
+                    bonus += 3.0
+                if has_impact:
+                    bonus += 1.5
+                if len(sub) == 2:
+                    bonus += 1.2
+                elif len(sub) == 3 and has_num_or_quant:
+                    bonus += 1.5
+                if sub[-1] >= n - 2:
+                    bonus += 1.5
+                cand_spans.append((avg_w + bonus, sub))
+
+    cand_spans.sort(key=lambda x: (x[0], len(x[1]), x[1][-1]), reverse=True)
+
+    selected: set[int] = set()
+    for _sc, sub in cand_spans:
+        if any(i in selected for i in sub):
+            continue
+        if len(selected) + len(sub) <= max_accent:
+            selected.update(sub)
+            if len(selected) >= target_min:
+                # Jika sudah punya minimal target dan masih muat 1 span kuat non-overlapping di paruh akhir, boleh tambah 1
+                if len(selected) >= max_accent:
+                    break
+        if len(selected) >= max_accent:
+            break
+
+    if not selected:
+        best_idx = max(content_indices, key=word_weight)
+        selected.add(best_idx)
+
+    return selected
+
+
+def parse_title_emphasis(title: str) -> list[tuple[str, bool]]:
+    """
+    Parse judul menjadi daftar pasangan (word, is_accent).
+    - Jika mengandung tanda *...*, hilangkan * dan sorot tepat kata di dalam *...*.
+    - Jika tidak, pilih kata poin inti otomatis melalui select_accent_indices().
+    """
+    raw = re.sub(r"\s+", " ", (title or "").strip())
+    if not raw:
+        return []
+
+    if re.search(r"\*[^*]+\*", raw):
+        tokens: list[tuple[str, bool]] = []
+        pos = 0
+        for m in re.finditer(r"\*([^*]+)\*", raw):
+            before = raw[pos : m.start()]
+            # Tangani tanda baca yang menempel sebelum/sesudah *...*
+            for w in before.split():
+                clean_w = w.replace("*", "").strip()
+                if clean_w:
+                    tokens.append((clean_w, False))
+            inside = m.group(1)
+            for w in inside.split():
+                clean_w = w.replace("*", "").strip()
+                if clean_w:
+                    tokens.append((clean_w, True))
+            pos = m.end()
+        after = raw[pos:]
+        for w in after.split():
+            clean_w = w.replace("*", "").strip()
+            if clean_w:
+                tokens.append((clean_w, False))
+        # Gabungkan tanda baca tunggal (mis. "," "." "?" "!") yang terpisah akibat *KATA*, ke kata sebelumnya
+        merged: list[tuple[str, bool]] = []
+        for word, acc in tokens:
+            if merged and re.fullmatch(r"[,.;:!?]+", word):
+                prev_w, prev_acc = merged[-1]
+                merged[-1] = (prev_w + word, prev_acc)
+            else:
+                merged.append((word, acc))
+        return merged
+
+    words = [w.replace("*", "").strip() for w in raw.split() if w.replace("*", "").strip()]
+    accent_set = select_accent_indices(words)
+    return [(w, i in accent_set) for i, w in enumerate(words)]
+
+
+def parse_hex_rgb(hex_color: str, default: tuple[int, int, int] = (4, 120, 87)) -> tuple[int, int, int]:
+    h = re.sub(r"[^0-9a-fA-F]", "", str(hex_color or ""))
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    if len(h) != 6:
+        return default
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+
+def render_color_frame_layer(width: int, height: int, frame_color: str = DEFAULT_FRAME_COLOR) -> Image.Image:
+    """
+    Render layer RGBA bingkai warna & gradasi bawah halus (100% TANPA TEKS, TANPA LABEL, TANPA BADGE).
+    - Gradasi bawah: mulai y=H dengan alpha ~225, melandai ease-out hingga alpha 0 di ~45% tinggi dari bawah.
+    - Tint tepi kiri, kanan, atas: alpha ~44 di tepi luar memudar halus ke 0 dalam ~5% lebar/tinggi.
+    """
+    r, g, b = parse_hex_rgb(frame_color, (4, 120, 87))
+    alpha = np.zeros((height, width), dtype=np.float32)
+
+    # 1. Gradasi bawah ease-out (45% tinggi dari bawah)
+    grad_h = max(1, int(round(height * 0.45)))
+    y_start = height - grad_h
+    u = np.linspace(1.0, 0.0, grad_h, dtype=np.float32)  # 1 di atas gradasi -> 0 di paling bawah
+    bottom_curve = 225.0 * ((1.0 - u) ** 1.85)
+    alpha[y_start:height, :] = np.maximum(alpha[y_start:height, :], bottom_curve[:, None])
+
+    # 2. Bingkai / tint tepi lembut di kiri, kanan, atas (alpha ~44 -> 0 dalam ~5%)
+    edge_alpha = 44.0
+    edge_x = max(4, int(round(width * 0.05)))
+    edge_y = max(4, int(round(height * 0.05)))
+
+    dx = np.linspace(0.0, 1.0, edge_x, dtype=np.float32)
+    side_curve = edge_alpha * ((1.0 - dx) ** 1.65)
+    alpha[:, :edge_x] = np.maximum(alpha[:, :edge_x], side_curve[None, :])
+    alpha[:, width - edge_x :] = np.maximum(alpha[:, width - edge_x :], side_curve[::-1][None, :])
+
+    dy = np.linspace(0.0, 1.0, edge_y, dtype=np.float32)
+    top_curve = edge_alpha * ((1.0 - dy) ** 1.65)
+    alpha[:edge_y, :] = np.maximum(alpha[:edge_y, :], top_curve[:, None])
+
+    rgba = np.zeros((height, width, 4), dtype=np.uint8)
+    rgba[:, :, 0] = r
+    rgba[:, :, 1] = g
+    rgba[:, :, 2] = b
+    rgba[:, :, 3] = np.clip(np.rint(alpha), 0, 255).astype(np.uint8)
+    return Image.fromarray(rgba, mode="RGBA")
+
+
+def _draw_quote_badge(badge_size: int, radius: int, bg_rgb: tuple[int, int, int], icon_rgb: tuple[int, int, int] = (17, 17, 17)) -> Image.Image:
+    """Gambar kotak badge rounded dengan ikon tanda kutip ganda vektor simetris (4x supersampling)."""
+    ss = 4
+    S = badge_size * ss
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle([0, 0, S - 1, S - 1], radius=radius * ss, fill=(*bg_rgb, 255))
+
+    # Dua tanda kutip pembuka modern tebal yang simetris di tengah badge
+    fill_c = (*icon_rgb, 255)
+    # Posisi dua koma kutip berdampingan
+    for cx_ratio in (0.355, 0.655):
+        cx = S * cx_ratio
+        cy = S * 0.59
+        rad = S * 0.115
+        # Kepala lingkaran bawah
+        draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=fill_c)
+        # Ekor melengkung elegan ke kanan atas
+        tail_poly = [
+            (cx - rad * 0.96, cy - rad * 0.05),
+            (cx - rad * 0.88, cy - rad * 1.15),
+            (cx - rad * 0.35, cy - rad * 2.05),
+            (cx + rad * 0.45, cy - rad * 2.45),
+            (cx + rad * 0.68, cy - rad * 1.78),
+            (cx + rad * 0.12, cy - rad * 1.38),
+            (cx - rad * 0.10, cy - rad * 0.72),
+            (cx + rad * 0.78, cy - rad * 0.48),
+        ]
+        draw.polygon(tail_poly, fill=fill_c)
+
+    return img.resize((badge_size, badge_size), Image.Resampling.LANCZOS)
+
+
+def _wrap_tokens_to_lines(
+    tokens: list[tuple[str, bool]],
+    font: ImageFont.FreeTypeFont,
+    max_width: float,
+    max_lines: int = 3,
+    uppercase: bool = False,
+) -> tuple[list[list[tuple[str, bool]]], bool]:
+    """Bungkus token ke baris berdasarkan lebar piksel asli. Return (lines, fits_all)."""
+    if not tokens:
+        return [], True
+    dummy = ImageDraw.Draw(Image.new("RGBA", (4, 4)))
+    space_w = dummy.textlength(" ", font=font)
+
+    def disp(w: str) -> str:
+        return w.upper() if uppercase else w
+
+    prepared = [(disp(w), acc) for w, acc in tokens]
+    # Cek apakah ada satu kata yang lebih lebar dari max_width
+    for w, _ in prepared:
+        if dummy.textlength(w, font=font) > max_width:
+            return [], False
+
+    lines: list[list[tuple[str, bool]]] = []
+    cur: list[tuple[str, bool]] = []
+    cur_w = 0.0
+    for item in prepared:
+        ww = dummy.textlength(item[0], font=font)
+        add_w = ww if not cur else (space_w + ww)
+        if cur and cur_w + add_w > max_width:
+            lines.append(cur)
+            cur = [item]
+            cur_w = ww
+        else:
+            cur.append(item)
+            cur_w += add_w
+    if cur:
+        lines.append(cur)
+
+    if len(lines) > max_lines:
+        return lines, False
+
+    # Seimbangkan baris terakhir jika hanya 1 kata pendek sementara baris sebelumnya panjang
+    if len(lines) >= 2 and len(lines[-1]) == 1 and len(lines[-2]) >= 3:
+        moved = lines[-2][-1]
+        cand_last = [moved] + lines[-1]
+        cand_prev = lines[-2][:-1]
+        last_w = sum(dummy.textlength(x[0], font=font) for x in cand_last) + space_w * (len(cand_last) - 1)
+        prev_w = sum(dummy.textlength(x[0], font=font) for x in cand_prev) + space_w * (len(cand_prev) - 1)
+        if last_w <= max_width and prev_w <= max_width:
+            lines[-2] = cand_prev
+            lines[-1] = cand_last
+
+    return lines, True
+
+
+def render_title_overlay_layer(
+    width: int,
+    height: int,
+    title: str,
+    title_format: str = DEFAULT_TITLE_FORMAT,
+    bg_color: str = DEFAULT_TITLE_BG_COLOR,
+    text_color: str = DEFAULT_TITLE_TEXT_COLOR,
+    accent_color: str | None = None,
+) -> tuple[Image.Image, dict]:
+    """
+    Render layer RGBA judul berkualitas tinggi menggunakan Pillow + font TTF di engine/fonts.
+    Mendukung: "bottom_white_card", "top_quote", "none".
+    """
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    fmt = title_format if title_format in VALID_TITLE_FORMATS else DEFAULT_TITLE_FORMAT
+    metrics = {
+        "titleFormat": fmt,
+        "bottomOccupiedPx": 0,
+        "topOccupiedPx": 0,
+        "lineCount": 0,
+        "fontSize": 0,
+    }
+    clean_raw = (title or "").strip()
+    if fmt == "none" or not clean_raw:
+        return img, metrics
+
+    tokens = parse_title_emphasis(clean_raw)
+    if not tokens:
+        return img, metrics
+
+    s = min(width / 720.0, height / 1280.0)
+    bg_rgb = parse_hex_rgb(bg_color, (255, 255, 255))
+    text_rgb = parse_hex_rgb(text_color, (17, 17, 17))
+    default_acc = DEFAULT_ACCENT_COLORS.get(fmt, "#C81E1E")
+    acc_rgb = parse_hex_rgb(accent_color or default_acc, parse_hex_rgb(default_acc, (200, 30, 30)))
+
+    if fmt == "bottom_white_card":
+        margin_x = max(16, int(round(width * 0.035)))
+        margin_bottom = max(20, int(round(height * 0.04)))
+        card_w = width - 2 * margin_x
+        radius = max(10, int(round(22 * s)))
+        pad_x = max(14, int(round(26 * s)))
+        pad_y = max(12, int(round(24 * s)))
+        max_text_w = card_w - 2 * pad_x
+        max_card_h = int(round(height * 0.28))
+
+        max_fs = max(28, int(round(56 * s)))
+        min_fs = max(18, int(round(22 * s)))
+        chosen_font = None
+        chosen_lines: list[list[tuple[str, bool]]] = []
+        chosen_fs = min_fs
+        chosen_line_h = 0
+        chosen_line_gap = 0
+
+        for fs in range(max_fs, min_fs - 1, -2):
+            font = load_font(ANTON_FONT_CANDIDATES, fs)
+            lines, fits = _wrap_tokens_to_lines(tokens, font, max_text_w, max_lines=3, uppercase=True)
+            if not fits or not lines:
+                continue
+            bbox = font.getbbox("AGJPK")
+            glyph_h = max(fs, bbox[3] - bbox[1])
+            line_gap = max(6, int(round(fs * 0.16)))
+            total_text_h = len(lines) * glyph_h + (len(lines) - 1) * line_gap
+            card_h = total_text_h + 2 * pad_y
+            if card_h <= max_card_h:
+                chosen_font = font
+                chosen_lines = lines
+                chosen_fs = fs
+                chosen_line_h = glyph_h
+                chosen_line_gap = line_gap
+                break
+
+        if chosen_font is None:
+            chosen_font = load_font(ANTON_FONT_CANDIDATES, min_fs)
+            chosen_lines, _ = _wrap_tokens_to_lines(tokens, chosen_font, max_text_w, max_lines=3, uppercase=True)
+            if not chosen_lines:
+                chosen_lines = [[(w.upper(), acc) for w, acc in tokens[:9]]]
+            chosen_lines = chosen_lines[:3]
+            bbox = chosen_font.getbbox("AGJPK")
+            chosen_line_h = max(min_fs, bbox[3] - bbox[1])
+            chosen_line_gap = max(4, int(round(min_fs * 0.16)))
+            chosen_fs = min_fs
+
+        total_text_h = len(chosen_lines) * chosen_line_h + (len(chosen_lines) - 1) * chosen_line_gap
+        card_h = total_text_h + 2 * pad_y
+        card_x1 = margin_x
+        card_y2 = height - margin_bottom
+        card_y1 = max(int(height * 0.55), card_y2 - card_h)
+        card_x2 = margin_x + card_w
+
+        # Soft drop shadow di belakang kartu putih
+        shadow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        sdraw = ImageDraw.Draw(shadow_layer)
+        sh_off_y = max(3, int(round(6 * s)))
+        sdraw.rounded_rectangle(
+            [card_x1, card_y1 + sh_off_y, card_x2, card_y2 + sh_off_y],
+            radius=radius,
+            fill=(0, 0, 0, 105),
+        )
+        shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=max(6, int(round(14 * s)))))
+        img.alpha_composite(shadow_layer)
+
+        # Kartu persegi panjang bersudut membulat
+        draw = ImageDraw.Draw(img)
+        draw.rounded_rectangle([card_x1, card_y1, card_x2, card_y2], radius=radius, fill=(*bg_rgb, 255))
+
+        # Render teks kata per kata rata tengah dengan 2 warna (teks utama + aksen)
+        space_w = draw.textlength(" ", font=chosen_font)
+        ref_bbox = chosen_font.getbbox("AGJPK")
+        top_offset = ref_bbox[1]
+        cur_y = card_y1 + pad_y
+        for line in chosen_lines:
+            word_widths = [draw.textlength(w, font=chosen_font) for w, _ in line]
+            line_w = sum(word_widths) + space_w * max(0, len(line) - 1)
+            cur_x = card_x1 + pad_x + (max_text_w - line_w) / 2.0
+            for (word, is_accent), ww in zip(line, word_widths):
+                col = (*acc_rgb, 255) if is_accent else (*text_rgb, 255)
+                draw.text((cur_x, cur_y - top_offset), word, font=chosen_font, fill=col)
+                cur_x += ww + space_w
+            cur_y += chosen_line_h + chosen_line_gap
+
+        metrics["bottomOccupiedPx"] = height - card_y1
+        metrics["lineCount"] = len(chosen_lines)
+        metrics["fontSize"] = chosen_fs
+        return img, metrics
+
+    if fmt == "top_quote":
+        margin_x = max(18, int(round(width * 0.06)))
+        margin_top = max(24, int(round(height * 0.09)))
+        margin_right = max(24, int(round(width * 0.08)))
+        badge_size = max(36, int(round(66 * s)))
+        badge_radius = max(8, int(round(14 * s)))
+        badge_gap = max(8, int(round(14 * s)))
+        strip_radius = max(4, int(round(8 * s)))
+        strip_pad_x = max(10, int(round(16 * s)))
+        strip_pad_y = max(5, int(round(8 * s)))
+        strip_gap = max(4, int(round(7 * s)))
+        max_text_w = max(120, width - margin_x - margin_right - 2 * strip_pad_x)
+
+        # Format Title/Sentence Case rapi (bukan ALL CAPS)
+        plain_words = [w for w, _ in tokens]
+        raw_joined = " ".join(plain_words)
+        if raw_joined.isupper():
+            raw_joined = _sentence_case(raw_joined)
+            plain_words = raw_joined.split()
+        else:
+            plain_words = [
+                (w[0].upper() + w[1:] if i == 0 and len(w) > 1 else (w.upper() if i == 0 else w))
+                for i, w in enumerate(plain_words)
+            ]
+        quote_tokens = [(w, False) for w in plain_words]
+
+        max_fs = max(22, int(round(36 * s)))
+        min_fs = max(16, int(round(20 * s)))
+        chosen_font = None
+        chosen_lines: list[list[tuple[str, bool]]] = []
+        chosen_fs = min_fs
+        chosen_glyph_h = 0
+
+        for fs in range(max_fs, min_fs - 1, -2):
+            font = load_font(MONTSERRAT_EXTRABOLD_CANDIDATES, fs)
+            lines, fits = _wrap_tokens_to_lines(quote_tokens, font, max_text_w, max_lines=3, uppercase=False)
+            if fits and lines:
+                chosen_font = font
+                chosen_lines = lines
+                chosen_fs = fs
+                bbox = font.getbbox("Agjp")
+                chosen_glyph_h = max(fs, bbox[3] - bbox[1])
+                break
+
+        if chosen_font is None:
+            chosen_font = load_font(MONTSERRAT_EXTRABOLD_CANDIDATES, min_fs)
+            chosen_lines, _ = _wrap_tokens_to_lines(quote_tokens, chosen_font, max_text_w, max_lines=3, uppercase=False)
+            if not chosen_lines:
+                chosen_lines = [quote_tokens[:9]]
+            chosen_lines = chosen_lines[:3]
+            bbox = chosen_font.getbbox("Agjp")
+            chosen_glyph_h = max(min_fs, bbox[3] - bbox[1])
+            chosen_fs = min_fs
+
+        # 1. Gambar drop shadow + badge kutip kuning di pojok kiri atas
+        shadow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        sdraw = ImageDraw.Draw(shadow_layer)
+        sh_off = max(2, int(round(4 * s)))
+        sdraw.rounded_rectangle(
+            [margin_x, margin_top + sh_off, margin_x + badge_size, margin_top + badge_size + sh_off],
+            radius=badge_radius,
+            fill=(0, 0, 0, 85),
+        )
+
+        # Hitung posisi strip tiap baris terlebih dahulu untuk shadow + latar
+        dummy = ImageDraw.Draw(img)
+        cur_y = margin_top + badge_size + badge_gap
+        strip_boxes = []
+        for line in chosen_lines:
+            line_text = " ".join(w for w, _ in line)
+            tw = dummy.textlength(line_text, font=chosen_font)
+            sw = int(round(tw + 2 * strip_pad_x))
+            sh = int(round(chosen_glyph_h + 2 * strip_pad_y))
+            box = (margin_x, cur_y, min(width - margin_right // 2, margin_x + sw), cur_y + sh)
+            strip_boxes.append((box, line_text))
+            sdraw.rounded_rectangle(
+                [box[0], box[1] + sh_off, box[2], box[3] + sh_off],
+                radius=strip_radius,
+                fill=(0, 0, 0, 80),
+            )
+            cur_y += sh + strip_gap
+
+        shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=max(4, int(round(9 * s)))))
+        img.alpha_composite(shadow_layer)
+
+        # Tempel badge kutip vektor supersampled
+        badge_img = _draw_quote_badge(badge_size, badge_radius, acc_rgb, (17, 17, 17))
+        img.alpha_composite(badge_img, dest=(margin_x, margin_top))
+
+        # Gambar strip latar putih per baris + teks rata kiri
+        draw = ImageDraw.Draw(img)
+        ref_bbox = chosen_font.getbbox("Agjp")
+        top_offset = ref_bbox[1]
+        for box, line_text in strip_boxes:
+            draw.rounded_rectangle(box, radius=strip_radius, fill=(*bg_rgb, 255))
+            draw.text((box[0] + strip_pad_x, box[1] + strip_pad_y - top_offset), line_text, font=chosen_font, fill=(*text_rgb, 255))
+
+        metrics["topOccupiedPx"] = cur_y
+        metrics["lineCount"] = len(chosen_lines)
+        metrics["fontSize"] = chosen_fs
+        return img, metrics
+
+    return img, metrics
+
+
+def render_clip_overlay_png(
+    out_path: Path | None,
+    width: int,
+    height: int,
+    frame_enabled: bool = True,
+    frame_color: str = DEFAULT_FRAME_COLOR,
+    title: str = "",
+    title_format: str = DEFAULT_TITLE_FORMAT,
+    title_bg_color: str = DEFAULT_TITLE_BG_COLOR,
+    title_text_color: str = DEFAULT_TITLE_TEXT_COLOR,
+    title_accent_color: str | None = None,
+) -> tuple[Image.Image, dict]:
+    """
+    Komposit layer bingkai warna (belakang, tanpa teks) + layer judul (depan) menjadi satu RGBA PNG.
+    """
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    if frame_enabled:
+        frame_img = render_color_frame_layer(width, height, frame_color=frame_color)
+        canvas.alpha_composite(frame_img)
+
+    title_img, metrics = render_title_overlay_layer(
+        width=width,
+        height=height,
+        title=title,
+        title_format=title_format,
+        bg_color=title_bg_color,
+        text_color=title_text_color,
+        accent_color=title_accent_color,
+    )
+    canvas.alpha_composite(title_img)
+
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        canvas.save(str(out_path), format="PNG")
+    return canvas, metrics
+
+
+def generate_clip_thumbnail(
+    source_path: Path,
+    thumb_path: Path,
+    start_sec: float,
+    end_sec: float,
+    out_w: int,
+    out_h: int,
+    face_focus: str = "auto",
+    shots: list | None = None,
+    frame_enabled: bool = True,
+    frame_color: str = DEFAULT_FRAME_COLOR,
+) -> bool:
+    """Buat thumbnail JPG (frame terbaik + bingkai warna jika aktif, tanpa teks tambahan pada bingkai)."""
+    cap = cv2.VideoCapture(str(source_path))
+    if not cap.isOpened():
+        return False
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        dur = max(0.5, end_sec - start_sec)
+        sample_ts = [start_sec + dur * frac for frac in (0.18, 0.35, 0.55)]
+        best_frame = None
+        best_rel_t = 0.0
+        best_sharpness = -1.0
+        for ts in sample_ts:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(ts * fps)))
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                continue
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            if sharp > best_sharpness:
+                best_sharpness = sharp
+                best_frame = frame
+                best_rel_t = ts - start_sec
+        if best_frame is None:
+            return False
+
+        in_h, in_w = best_frame.shape[:2]
+        rgb = cv2.cvtColor(best_frame, cv2.COLOR_BGR2RGB)
+        pil_src = Image.fromarray(rgb)
+        target_ar = out_w / float(max(1, out_h))
+        in_ar = in_w / float(max(1, in_h))
+
+        if face_focus == "blur_bg":
+            # Background blur + foreground fit
+            scale_bg = max(out_w / float(in_w), out_h / float(in_h))
+            bw, bh = int(round(in_w * scale_bg)), int(round(in_h * scale_bg))
+            bg = pil_src.resize((bw, bh), Image.Resampling.LANCZOS)
+            bx, by = (bw - out_w) // 2, (bh - out_h) // 2
+            bg = bg.crop((bx, by, bx + out_w, by + out_h)).filter(ImageFilter.GaussianBlur(radius=18))
+            scale_fg = min(out_w / float(in_w), out_h / float(in_h))
+            fw, fh = max(1, int(round(in_w * scale_fg))), max(1, int(round(in_h * scale_fg)))
+            fg = pil_src.resize((fw, fh), Image.Resampling.LANCZOS)
+            base_img = bg.convert("RGBA")
+            base_img.paste(fg, ((out_w - fw) // 2, (out_h - fh) // 2))
+        else:
+            active_shot = None
+            if shots:
+                for sh in shots:
+                    if float(sh.get("t0", 0.0)) <= best_rel_t <= float(sh.get("t1", dur)) + 0.1:
+                        active_shot = sh
+                        break
+                if active_shot is None:
+                    active_shot = shots[0]
+
+            if active_shot and active_shot.get("layout") == "split_2":
+                half_h = out_h // 2
+                sp_h = in_h
+                sp_w = int(round(in_h * out_w / float(max(1, half_h))))
+                if sp_w > in_w:
+                    sp_w = in_w
+                    sp_h = int(round(in_w * half_h / float(max(1, out_w))))
+                lx = _clamp_crop_x(active_shot["left_cx"], sp_w, in_w)
+                rx = _clamp_crop_x(active_shot["right_cx"], sp_w, in_w)
+                sy = max(0, (in_h - sp_h) // 2)
+                top_crop = pil_src.crop((lx, sy, lx + sp_w, sy + sp_h)).resize((out_w, half_h), Image.Resampling.LANCZOS)
+                bot_crop = pil_src.crop((rx, sy, rx + sp_w, sy + sp_h)).resize((out_w, out_h - half_h), Image.Resampling.LANCZOS)
+                base_img = Image.new("RGBA", (out_w, out_h), (17, 17, 17, 255))
+                base_img.paste(top_crop, (0, 0))
+                base_img.paste(bot_crop, (0, half_h))
+            elif in_ar > target_ar + 0.02:
+                crop_w = max(2, min(in_w, int(round(in_h * target_ar))))
+                cx = float(active_shot.get("cx", in_w / 2.0)) if active_shot else (in_w / 2.0)
+                x = _clamp_crop_x(cx, crop_w, in_w)
+                base_img = pil_src.crop((x, 0, x + crop_w, in_h)).resize((out_w, out_h), Image.Resampling.LANCZOS).convert("RGBA")
+            elif in_ar < target_ar - 0.02:
+                crop_h = max(2, min(in_h, int(round(in_w / target_ar))))
+                y = max(0, (in_h - crop_h) // 2)
+                base_img = pil_src.crop((0, y, in_w, y + crop_h)).resize((out_w, out_h), Image.Resampling.LANCZOS).convert("RGBA")
+            else:
+                base_img = pil_src.resize((out_w, out_h), Image.Resampling.LANCZOS).convert("RGBA")
+
+        if frame_enabled:
+            frame_layer = render_color_frame_layer(out_w, out_h, frame_color=frame_color)
+            base_img.alpha_composite(frame_layer)
+
+        thumb_path.parent.mkdir(parents=True, exist_ok=True)
+        base_img.convert("RGB").save(str(thumb_path), format="JPEG", quality=92, optimize=True)
+        return thumb_path.is_file()
+    finally:
+        cap.release()
 
 
 
@@ -984,7 +1914,13 @@ def group_words_for_display(words: list, max_words: int = 4, max_chars: int = 22
         buf.append(w)
     if buf:
         groups.append(buf)
-    # grup 1 kata yang menggantung setelah grup penuh: biarkan (tetap terbaca)
+    # Seimbangkan grup 1 kata yang menggantung setelah grup 3-4 kata bila jedanya rapat -> jadi 2-4 kata/baris
+    for i in range(1, len(groups)):
+        if len(groups[i]) == 1 and len(groups[i - 1]) >= 3:
+            gap = groups[i][0]["start"] - groups[i - 1][-1]["end"]
+            if gap <= 0.45 and not re.search(r"[.!?]$", groups[i - 1][-1]["word"]):
+                moved = groups[i - 1].pop()
+                groups[i].insert(0, moved)
     return groups
 
 
@@ -994,6 +1930,7 @@ def detect_highlights(
     focus_topics: str = "",
     target_duration: int = 60,
     max_highlights: int = 6,
+    source_title: str = "",
 ) -> list:
     topics = [t.strip().lower() for t in re.split(r"[,;\n]+", focus_topics or "") if t.strip()]
     target_dur = max(15, min(300, int(target_duration or 60)))
@@ -1175,7 +2112,7 @@ def detect_highlights(
             norm = min(99, max(norm, 90))
         highlights.append({
             "id": f"clip-{idx}",
-            "title": make_hook_title(c["text"]),
+            "title": make_hook_title(c["text"], source_title=source_title),
             "reason": " • ".join(dict.fromkeys(c["reasons"]))[:120],
             "score": norm,
             "startSec": c["startSec"],
@@ -1588,6 +2525,10 @@ def _clamp_crop_x(cx: float, crop_w: int, in_w: int) -> int:
     return int(round(max(0.0, min(float(max_x), cx - crop_w / 2.0))))
 
 
+def build_subtitles_filter(ass_path: Path) -> str:
+    return f"subtitles='{ffmpeg_escape_path(ass_path)}':fontsdir='{ffmpeg_escape_path(FONTS_DIR)}'"
+
+
 def build_shot_filter_complex(
     shots: list,
     in_w: int,
@@ -1597,8 +2538,9 @@ def build_shot_filter_complex(
     crop_w: int,
     dur_sec: float,
     ass_path: Path | None,
+    overlay_input_idx: int | None = None,
 ) -> str:
-    """filter_complex per shot: trim + crop (single) / split+crop+vstack (2 orang) -> concat -> ass."""
+    """filter_complex per shot: trim + crop (single) / split+crop+vstack (2 orang) -> concat -> overlay PNG -> libass subtitles."""
     parts = []
     labels = []
     half_h = out_h // 2
@@ -1635,8 +2577,11 @@ def build_shot_filter_complex(
         last = "[vcat]"
     else:
         last = labels[0]
+    if overlay_input_idx is not None:
+        parts.append(f"{last}[{overlay_input_idx}:v]overlay=0:0:format=auto[vov]")
+        last = "[vov]"
     if ass_path is not None:
-        parts.append(f"{last}ass='{ffmpeg_escape_path(ass_path)}'[vout]")
+        parts.append(f"{last}{build_subtitles_filter(ass_path)}[vout]")
     else:
         parts.append(f"{last}null[vout]")
     return ";".join(parts)
@@ -1714,36 +2659,65 @@ def generate_ass_file(
     transcript_segs: list | None = None,
     clip_start: float = 0.0,
     clip_end: float | None = None,
-    title_bg_color: str = "#FFF6E0",
-    title_text_color: str = "#111111",
+    title_bg_color: str = DEFAULT_TITLE_BG_COLOR,
+    title_text_color: str = DEFAULT_TITLE_TEXT_COLOR,
+    overlay_metrics: dict | None = None,
 ):
-    base_scale = out_h / 1280.0
-    size_mult = {"sm": 0.82, "md": 1.0, "lg": 1.22}.get(subtitle_size or "md", 1.0)
-    sub_font = max(26, int(round(62 * base_scale * size_mult)))
-    title_font = max(26, int(round(46 * base_scale)))
+    base_scale = min(out_w / 720.0, out_h / 1280.0)
+    size_mult = {"sm": 0.82, "md": 1.0, "lg": 1.2}.get(subtitle_size or "md", 1.0)
+    sub_font = max(24, int(round(56 * base_scale * size_mult)))
     margin_h = max(32, int(round(out_w * 0.06)))
-    # posisi subtitle ~30% dari bawah (gaya Reels), atau tengah
-    if subtitle_position == "middle":
-        margin_v_sub = int(round(out_h * 0.46))
-        align_sub = 5
-    else:
-        margin_v_sub = int(round(out_h * 0.27))
-        align_sub = 2
-    margin_v_title = int(round(out_h * 0.075))
-    outline = max(3, int(round(5 * base_scale)))
-    shadow = max(1, int(round(2 * base_scale)))
 
-    font_name = "Arial Black"
+    om = overlay_metrics or {}
+    title_fmt = str(om.get("titleFormat") or ("none" if not show_title else DEFAULT_TITLE_FORMAT))
+    bottom_occ = int(om.get("bottomOccupiedPx") or 0)
+    top_occ = int(om.get("topOccupiedPx") or 0)
+
+    if subtitle_position == "middle":
+        if title_fmt == "top_quote" and top_occ > 0:
+            # Pastikan subtitle tengah tidak pernah menabrak blok Quote Atas
+            safe_top = max(int(round(out_h * 0.46)), top_occ + max(36, int(round(48 * base_scale))))
+            align_sub = 8
+            margin_v_sub = min(int(round(out_h * 0.68)), safe_top)
+        else:
+            margin_v_sub = int(round(out_h * 0.46))
+            align_sub = 5
+    else:
+        default_bottom = int(round(out_h * 0.24))
+        if title_fmt == "bottom_white_card" and bottom_occ > 0:
+            safe_gap = max(36, int(round(40 * base_scale)))
+            margin_v_sub = max(default_bottom, bottom_occ + safe_gap)
+        else:
+            margin_v_sub = default_bottom
+        align_sub = 2
+
+    style_key = (subtitle_style or "hijau").lower()
+    if style_key == "minimal":
+        font_name = "Montserrat ExtraBold"
+        border_style = 3
+        outline = max(6, int(round(10 * base_scale)))
+        shadow = 0
+        outline_col = "&H90000000"
+        back_col = "&H90000000"
+    elif style_key == "tegas":
+        font_name = "Montserrat Black"
+        border_style = 1
+        outline = max(4, int(round(6 * base_scale)))
+        shadow = max(2, int(round(3 * base_scale)))
+        outline_col = "&H00000000"
+        back_col = "&H90000000"
+    else:
+        # "hijau" & "kasual": Montserrat Black tebal KAPITAL + outline hitam tegas + shadow halus
+        font_name = "Montserrat Black"
+        border_style = 1
+        outline = max(3, int(round(5 * base_scale)))
+        shadow = max(1, int(round(2 * base_scale)))
+        outline_col = "&H00000000"
+        back_col = "&H80000000"
+
     sub_style = (
-        f"Style: Sub,{font_name},{sub_font},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,"
-        f"0,0,0,0,100,100,0,0,1,{outline},{shadow},{align_sub},{margin_h},{margin_h},{margin_v_sub},1"
-    )
-    bg_bgr = hex_to_ass_bgr(title_bg_color, "E0F6FF")
-    tx_bgr = hex_to_ass_bgr(title_text_color, "111111")
-    pad = max(8, int(round(14 * base_scale)))
-    title_style = (
-        f"Style: TitleHook,Arial,{title_font},&H00{tx_bgr},&H00{tx_bgr},&H00{bg_bgr},&H00{bg_bgr},"
-        f"-1,0,0,0,100,100,0,0,3,{pad},0,8,{margin_h},{margin_h},{margin_v_title},1"
+        f"Style: Sub,{font_name},{sub_font},&H00FFFFFF,&H00FFFFFF,{outline_col},{back_col},"
+        f"0,0,0,0,100,100,0,0,{border_style},{outline},{shadow},{align_sub},{margin_h},{margin_h},{margin_v_sub},1"
     )
 
     lines = [
@@ -1757,25 +2731,17 @@ def generate_ass_file(
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         sub_style,
-        title_style,
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
 
-    if show_title and title and title.strip():
-        max_c = 24 if out_w < out_h else 40
-        wrapped_title = wrap_text_lines(escape_ass_text(title.strip()), max_chars=max_c, max_lines=3)
-        lines.append(
-            f"Dialogue: 2,0:00:00.00,{sec_to_ass_time(duration_sec)},TitleHook,,0,0,0,,{wrapped_title}"
-        )
-
     if subtitle_enabled and subtitles:
-        active = ACTIVE_WORD_COLORS.get(subtitle_style or "kasual", "0000D6FF")
+        active = ACTIVE_WORD_COLORS.get(style_key, "0055FF22")
         if clip_end is None:
             clip_end = clip_start + duration_sec
         words = resolve_subtitle_words(subtitles, transcript_segs or [], clip_start, clip_end)
-        groups = group_words_for_display(words)
+        groups = group_words_for_display(words, max_words=4, max_chars=22)
         events = []
         for gi, g in enumerate(groups):
             g_start = max(0.0, g[0]["start"])
@@ -1783,10 +2749,9 @@ def generate_ass_file(
             if gi + 1 < len(groups):
                 nxt = groups[gi + 1][0]["start"]
                 if nxt > g_end and nxt - g_end < 0.6:
-                    g_end = nxt  # tahan sampai grup berikutnya agar tidak kedip
+                    g_end = nxt
                 g_end = min(g_end, nxt) if nxt > g_start else g_end
             g_end = min(g_end, duration_sec)
-            # batas kata aktif
             bounds = []
             for wi, w in enumerate(g):
                 ws = g_start if wi == 0 else max(g_start, w["start"])
@@ -1805,7 +2770,6 @@ def generate_ass_file(
                     else:
                         pieces.append(token)
                 events.append((ws, we, " ".join(pieces)))
-        # pastikan tidak overlap
         events.sort(key=lambda e: e[0])
         for i in range(len(events) - 1):
             if events[i][1] > events[i + 1][0]:
@@ -1883,6 +2847,7 @@ def cmd_analyze(cfg: dict) -> dict:
         focus_topics=cfg.get("focusTopics", ""),
         target_duration=int(cfg.get("targetDuration", 60)),
         max_highlights=int(cfg.get("maxHighlights", 6)),
+        source_title=str(meta.get("title") or ""),
     )
 
     (job_dir / "transcript.json").write_text(
@@ -1978,6 +2943,14 @@ def cmd_render(cfg: dict) -> dict:
         except Exception:
             transcript_segs = []
 
+    source_title = ""
+    analysis_path = job_dir / "analysis.json"
+    if analysis_path.is_file():
+        try:
+            source_title = str(json.loads(analysis_path.read_text(encoding="utf-8")).get("meta", {}).get("title") or "")
+        except Exception:
+            source_title = ""
+
     rendered = []
     clips_cfg = cfg.get("clips", []) or []
     total_clips = max(1, len(clips_cfg))
@@ -2003,38 +2976,88 @@ def cmd_render(cfg: dict) -> dict:
         if quality not in RATIO_DIMS[ratio]:
             quality = "720p"
         out_w, out_h = RATIO_DIMS[ratio][quality]
-        # Ensure even dimensions for libx264
         out_w -= out_w % 2
         out_h -= out_h % 2
 
         face_focus = clip.get("faceFocus", "auto")
-        title = clip.get("title", "")
-        if "showTitleOverlay" in clip and clip.get("showTitleOverlay") is not None:
-            show_title = bool(clip.get("showTitleOverlay"))
+
+        # Resolve titleFormat dengan backward compatibility terhadap showTitle / showTitleOverlay
+        raw_show_title = clip.get("showTitleOverlay") if "showTitleOverlay" in clip and clip.get("showTitleOverlay") is not None else clip.get("showTitle", True)
+        raw_title_format = clip.get("titleFormat") or cfg.get("titleFormat")
+        if raw_title_format in VALID_TITLE_FORMATS:
+            title_format = str(raw_title_format)
+            if raw_show_title is False and "titleFormat" not in clip:
+                title_format = "none"
         else:
-            show_title = bool(clip.get("showTitle", True))
-        title_bg_color = str(clip.get("titleBgColor") or "#FFF6E0")
-        title_text_color = str(clip.get("titleTextColor") or "#111111")
+            title_format = DEFAULT_TITLE_FORMAT if bool(raw_show_title) else "none"
+        show_title = title_format != "none"
+
+        title_bg_color = str(clip.get("titleBgColor") or cfg.get("titleBgColor") or DEFAULT_TITLE_BG_COLOR)
+        title_text_color = str(clip.get("titleTextColor") or cfg.get("titleTextColor") or DEFAULT_TITLE_TEXT_COLOR)
+        default_accent = DEFAULT_ACCENT_COLORS.get(title_format, "#C81E1E")
+        title_accent_color = str(clip.get("titleAccentColor") or cfg.get("titleAccentColor") or default_accent)
+
+        if "frameEnabled" in clip and clip.get("frameEnabled") is not None:
+            frame_enabled = bool(clip.get("frameEnabled"))
+        elif "frameEnabled" in cfg and cfg.get("frameEnabled") is not None:
+            frame_enabled = bool(cfg.get("frameEnabled"))
+        else:
+            frame_enabled = True
+        frame_color = str(clip.get("frameColor") or cfg.get("frameColor") or DEFAULT_FRAME_COLOR)
+
         subtitle_enabled = bool(clip.get("subtitleEnabled", True))
-        subtitle_style = clip.get("subtitleStyle", "kasual")
-        subtitle_size = clip.get("subtitleSize", "md")
-        subtitle_position = clip.get("subtitlePosition", "bottom")
+        subtitle_style = str(clip.get("subtitleStyle") or "hijau")
+        subtitle_size = str(clip.get("subtitleSize") or "md")
+        subtitle_position = str(clip.get("subtitlePosition") or "bottom")
 
         subtitles = clip.get("customSubtitles")
         if subtitles is None:
             subtitles = build_clip_subtitles(transcript_segs, start_sec, end_sec)
-        # Judul lama yang cuma potongan <=3 kata (mis. "150 kah?") diganti judul otomatis yang bermakna
-        if _title_is_fragment(title):
-            src_text = " ".join(sg.get("text", "") for sg in transcript_segs if (sg.get("start", 0) + sg.get("end", 0)) / 2.0 >= start_sec and (sg.get("start", 0) + sg.get("end", 0)) / 2.0 <= end_sec)
+
+        # Dukung customTitle dari user apa adanya (jangan pernah ditimpa!)
+        custom_title = str(clip.get("customTitle") or cfg.get("customTitle") or "").strip()
+        user_edited_title = bool(clip.get("isCustomTitle", False))
+        if custom_title:
+            title = custom_title
+            user_edited_title = True
+        else:
+            title = str(clip.get("title") or "").strip()
+
+        # Jika bukan judul kustom user dan masih berupa potongan/filler mentah, perbaiki otomatis
+        if not user_edited_title and _title_is_fragment(title):
+            src_text = " ".join(
+                sg.get("text", "")
+                for sg in transcript_segs
+                if (sg.get("start", 0) + sg.get("end", 0)) / 2.0 >= start_sec
+                and (sg.get("start", 0) + sg.get("end", 0)) / 2.0 <= end_sec
+            )
             if not src_text.strip() and isinstance(subtitles, list):
                 src_text = " ".join((x.get("text") or "") for x in subtitles)
             if src_text.strip():
-                new_title = make_hook_title(src_text)
-                log(f"[{clip_id}] Judul '{title}' terlalu pendek, diganti judul otomatis: '{new_title}'")
+                new_title = make_hook_title(src_text, source_title=source_title)
+                log(f"[{clip_id}] Judul '{title}' dibersihkan menjadi hook: '{new_title}'")
                 title = new_title
 
+        # Render Pillow RGBA PNG Overlay (Bingkai Warna + Judul)
+        overlay_path = clips_dir / f"{clip_id}_overlay.png"
+        need_overlay = frame_enabled or (show_title and bool(title.strip()))
+        overlay_metrics = {"titleFormat": title_format, "bottomOccupiedPx": 0, "topOccupiedPx": 0}
+        if need_overlay:
+            _, overlay_metrics = render_clip_overlay_png(
+                out_path=overlay_path,
+                width=out_w,
+                height=out_h,
+                frame_enabled=frame_enabled,
+                frame_color=frame_color,
+                title=title if show_title else "",
+                title_format=title_format,
+                title_bg_color=title_bg_color,
+                title_text_color=title_text_color,
+                title_accent_color=title_accent_color,
+            )
+
         ass_path = clips_dir / f"{clip_id}.ass"
-        need_ass = (show_title and bool(title.strip())) or (subtitle_enabled and len(subtitles) > 0)
+        need_ass = subtitle_enabled and len(subtitles) > 0
         if need_ass:
             generate_ass_file(
                 ass_path=ass_path,
@@ -2053,26 +3076,37 @@ def cmd_render(cfg: dict) -> dict:
                 clip_end=end_sec,
                 title_bg_color=title_bg_color,
                 title_text_color=title_text_color,
+                overlay_metrics=overlay_metrics,
             )
 
         target_ar = out_w / float(out_h)
         in_ar = in_w / float(max(1, in_h))
 
         tracking_stats = {"mode": face_focus}
+        shots_for_thumb = None
+        overlay_idx = 1 if need_overlay else None
+        sub_filter = build_subtitles_filter(ass_path) if need_ass else ""
+
         if face_focus == "blur_bg":
-            # Blurred zoomed background + crisp centered foreground
-            ass_part = f",ass='{ffmpeg_escape_path(ass_path)}'" if need_ass else ""
-            vf = (
-                f"[0:v]split=2[bg][fg];"
-                f"[bg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},boxblur=24:4[bgb];"
-                f"[fg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fgb];"
-                f"[bgb][fgb]overlay=(W-w)/2:(H-h)/2,setsar=1{ass_part}[vout]"
-            )
+            parts = [
+                "[0:v]split=2[bg][fg]",
+                f"[bg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},boxblur=24:4[bgb]",
+                f"[fg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fgb]",
+                "[bgb][fgb]overlay=(W-w)/2:(H-h)/2,setsar=1[vbase]",
+            ]
+            last = "[vbase]"
+            if overlay_idx is not None:
+                parts.append(f"{last}[{overlay_idx}:v]overlay=0:0:format=auto[vov]")
+                last = "[vov]"
+            if need_ass:
+                parts.append(f"{last}{sub_filter}[vout]")
+            else:
+                parts.append(f"{last}null[vout]")
+            vf = ";".join(parts)
             use_filter_complex = True
         else:
             use_filter_complex = False
             if in_ar > target_ar + 0.02:
-                # Horizontal crop needed (e.g. 16:9 -> 9:16, 1:1, 4:5)
                 crop_h = in_h
                 crop_w = int(round(in_h * target_ar))
                 crop_w -= crop_w % 2
@@ -2085,9 +3119,12 @@ def cmd_render(cfg: dict) -> dict:
                         source_path, start_sec, end_sec, in_w, in_h,
                         allow_split=ratio in ("9:16", "4:5"),
                     )
+                    shots_for_thumb = shots
                     log(f"[{clip_id}] Shot plan: {tracking_stats.get('plan')}")
                     vf = build_shot_filter_complex(
-                        shots, in_w, in_h, out_w, out_h, crop_w, dur_sec, ass_path if need_ass else None
+                        shots, in_w, in_h, out_w, out_h, crop_w, dur_sec,
+                        ass_path if need_ass else None,
+                        overlay_input_idx=overlay_idx,
                     )
                     use_filter_complex = True
                     crop_filter = None
@@ -2095,7 +3132,6 @@ def cmd_render(cfg: dict) -> dict:
                     x_expr = str(max_x // 2)
                     crop_filter = f"crop={crop_w}:{crop_h}:x='{x_expr}':y=0"
             elif in_ar < target_ar - 0.02:
-                # Vertical crop needed (e.g. 9:16 -> 16:9)
                 crop_w = in_w
                 crop_h = int(round(in_w / target_ar))
                 crop_h -= crop_h % 2
@@ -2106,13 +3142,25 @@ def cmd_render(cfg: dict) -> dict:
                 crop_filter = None
 
             if not use_filter_complex:
-                vf_parts = []
+                base_chain = []
                 if crop_filter:
-                    vf_parts.append(crop_filter)
-                vf_parts.append(f"scale={out_w}:{out_h}:flags=lanczos,setsar=1")
-                if need_ass:
-                    vf_parts.append(f"ass='{ffmpeg_escape_path(ass_path)}'")
-                vf = ",".join(vf_parts)
+                    base_chain.append(crop_filter)
+                base_chain.append(f"scale={out_w}:{out_h}:flags=lanczos,setsar=1")
+                if overlay_idx is not None:
+                    parts = [
+                        f"[0:v]{','.join(base_chain)}[vbase]",
+                        f"[vbase][{overlay_idx}:v]overlay=0:0:format=auto[vov]",
+                    ]
+                    if need_ass:
+                        parts.append(f"[vov]{sub_filter}[vout]")
+                    else:
+                        parts.append("[vov]null[vout]")
+                    vf = ";".join(parts)
+                    use_filter_complex = True
+                else:
+                    if need_ass:
+                        base_chain.append(sub_filter)
+                    vf = ",".join(base_chain)
 
         stamp = int(time.time())
         file_name = f"{clip_id}_{ratio.replace(':', 'x')}_{quality}_{stamp}.mp4"
@@ -2124,6 +3172,9 @@ def cmd_render(cfg: dict) -> dict:
             "-t", f"{dur_sec:.2f}",
             "-i", str(source_path),
         ]
+        if need_overlay:
+            cmd += ["-i", str(overlay_path)]
+
         if use_filter_complex:
             cmd += ["-filter_complex", vf, "-map", "[vout]"]
             if vinfo["hasAudio"]:
@@ -2142,7 +3193,7 @@ def cmd_render(cfg: dict) -> dict:
             str(out_path),
         ]
 
-        log(f"[{clip_id}] Merender {out_w}x{out_h} ({ratio} {quality}, focus={face_focus})...")
+        log(f"[{clip_id}] Merender {out_w}x{out_h} ({ratio} {quality}, focus={face_focus}, title={title_format}, frame={frame_enabled})...")
         emit_progress(clip_pct(0.40), f"Klip {idx}/{total_clips}: merender {out_w}x{out_h} (0%)...")
         enc_state = {"last": 0.0}
 
@@ -2158,12 +3209,35 @@ def cmd_render(cfg: dict) -> dict:
             err_tail = (err_text or "")[-600:]
             raise RuntimeError(f"FFmpeg gagal merender {clip_id}: {err_tail}")
 
+        # Buat thumbnail JPG (frame terbaik + bingkai warna jika aktif, tanpa teks tambahan pada bingkai)
+        thumb_name = f"{clip_id}_thumb.jpg"
+        thumb_path = clips_dir / thumb_name
+        has_thumb = False
+        try:
+            has_thumb = generate_clip_thumbnail(
+                source_path=source_path,
+                thumb_path=thumb_path,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                out_w=out_w,
+                out_h=out_h,
+                face_focus=face_focus,
+                shots=shots_for_thumb,
+                frame_enabled=frame_enabled,
+                frame_color=frame_color,
+            )
+        except Exception as te:
+            log(f"[{clip_id}] Gagal membuat thumbnail ({te})")
+
         out_info = ffprobe_info(str(out_path))
-        rendered.append({
+        clip_res = {
             "id": clip_id,
             "fileName": file_name,
             "filePath": str(out_path),
             "title": title,
+            "titleFormat": title_format,
+            "frameEnabled": frame_enabled,
+            "frameColor": frame_color,
             "startSec": start_sec,
             "endSec": end_sec,
             "durationSec": out_info["duration"],
@@ -2175,7 +3249,10 @@ def cmd_render(cfg: dict) -> dict:
             "faceFocus": face_focus,
             "subtitleStyle": subtitle_style if subtitle_enabled else "off",
             "tracking": tracking_stats,
-        })
+        }
+        if has_thumb:
+            clip_res["thumbnailFileName"] = thumb_name
+        rendered.append(clip_res)
         emit_progress(clip_pct(1.0) if idx < total_clips else 99, f"Klip {idx}/{total_clips} selesai dirender.")
 
     if cfg.get("deleteSourceAfter", False):
@@ -2198,9 +3275,31 @@ def main():
 
     p_rn = sub.add_parser("render")
     p_rn.add_argument("--config", required=True)
+    p_rn.add_argument("--title-format", dest="title_format", choices=list(VALID_TITLE_FORMATS), default=None)
+    p_rn.add_argument("--title-bg-color", dest="title_bg_color", default=None)
+    p_rn.add_argument("--title-text-color", dest="title_text_color", default=None)
+    p_rn.add_argument("--title-accent-color", dest="title_accent_color", default=None)
+    p_rn.add_argument("--custom-title", dest="custom_title", default=None)
+    p_rn.add_argument("--frame-enabled", dest="frame_enabled", default=None)
+    p_rn.add_argument("--frame-color", dest="frame_color", default=None)
 
     args = parser.parse_args()
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    if args.cmd == "render":
+        if args.title_format is not None:
+            cfg.setdefault("titleFormat", args.title_format)
+        if args.title_bg_color is not None:
+            cfg.setdefault("titleBgColor", args.title_bg_color)
+        if args.title_text_color is not None:
+            cfg.setdefault("titleTextColor", args.title_text_color)
+        if args.title_accent_color is not None:
+            cfg.setdefault("titleAccentColor", args.title_accent_color)
+        if args.custom_title is not None:
+            cfg.setdefault("customTitle", args.custom_title)
+        if args.frame_enabled is not None:
+            cfg.setdefault("frameEnabled", str(args.frame_enabled).strip().lower() not in ("0", "false", "no", "off"))
+        if args.frame_color is not None:
+            cfg.setdefault("frameColor", args.frame_color)
     try:
         if args.cmd == "analyze":
             res = cmd_analyze(cfg)

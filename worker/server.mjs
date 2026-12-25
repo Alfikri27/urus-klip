@@ -335,11 +335,48 @@ function applyProgress(job, pct, stage) {
   }
 }
 
+const VALID_TITLE_FORMATS = new Set(["bottom_white_card", "top_quote", "none"]);
+
+function normalizeRenderClip(clip) {
+  const c = clip && typeof clip === "object" ? { ...clip } : {};
+  const rawShow =
+    c.showTitleOverlay !== undefined && c.showTitleOverlay !== null
+      ? Boolean(c.showTitleOverlay)
+      : c.showTitle !== undefined && c.showTitle !== null
+        ? Boolean(c.showTitle)
+        : true;
+  let titleFormat = typeof c.titleFormat === "string" && VALID_TITLE_FORMATS.has(c.titleFormat)
+    ? c.titleFormat
+    : rawShow
+      ? "bottom_white_card"
+      : "none";
+  if (rawShow === false && !c.titleFormat) {
+    titleFormat = "none";
+  }
+  const showTitle = titleFormat !== "none";
+  const defaultAccent = titleFormat === "top_quote" ? "#FFD600" : "#C81E1E";
+  return {
+    ...c,
+    showTitle,
+    showTitleOverlay: showTitle,
+    titleFormat,
+    titleBgColor: c.titleBgColor || "#FFFFFF",
+    titleTextColor: c.titleTextColor || "#111111",
+    titleAccentColor: c.titleAccentColor || defaultAccent,
+    customTitle: typeof c.customTitle === "string" ? c.customTitle : "",
+    frameEnabled: c.frameEnabled !== undefined && c.frameEnabled !== null ? Boolean(c.frameEnabled) : true,
+    frameColor: c.frameColor || "#047857",
+  };
+}
+
 function formatClipUrls(jobId, clips) {
   return (clips || []).map((c) => ({
     ...c,
     streamUrl: `${PUBLIC_BASE}/api/jobs/${jobId}/clips/${encodeURIComponent(c.fileName)}`,
     downloadUrl: `${PUBLIC_BASE}/api/jobs/${jobId}/clips/${encodeURIComponent(c.fileName)}?download=1`,
+    ...(c.thumbnailFileName
+      ? { thumbnailUrl: `${PUBLIC_BASE}/api/jobs/${jobId}/clips/${encodeURIComponent(c.thumbnailFileName)}` }
+      : {}),
   }));
 }
 
@@ -433,12 +470,14 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
   job.error = null;
   saveJob(job);
 
+  const normalizedClips = clips.map(normalizeRenderClip);
+
   const work = runPythonClipper(
     "render",
     {
       jobDir: path.join(JOBS_DIR, jobId),
       sourcePath: job.sourcePath,
-      clips,
+      clips: normalizedClips,
       deleteSourceAfter: Boolean(deleteSourceAfter),
     },
     (line) => {
@@ -509,8 +548,15 @@ const MCP_TOOLS = [
         ratio: { type: "string", enum: ["9:16", "16:9", "1:1", "4:5"], description: "Rasio klip (default 9:16)" },
         quality: { type: "string", enum: ["480p", "720p", "1080p"], description: "Kualitas video (default 720p)" },
         faceFocus: { type: "string", enum: ["auto", "center", "blur_bg"], description: "Mode fokus pembicara (default auto)" },
-        subtitleStyle: { type: "string", enum: ["kasual", "tegas", "minimal"], description: "Gaya subtitle (default kasual)" },
-        showTitle: { type: "boolean", description: "Tampilkan judul overlay di atas video (default true)" },
+        subtitleStyle: { type: "string", enum: ["hijau", "kasual", "tegas", "minimal"], description: "Gaya subtitle (default hijau)" },
+        showTitle: { type: "boolean", description: "Tampilkan judul overlay di video (default true)" },
+        titleFormat: { type: "string", enum: ["bottom_white_card", "top_quote", "none"], description: "Format judul (default bottom_white_card)" },
+        titleBgColor: { type: "string", description: "Warna latar kotak judul hex (default #FFFFFF)" },
+        titleTextColor: { type: "string", description: "Warna teks utama judul hex (default #111111)" },
+        titleAccentColor: { type: "string", description: "Warna aksen/badge kutip hex (default #C81E1E / #FFD600)" },
+        customTitle: { type: "string", description: "Opsional: teks judul kustom (dukung *kata* untuk aksen)" },
+        frameEnabled: { type: "boolean", description: "Aktifkan bingkai warna gradasi tanpa teks (default true)" },
+        frameColor: { type: "string", description: "Warna bingkai hex (default #047857)" },
         deleteSourceAfter: { type: "boolean", description: "Hapus file sumber mentah setelah render untuk hemat disk (default false)" },
         wait: { type: "boolean", description: "Tunggu sampai render selesai (default true)" },
       },
@@ -609,9 +655,16 @@ async function handleMcpCall(body) {
             startSec: h ? h.startSec : 0,
             endSec: h ? h.endSec : 60,
             title: h ? h.title : "Klip Utama",
+            customTitle: args.customTitle || "",
             showTitle: args.showTitle !== false,
+            titleFormat: args.titleFormat || (args.showTitle === false ? "none" : "bottom_white_card"),
+            titleBgColor: args.titleBgColor || "#FFFFFF",
+            titleTextColor: args.titleTextColor || "#111111",
+            titleAccentColor: args.titleAccentColor,
+            frameEnabled: args.frameEnabled !== false,
+            frameColor: args.frameColor || "#047857",
             subtitleEnabled: true,
-            subtitleStyle: args.subtitleStyle || "kasual",
+            subtitleStyle: args.subtitleStyle || "hijau",
             customSubtitles: h ? h.subtitles : undefined,
             ratio: args.ratio || "9:16",
             quality: args.quality || "720p",
@@ -905,8 +958,17 @@ const server = http.createServer(async (req, res) => {
       const stat = fs.statSync(filePath);
       const total = stat.size;
       const isDownload = urlObj.searchParams.get("download") === "1";
+      const ext = path.extname(fileName).toLowerCase();
+      const contentType =
+        ext === ".jpg" || ext === ".jpeg"
+          ? "image/jpeg"
+          : ext === ".png"
+            ? "image/png"
+            : ext === ".webp"
+              ? "image/webp"
+              : "video/mp4";
       const headers = {
-        "Content-Type": "video/mp4",
+        "Content-Type": contentType,
         "Accept-Ranges": "bytes",
       };
       if (isDownload) {
