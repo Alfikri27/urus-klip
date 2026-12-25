@@ -57,6 +57,15 @@ DEFAULT_ACCENT_COLORS = {
     "none": "#C81E1E",
 }
 
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_GEMINI_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-flash-latest",
+)
+FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_API_URL_TEMPLATE = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
 
 def find_font_path(candidates: list[str]) -> Path:
     for name in candidates:
@@ -1438,11 +1447,13 @@ def _detect_available_llm_provider() -> dict | None:
             return {"kind": "openai_compat", "url": url, "api_key": key, "model": default_model}
     gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
     if gemini_key:
+        gemini_model = (os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+        safe_model = re.sub(r"[^a-zA-Z0-9._-]", "", gemini_model) or DEFAULT_GEMINI_MODEL
         return {
             "kind": "gemini",
-            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+            "url": GEMINI_API_URL_TEMPLATE.format(model=safe_model),
             "api_key": gemini_key,
-            "model": "gemini-2.0-flash",
+            "model": safe_model,
         }
     return None
 
@@ -1452,6 +1463,9 @@ def _try_llm_hook_title(text: str, source_title: str = "") -> str | None:
     Opsional: gunakan LLM bila endpoint/key sudah tersedia di environment.
     Jika tidak tersedia atau gagal, selalu return None tanpa error dan tanpa memanggil layanan luar.
     """
+    env_enabled = (os.environ.get("URUS_KLIP_AI_ENABLED") or "").strip().lower()
+    if env_enabled in ("0", "false", "no", "off"):
+        return None
     prov = _detect_available_llm_provider()
     if not prov:
         return None
@@ -2508,6 +2522,461 @@ def group_words_for_display(words: list, max_words: int = 4, max_chars: int = 22
     return groups
 
 
+def _parse_bool_flag(val, default: bool = True) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    s = str(val).strip().lower()
+    if s in ("1", "true", "yes", "on"):
+        return True
+    if s in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def compress_transcript_for_ai(segments: list, max_chars: int = 24000) -> str:
+    """
+    Bersihkan transkrip dari tag non-ucapan ([Tertawa], [Musik], dll.) dan kompres
+    menjadi baris segmen ber-timestamp ringkas '[12-28s] teks...' yang hemat token
+    dan tidak melebihi batas karakter aman max_chars.
+    """
+    clean_segs = sanitize_transcript_segments(segments or [])
+    if not clean_segs:
+        return ""
+
+    max_chars = max(200, int(max_chars or 24000))
+    lines: list[str] = []
+    cur_start: float | None = None
+    cur_end: float = 0.0
+    cur_texts: list[str] = []
+    cur_len = 0
+
+    def flush():
+        nonlocal cur_start, cur_end, cur_texts, cur_len
+        if cur_start is None or not cur_texts:
+            return
+        body = re.sub(r"\s+", " ", " ".join(cur_texts)).strip()
+        if body:
+            s_i = max(0, int(round(cur_start)))
+            e_i = max(s_i, int(round(cur_end)))
+            lines.append(f"[{s_i}-{e_i}s] {body}")
+        cur_start = None
+        cur_end = 0.0
+        cur_texts = []
+        cur_len = 0
+
+    for seg in clean_segs:
+        txt = strip_non_speech_tags(seg.get("text") or "")
+        if not txt:
+            continue
+        st = max(0.0, float(seg.get("start", 0.0)))
+        en = max(st, float(seg.get("end", st)))
+        if cur_start is None:
+            cur_start = st
+            cur_end = en
+            cur_texts = [txt]
+            cur_len = len(txt)
+            continue
+        gap = st - cur_end
+        new_span = en - cur_start
+        if gap > 2.0 or new_span > 18.0 or (cur_len + 1 + len(txt)) > 240:
+            flush()
+            cur_start = st
+            cur_end = en
+            cur_texts = [txt]
+            cur_len = len(txt)
+        else:
+            cur_end = max(cur_end, en)
+            cur_texts.append(txt)
+            cur_len += 1 + len(txt)
+    flush()
+
+    if not lines:
+        return ""
+
+    full = "\n".join(lines)
+    if len(full) <= max_chars:
+        return full
+
+    # Sampel merata di sepanjang timeline video agar bagian awal-tengah-akhir tetap terwakili
+    selected_indices: list[int] = []
+    n = len(lines)
+    avg_len = max(1.0, len(full) / float(n))
+    est_keep = max(1, min(n, int(max_chars / avg_len)))
+    if est_keep >= n:
+        selected_indices = list(range(n))
+    elif est_keep == 1:
+        selected_indices = [0]
+    else:
+        step = (n - 1) / float(est_keep - 1)
+        seen = set()
+        for k in range(est_keep):
+            idx = min(n - 1, int(round(k * step)))
+            if idx not in seen:
+                seen.add(idx)
+                selected_indices.append(idx)
+
+    out_lines: list[str] = []
+    total = 0
+    for idx in selected_indices:
+        ln = lines[idx]
+        add = len(ln) + (1 if out_lines else 0)
+        if total + add > max_chars:
+            rem = max_chars - total - (1 if out_lines else 0)
+            if rem >= 24:
+                out_lines.append(ln[: rem - 3].rstrip() + "...")
+            break
+        out_lines.append(ln)
+        total += add
+
+    return "\n".join(out_lines)[:max_chars]
+
+
+def _parse_gemini_json(raw_text: str):
+    """Parse JSON dari respons Gemini secara aman, termasuk membersihkan markdown code fence."""
+    s = (raw_text or "").strip()
+    if not s:
+        return None
+    # Bersihkan markdown fence ```json ... ``` atau ``` ... ```
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", s, flags=re.IGNORECASE)
+    if fence:
+        s = fence.group(1).strip()
+    try:
+        return json.loads(s)
+    except Exception:
+        pass
+    # Coba ambil blok JSON terluar { ... } atau [ ... ]
+    for open_ch, close_ch in (("{", "}"), ("[", "]")):
+        i0 = s.find(open_ch)
+        i1 = s.rfind(close_ch)
+        if i0 != -1 and i1 > i0:
+            try:
+                return json.loads(s[i0 : i1 + 1])
+            except Exception:
+                continue
+    return None
+
+
+def _clean_ai_title(raw_title: str) -> str:
+    """Bersihkan tag non-ucapan dan tanda kutip pembungkus pada judul AI sambil menjaga *kata aksen*."""
+    s = strip_non_speech_tags(raw_title or "")
+    s = re.sub(r"\s+", " ", s).strip()
+    s = s.strip(" \"'“”‘’")
+    # Jika jumlah tanda * ganjil (rusak), hapus * agar tidak tampil mentah
+    if s.count("*") % 2 != 0:
+        s = s.replace("*", "")
+    s = re.sub(r"\*\s+\*", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _validate_gemini_highlights(
+    raw_items,
+    clean_segments: list,
+    video_duration: float,
+    focus_topics: str = "",
+    max_highlights: int = 6,
+    source_title: str = "",
+) -> list:
+    """Validasi ketat output highlight Gemini: clamp waktu, durasi >=8d, filter overlap >65%, rakit subtitle bersih."""
+    if not isinstance(raw_items, list) or not raw_items:
+        return []
+    dur_limit = max(0.0, float(video_duration or 0.0))
+    if dur_limit < 8.0:
+        return []
+
+    topics = [t.strip().lower() for t in re.split(r"[,;\n]+", focus_topics or "") if t.strip()]
+    max_h = max(1, int(max_highlights or 6))
+
+    candidates = []
+    for idx, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            continue
+        try:
+            start_s = float(item.get("startSec"))
+            end_s = float(item.get("endSec"))
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(start_s) and math.isfinite(end_s)):
+            continue
+
+        start_s = max(0.0, min(dur_limit, start_s))
+        end_s = max(0.0, min(dur_limit, end_s))
+        clip_dur = end_s - start_s
+        if clip_dur < 8.0 or clip_dur > dur_limit + 1e-3:
+            continue
+
+        try:
+            raw_score = float(item.get("score", 82))
+            if not math.isfinite(raw_score):
+                raw_score = 82.0
+        except (TypeError, ValueError):
+            raw_score = 82.0
+        score = int(round(max(0.0, min(100.0, raw_score))))
+
+        excerpt_segs = [
+            sg for sg in clean_segments
+            if float(sg.get("end", 0.0)) > start_s and float(sg.get("start", 0.0)) < end_s
+        ]
+        full_excerpt = strip_non_speech_tags(" ".join(str(sg.get("text") or "") for sg in excerpt_segs))
+        excerpt_short = full_excerpt[:220] + ("..." if len(full_excerpt) > 220 else "")
+
+        title = _clean_ai_title(str(item.get("title") or ""))
+        if not title:
+            title = make_hook_title(full_excerpt, source_title=source_title, use_llm=False)
+
+        reason = strip_non_speech_tags(str(item.get("reason") or "")).strip(" \"'“”‘’")
+        if not reason:
+            reason = "Momen menarik pilihan AI Gemini"
+        reason = reason[:140]
+
+        low_ex = full_excerpt.lower()
+        matched = []
+        for tp in topics:
+            if tp in low_ex:
+                matched.append(tp)
+            else:
+                tp_words = [w for w in tp.split() if len(w) >= 3]
+                if tp_words and all(w in low_ex for w in tp_words):
+                    matched.append(tp)
+
+        candidates.append({
+            "origIdx": idx,
+            "startSec": round(start_s, 2),
+            "endSec": round(end_s, 2),
+            "durationSec": round(clip_dur, 2),
+            "score": score,
+            "title": title,
+            "reason": reason,
+            "matchedTopics": matched,
+            "excerpt": excerpt_short,
+        })
+
+    if not candidates:
+        return []
+
+    # Urutkan skor tertinggi dulu (stabil untuk skor sama) lalu buang yang tumpang tindih >65%
+    candidates.sort(key=lambda c: (-c["score"], c["origIdx"]))
+    selected = []
+    for cand in candidates:
+        if len(selected) >= max_h:
+            break
+        overlaps = False
+        for s in selected:
+            inter = max(0.0, min(cand["endSec"], s["endSec"]) - max(cand["startSec"], s["startSec"]))
+            min_len = min(cand["durationSec"], s["durationSec"])
+            if min_len > 0 and (inter / min_len) > 0.65:
+                overlaps = True
+                break
+        if not overlaps:
+            selected.append(cand)
+
+    highlights = []
+    for idx, c in enumerate(selected, start=1):
+        highlights.append({
+            "id": f"clip-{idx}",
+            "title": c["title"],
+            "reason": c["reason"],
+            "score": c["score"],
+            "startSec": c["startSec"],
+            "endSec": c["endSec"],
+            "durationSec": c["durationSec"],
+            "matchedTopics": c["matchedTopics"],
+            "excerpt": c["excerpt"],
+            "subtitles": build_clip_subtitles(clean_segments, c["startSec"], c["endSec"]),
+        })
+    return highlights
+
+
+def _call_gemini_generate_content(prompt: str, api_key: str, model: str, timeout: int = 45) -> str:
+    """Panggil REST API Gemini dengan header x-goog-api-key (tidak pernah menaruh key di URL)."""
+    import urllib.request
+
+    safe_model = re.sub(r"[^a-zA-Z0-9._-]", "", str(model or DEFAULT_GEMINI_MODEL)) or DEFAULT_GEMINI_MODEL
+    url = GEMINI_API_URL_TEMPLATE.format(model=safe_model)
+    payload = json.dumps({
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "temperature": 0.4,
+        },
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body_raw = resp.read().decode("utf-8", errors="replace")
+    data = json.loads(body_raw)
+    candidates = data.get("candidates") or []
+    if not candidates:
+        raise ValueError("Respons Gemini tidak memiliki candidates")
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    text_chunks = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
+    out = "\n".join(text_chunks).strip()
+    if not out:
+        raise ValueError("Respons Gemini kosong")
+    return out
+
+
+def analyze_highlights_with_gemini(
+    segments: list,
+    video_duration: float,
+    focus_topics: str = "",
+    target_duration: int = 60,
+    max_highlights: int = 6,
+    source_title: str = "",
+    api_key: str | None = None,
+    model: str | None = None,
+    timeout: int = 45,
+) -> list | None:
+    """
+    Analisis highlight + judul hook editorial dalam 1 panggilan REST API Gemini (hemat token).
+    Fallback otomatis berurutan ke gemini-3.5-flash-lite, gemini-3.5-flash, dan gemini-flash-latest
+    bila model utama error/404.
+    Return daftar highlights tervalidasi atau None agar pemanggil bisa fallback mulus ke mode lokal.
+    """
+    import urllib.error
+
+    key = (api_key if api_key is not None else os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not key:
+        return None
+
+    clean_segments = sanitize_transcript_segments(segments or [])
+    if not clean_segments:
+        return None
+
+    compact_transcript = compress_transcript_for_ai(clean_segments, max_chars=24000)
+    if not compact_transcript:
+        return None
+
+    dur_sec = max(0.0, float(video_duration or 0.0))
+    if dur_sec <= 0.0:
+        dur_sec = max(float(s.get("end", 0.0)) for s in clean_segments)
+    target_dur = max(15, min(300, int(target_duration or 60)))
+    max_h = max(1, min(15, int(max_highlights or 6)))
+    clean_src_title = strip_non_speech_tags(source_title or "")[:160]
+    clean_topics = strip_non_speech_tags(focus_topics or "")[:200]
+
+    topic_line = f"Fokus topik/kata kunci prioritas: {clean_topics}\n" if clean_topics else ""
+    prompt = (
+        "Kamu adalah editor video pendek (Reels/TikTok/Shorts) profesional berbahasa Indonesia.\n"
+        "Analisis transkrip ber-timestamp berikut dan pilih momen paling viral, bernilai, dan utuh.\n"
+        f"Judul video sumber: {clean_src_title or '(tidak diketahui)'}\n"
+        f"Durasi total video: {round(dur_sec, 1)} detik\n"
+        f"{topic_line}"
+        f"Target durasi per klip: sekitar {target_dur} detik (minimal 8 detik, ikuti batas kalimat alami)\n"
+        f"Jumlah maksimal highlight: {max_h}\n\n"
+        "Kembalikan HANYA JSON valid dengan skema persis berikut:\n"
+        '{ "highlights": [ { "startSec": number, "endSec": number, "score": number, "reason": string, "title": string } ] }\n\n'
+        "Aturan ketat:\n"
+        f"- Maksimal {max_h} momen terbaik, tidak saling tumpang tindih, startSec & endSec di dalam rentang 0 sampai {round(dur_sec, 1)}.\n"
+        "- score: angka 0 sampai 100.\n"
+        "- reason: alasan singkat 4-8 kata Bahasa Indonesia kenapa momen ini menarik.\n"
+        "- title: judul hook editorial 4-8 kata Bahasa Indonesia yang tajam & natural seperti editor manusia, "
+        "BUKAN potongan mentah transkrip atau kata filler, dengan 1-2 frasa poin inti diapit tanda bintang *...* "
+        "untuk warna aksen (contoh: Bahaya Tidur Cuma *2-3 Jam* Sehari atau Pembersihan *Ribuan Polisi* Terkait *Kasus Makar*).\n"
+        "- Jangan masukkan tag non-ucapan seperti [Tertawa], [Musik], (tertawa) di title maupun reason.\n\n"
+        "Transkrip ringkas:\n"
+        f"{compact_transcript}"
+    )
+
+    primary_model = (model if model is not None else os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    models_to_try = []
+    for cand in (primary_model, *FALLBACK_GEMINI_MODELS):
+        if cand and cand not in models_to_try:
+            models_to_try.append(cand)
+
+    for m_idx, mdl in enumerate(models_to_try):
+        try:
+            raw_text = _call_gemini_generate_content(prompt, api_key=key, model=mdl, timeout=timeout)
+            parsed = _parse_gemini_json(raw_text)
+            if isinstance(parsed, dict):
+                raw_items = parsed.get("highlights")
+            elif isinstance(parsed, list):
+                raw_items = parsed
+            else:
+                raw_items = None
+
+            validated = _validate_gemini_highlights(
+                raw_items=raw_items,
+                clean_segments=clean_segments,
+                video_duration=dur_sec,
+                focus_topics=focus_topics,
+                max_highlights=max_h,
+                source_title=clean_src_title,
+            )
+            if validated:
+                log(f"Analisis AI Gemini ({mdl}) berhasil menghasilkan {len(validated)} highlight.")
+                return validated
+            log(f"Respons AI Gemini ({mdl}) tidak berisi highlight valid.")
+        except urllib.error.HTTPError as e:
+            log(f"AI Gemini ({mdl}) gagal (HTTP {e.code}).")
+        except Exception as e:
+            err_name = type(e).__name__
+            log(f"AI Gemini ({mdl}) gagal ({err_name}).")
+        if m_idx + 1 < len(models_to_try):
+            log(f"Mencoba model cadangan Gemini ({models_to_try[m_idx + 1]})...")
+
+    return None
+
+
+def analyze_highlights(
+    segments: list,
+    video_duration: float,
+    focus_topics: str = "",
+    target_duration: int = 60,
+    max_highlights: int = 6,
+    source_title: str = "",
+    ai_enabled: bool | None = None,
+    api_key: str | None = None,
+    model: str | None = None,
+) -> tuple[list, str]:
+    """
+    Orkestrasi deteksi highlight: pakai AI Gemini jika aktif & key tersedia,
+    dan fallback mulus ke heuristik lokal tanpa pernah gagal.
+    Return (highlights, analysis_source) dengan analysis_source in ('gemini', 'local').
+    """
+    if ai_enabled is None:
+        use_ai = _parse_bool_flag(os.environ.get("URUS_KLIP_AI_ENABLED"), default=True)
+    else:
+        use_ai = _parse_bool_flag(ai_enabled, default=True)
+
+    key = (api_key if api_key is not None else os.environ.get("GEMINI_API_KEY") or "").strip()
+    if use_ai and key:
+        ai_highlights = analyze_highlights_with_gemini(
+            segments=segments,
+            video_duration=video_duration,
+            focus_topics=focus_topics,
+            target_duration=target_duration,
+            max_highlights=max_highlights,
+            source_title=source_title,
+            api_key=key,
+            model=model,
+        )
+        if ai_highlights:
+            return ai_highlights, "gemini"
+        log("Fallback ke analisis heuristik lokal.")
+
+    local_highlights = detect_highlights(
+        segments=segments,
+        video_duration=video_duration,
+        focus_topics=focus_topics,
+        target_duration=target_duration,
+        max_highlights=max_highlights,
+        source_title=source_title,
+        use_llm=False,
+    )
+    return local_highlights, "local"
+
+
 def detect_highlights(
     segments: list,
     video_duration: float,
@@ -2515,6 +2984,7 @@ def detect_highlights(
     target_duration: int = 60,
     max_highlights: int = 6,
     source_title: str = "",
+    use_llm: bool = False,
 ) -> list:
     segments = sanitize_transcript_segments(segments)
     topics = [t.strip().lower() for t in re.split(r"[,;\n]+", focus_topics or "") if t.strip()]
@@ -2697,7 +3167,7 @@ def detect_highlights(
             norm = min(99, max(norm, 90))
         highlights.append({
             "id": f"clip-{idx}",
-            "title": make_hook_title(c["text"], source_title=source_title),
+            "title": make_hook_title(c["text"], source_title=source_title, use_llm=use_llm),
             "reason": " • ".join(dict.fromkeys(c["reasons"]))[:120],
             "score": norm,
             "startSec": c["startSec"],
@@ -3428,13 +3898,15 @@ def cmd_analyze(cfg: dict) -> dict:
     transcript["segments"] = sanitize_transcript_segments(transcript.get("segments") or [])
 
     emit_progress(92, "Menganalisis poin penting & rekomendasi klip...")
-    highlights = detect_highlights(
+    cfg_ai_enabled = cfg.get("aiEnabled") if "aiEnabled" in cfg else None
+    highlights, analysis_source = analyze_highlights(
         transcript["segments"],
         video_duration=vinfo["duration"],
         focus_topics=cfg.get("focusTopics", ""),
         target_duration=int(cfg.get("targetDuration", 60)),
         max_highlights=int(cfg.get("maxHighlights", 6)),
         source_title=str(meta.get("title") or ""),
+        ai_enabled=cfg_ai_enabled,
     )
 
     (job_dir / "transcript.json").write_text(
@@ -3445,6 +3917,7 @@ def cmd_analyze(cfg: dict) -> dict:
         "ok": True,
         "sourcePath": str(source_path),
         "sourceType": source_type,
+        "analysisSource": analysis_source,
         "meta": {
             **meta,
             "duration": vinfo["duration"],
@@ -3455,6 +3928,7 @@ def cmd_analyze(cfg: dict) -> dict:
             "sizeBytes": vinfo["sizeBytes"],
             "language": transcript["language"],
             "transcriptSource": transcript.get("source", "whisper"),
+            "analysisSource": analysis_source,
         },
         "focusTopics": cfg.get("focusTopics", ""),
         "targetDuration": int(cfg.get("targetDuration", 60)),
@@ -3866,6 +4340,7 @@ def main():
 
     p_an = sub.add_parser("analyze")
     p_an.add_argument("--config", required=True)
+    p_an.add_argument("--ai-enabled", dest="ai_enabled", default=None)
 
     p_rn = sub.add_parser("render")
     p_rn.add_argument("--config", required=True)
@@ -3880,6 +4355,9 @@ def main():
 
     args = parser.parse_args()
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    if args.cmd == "analyze":
+        if args.ai_enabled is not None:
+            cfg["aiEnabled"] = _parse_bool_flag(args.ai_enabled, default=True)
     if args.cmd == "render":
         if args.title_format is not None:
             cfg.setdefault("titleFormat", args.title_format)

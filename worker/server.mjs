@@ -2,7 +2,10 @@
 /**
  * Urus Klip — Worker HTTP API + MCP Server (port 3891)
  * Endpoints:
- *   GET    /health
+ *   GET    /health  (alias: /api/health)
+ *   GET    /api/settings
+ *   POST   /api/settings  (alias: POST /api/ai-key)
+ *   DELETE /api/ai-key
  *   GET    /api/cookies/status
  *   POST   /api/cookies
  *   DELETE /api/cookies
@@ -30,6 +33,14 @@ const PYTHON_EXE = path.join(ROOT_DIR, "engine", ".venv", "Scripts", "python.exe
 const CLIPPER_PY = path.join(ROOT_DIR, "engine", "clipper.py");
 const JOBS_DIR = path.join(ROOT_DIR, "worker", "jobs");
 const COOKIES_PATH = "C:\\kerja\\urus-potong\\secrets\\youtube-cookies.txt";
+const GEMINI_ENV_PATH = path.join(ROOT_DIR, "secrets", "gemini.env");
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const ALLOWED_GEMINI_MODELS = new Set([
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-flash-latest",
+  "gemini-flash-lite-latest",
+]);
 const MAX_JOB_AGE_MS = 24 * 60 * 60 * 1000;
 
 fs.mkdirSync(JOBS_DIR, { recursive: true });
@@ -81,6 +92,157 @@ function cleanupOldJobs() {
 
 loadExistingJobs();
 setInterval(cleanupOldJobs, 60 * 60 * 1000).unref();
+
+// --- Gemini AI Secret Storage Helpers (NEVER return or log raw GEMINI_API_KEY) ---
+function parseOptionalBool(val) {
+  if (val === undefined || val === null || val === "") return undefined;
+  if (typeof val === "boolean") return val;
+  const s = String(val).trim().toLowerCase();
+  if (s === "true" || s === "1" || s === "yes" || s === "on") return true;
+  if (s === "false" || s === "0" || s === "no" || s === "off") return false;
+  return undefined;
+}
+
+function readGeminiEnvFile() {
+  const out = {};
+  if (!fs.existsSync(GEMINI_ENV_PATH)) return out;
+  try {
+    const raw = fs.readFileSync(GEMINI_ENV_PATH, "utf-8");
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      const k = trimmed.slice(0, eq).trim();
+      let v = trimmed.slice(eq + 1).trim();
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+        v = v.slice(1, -1);
+      }
+      out[k] = v;
+    }
+  } catch {
+    // ignore corrupt env file
+  }
+  return out;
+}
+
+function validateEnvValueNoInjection(val, fieldName) {
+  const s = String(val ?? "");
+  if (/[\r\n\0]/.test(s)) {
+    throw new Error(`Nilai ${fieldName} tidak valid (tidak boleh mengandung baris baru atau karakter kontrol).`);
+  }
+  return s.trim();
+}
+
+function validateGeminiModel(model) {
+  const m = validateEnvValueNoInjection(model, "aiModel");
+  if (!m) return DEFAULT_GEMINI_MODEL;
+  if (ALLOWED_GEMINI_MODELS.has(m)) return m;
+  if (!/^[a-zA-Z0-9._-]{2,80}$/.test(m)) {
+    throw new Error("Nama model Gemini tidak valid.");
+  }
+  return m;
+}
+
+function getGeminiConfigInternal() {
+  const fileCfg = readGeminiEnvFile();
+  const envKey = String(process.env.GEMINI_API_KEY || "").trim();
+  const fileKey = String(fileCfg.GEMINI_API_KEY || "").trim();
+  const apiKey = envKey || fileKey;
+  const hasGeminiKey = Boolean(apiKey);
+
+  const rawModel = String(fileCfg.GEMINI_MODEL || process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+  const aiModel =
+    ALLOWED_GEMINI_MODELS.has(rawModel) || /^[a-zA-Z0-9._-]{2,80}$/.test(rawModel)
+      ? rawModel
+      : DEFAULT_GEMINI_MODEL;
+
+  const fileEnabled = parseOptionalBool(fileCfg.AI_ENABLED);
+  const envEnabled = parseOptionalBool(process.env.URUS_KLIP_AI_ENABLED);
+  const prefEnabled = fileEnabled !== undefined ? fileEnabled : envEnabled !== undefined ? envEnabled : true;
+  const aiEnabled = hasGeminiKey && prefEnabled;
+
+  return {
+    apiKey,
+    hasGeminiKey,
+    aiModel,
+    aiEnabled,
+    prefEnabled,
+  };
+}
+
+function getAiSettingsStatus() {
+  const cfg = getGeminiConfigInternal();
+  return {
+    ok: true,
+    aiEnabled: cfg.aiEnabled,
+    hasGeminiKey: cfg.hasGeminiKey,
+    aiModel: cfg.aiModel,
+    aiProvider: "gemini",
+  };
+}
+
+function writeGeminiEnvFile({ apiKey, aiModel, aiEnabled }) {
+  const safeModel = validateGeminiModel(aiModel || DEFAULT_GEMINI_MODEL);
+  const safeKey = apiKey ? validateEnvValueNoInjection(apiKey, "geminiApiKey") : "";
+  const lines = [];
+  if (safeKey) {
+    lines.push(`GEMINI_API_KEY=${safeKey}`);
+  }
+  lines.push(`GEMINI_MODEL=${safeModel}`);
+  lines.push(`AI_ENABLED=${aiEnabled ? "true" : "false"}`);
+
+  fs.mkdirSync(path.dirname(GEMINI_ENV_PATH), { recursive: true });
+  fs.writeFileSync(GEMINI_ENV_PATH, lines.join("\n") + "\n", { encoding: "utf-8", mode: 0o600 });
+}
+
+function updateGeminiSettings(payload = {}) {
+  const currentFile = readGeminiEnvFile();
+  const currentCfg = getGeminiConfigInternal();
+
+  let nextKey = String(currentFile.GEMINI_API_KEY || "").trim();
+  let nextModel = currentCfg.aiModel;
+  let nextPrefEnabled = currentCfg.prefEnabled;
+
+  if (payload.aiModel !== undefined && payload.aiModel !== null && String(payload.aiModel).trim() !== "") {
+    nextModel = validateGeminiModel(payload.aiModel);
+  }
+
+  if (payload.deleteKey === true) {
+    nextKey = "";
+    nextPrefEnabled = false;
+  } else if (payload.geminiApiKey !== undefined && payload.geminiApiKey !== null) {
+    const cleanedKey = validateEnvValueNoInjection(payload.geminiApiKey, "geminiApiKey");
+    if (cleanedKey) {
+      if (cleanedKey.length < 10 || /\s/.test(cleanedKey)) {
+        throw new Error("Format Gemini API Key tidak valid.");
+      }
+      nextKey = cleanedKey;
+      if (payload.aiEnabled === undefined) {
+        nextPrefEnabled = true;
+      }
+    }
+  }
+
+  const reqEnabled = parseOptionalBool(payload.aiEnabled);
+  if (reqEnabled !== undefined) {
+    nextPrefEnabled = reqEnabled;
+  }
+
+  writeGeminiEnvFile({
+    apiKey: nextKey,
+    aiModel: nextModel,
+    aiEnabled: nextPrefEnabled,
+  });
+
+  return getAiSettingsStatus();
+}
+
+function scrubSecretText(text, secret) {
+  const s = String(text ?? "");
+  if (!secret || secret.length < 6) return s;
+  return s.split(secret).join("[REDACTED]");
+}
 
 // --- Cookies helpers (NEVER return raw cookie values) ---
 function getCookiesStatus() {
@@ -267,13 +429,15 @@ async function parseMultipartUpload(req, jobDir) {
   return { fields, uploadedFile, originalName };
 }
 
-function runPythonClipper(subcmd, cfgObj, onLog, onProgress) {
+function runPythonClipper(subcmd, cfgObj, onLog, onProgress, extraEnv = null, secretToScrub = "") {
   return new Promise((resolve, reject) => {
     const cfgPath = path.join(cfgObj.jobDir, `${subcmd}-${Date.now()}.json`);
     fs.writeFileSync(cfgPath, JSON.stringify(cfgObj, null, 2), "utf-8");
 
+    const childEnv = extraEnv ? { ...process.env, ...extraEnv } : process.env;
     const child = spawn(PYTHON_EXE, [CLIPPER_PY, subcmd, "--config", cfgPath], {
       cwd: path.join(ROOT_DIR, "engine"),
+      env: childEnv,
       windowsHide: true,
     });
 
@@ -284,7 +448,7 @@ function runPythonClipper(subcmd, cfgObj, onLog, onProgress) {
     });
     let errBuf = "";
     const handleErrLine = (line) => {
-      const t = line.trim();
+      const t = scrubSecretText(line.trim(), secretToScrub);
       if (!t) return;
       const pm = t.match(/^PROGRESS\|(\d+(?:\.\d+)?)\|(.*)$/);
       if (pm) {
@@ -294,7 +458,7 @@ function runPythonClipper(subcmd, cfgObj, onLog, onProgress) {
       if (onLog) onLog(t);
     };
     child.stderr.on("data", (d) => {
-      const s = d.toString("utf-8");
+      const s = scrubSecretText(d.toString("utf-8"), secretToScrub);
       stderr += s;
       errBuf += s;
       const parts = errBuf.split(/\r?\n/);
@@ -305,15 +469,15 @@ function runPythonClipper(subcmd, cfgObj, onLog, onProgress) {
       if (errBuf) handleErrLine(errBuf);
       errBuf = "";
     });
-    child.on("error", (err) => reject(err));
+    child.on("error", (err) => reject(new Error(scrubSecretText(err.message || String(err), secretToScrub))));
     child.on("close", (code) => {
       const lastLine = stdout.trim().split(/\r?\n/).pop() || "";
       try {
         const parsed = JSON.parse(lastLine);
         if (code === 0 && parsed.ok) return resolve(parsed);
-        return reject(new Error(parsed.error || stderr.slice(-400) || `Exit code ${code}`));
+        return reject(new Error(scrubSecretText(parsed.error || stderr.slice(-400) || `Exit code ${code}`, secretToScrub)));
       } catch {
-        return reject(new Error(stderr.slice(-500) || stdout.slice(-300) || `Proses gagal (code ${code})`));
+        return reject(new Error(scrubSecretText(stderr.slice(-500) || stdout.slice(-300) || `Proses gagal (code ${code})`, secretToScrub)));
       }
     });
   });
@@ -390,6 +554,10 @@ async function startAnalyzeJob(params, waitSync = false) {
   const jobDir = path.join(JOBS_DIR, jobId);
   fs.mkdirSync(jobDir, { recursive: true });
 
+  const aiCfg = getGeminiConfigInternal();
+  const explicitAiEnabled = parseOptionalBool(params.aiEnabled);
+  const effectiveAiEnabled = explicitAiEnabled !== undefined ? explicitAiEnabled : aiCfg.aiEnabled;
+
   const job = {
     id: jobId,
     status: "analyzing",
@@ -400,6 +568,7 @@ async function startAnalyzeJob(params, waitSync = false) {
     focusTopics: params.focusTopics || "",
     targetDuration: Number(params.targetDuration || 60),
     downloadQuality: params.downloadQuality || "720p",
+    analysisSource: undefined,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     meta: null,
@@ -410,6 +579,12 @@ async function startAnalyzeJob(params, waitSync = false) {
     error: null,
   };
   saveJob(job);
+
+  const aiChildEnv = {
+    GEMINI_API_KEY: aiCfg.apiKey || "",
+    GEMINI_MODEL: aiCfg.aiModel || DEFAULT_GEMINI_MODEL,
+    URUS_KLIP_AI_ENABLED: effectiveAiEnabled ? "true" : "false",
+  };
 
   const work = runPythonClipper(
     "analyze",
@@ -425,6 +600,7 @@ async function startAnalyzeJob(params, waitSync = false) {
       focusTopics: job.focusTopics,
       targetDuration: job.targetDuration,
       maxHighlights: Number(params.maxHighlights || 6),
+      aiEnabled: effectiveAiEnabled,
     },
     (line) => {
       job.stage = line.replace(/^\[urus-klip\]\s*/, "");
@@ -432,14 +608,18 @@ async function startAnalyzeJob(params, waitSync = false) {
       if (job.logs.length > 40) job.logs.shift();
       saveJob(job);
     },
-    (pct, stage) => applyProgress(job, pct, stage)
+    (pct, stage) => applyProgress(job, pct, stage),
+    aiChildEnv,
+    aiCfg.apiKey
   )
     .then((res) => {
+      const analysisSource = res.analysisSource || res.meta?.analysisSource || "local";
       job.status = "ready";
       job.progress = 100;
       job.stage = "Analisis selesai — pilih poin penting untuk dirender";
       job.sourcePath = res.sourcePath;
-      job.meta = res.meta;
+      job.analysisSource = analysisSource;
+      job.meta = res.meta ? { ...res.meta, analysisSource } : { analysisSource };
       job.highlights = res.highlights || [];
       job.transcript = res.transcript || [];
       saveJob(job);
@@ -448,7 +628,7 @@ async function startAnalyzeJob(params, waitSync = false) {
     .catch((err) => {
       job.status = "error";
       job.stage = "Analisis gagal";
-      job.error = err.message || String(err);
+      job.error = scrubSecretText(err.message || String(err), aiCfg.apiKey);
       saveJob(job);
       return job;
     });
@@ -537,6 +717,7 @@ const MCP_TOOLS = [
         focusTopics: { type: "string", description: "Opsional: topik/kata kunci penting dipisah koma, mis. 'tips jualan, modal kecil'" },
         targetDuration: { type: "number", description: "Target durasi klip dalam detik (default 60)" },
         downloadQuality: { type: "string", enum: ["480p", "720p", "1080p"], description: "Resolusi unduh (default 720p)" },
+        aiEnabled: { type: "boolean", description: "Gunakan AI Gemini untuk analisis highlight & judul (default true jika API key tersedia)" },
         wait: { type: "boolean", description: "Tunggu sampai analisis selesai (default true)" },
       },
       required: ["url"],
@@ -630,12 +811,14 @@ async function handleMcpCall(body) {
             focusTopics: args.focusTopics || "",
             targetDuration: args.targetDuration || 60,
             downloadQuality: args.downloadQuality || "720p",
+            aiEnabled: args.aiEnabled,
           },
           wait
         );
         out = {
           jobId: job.id,
           status: job.status,
+          analysisSource: job.analysisSource || job.meta?.analysisSource,
           error: job.error,
           meta: job.meta,
           highlights: (job.highlights || []).map((h) => ({
@@ -692,6 +875,7 @@ async function handleMcpCall(body) {
           id: job.id,
           status: job.status,
           stage: job.stage,
+          analysisSource: job.analysisSource || job.meta?.analysisSource,
           error: job.error,
           meta: job.meta,
           highlightsCount: (job.highlights || []).length,
@@ -752,8 +936,9 @@ const server = http.createServer(async (req, res) => {
   const pathname = urlObj.pathname;
 
   try {
-    // Health
-    if (req.method === "GET" && pathname === "/health") {
+    // Health (GET /health & alias GET /api/health)
+    if (req.method === "GET" && (pathname === "/health" || pathname === "/api/health")) {
+      const ai = getAiSettingsStatus();
       return sendJson(res, 200, {
         ok: true,
         service: "urus-klip-worker",
@@ -761,9 +946,43 @@ const server = http.createServer(async (req, res) => {
         pythonReady: fs.existsSync(PYTHON_EXE),
         clipperReady: fs.existsSync(CLIPPER_PY),
         cookiesConfigured: getCookiesStatus().configured,
+        aiEnabled: ai.aiEnabled,
+        hasGeminiKey: ai.hasGeminiKey,
+        aiModel: ai.aiModel,
+        aiProvider: ai.aiProvider,
         jobsCount: jobs.size,
         timestamp: new Date().toISOString(),
       });
+    }
+
+    // AI Gemini Settings (NEVER returns raw key)
+    if (req.method === "GET" && pathname === "/api/settings") {
+      return sendJson(res, 200, getAiSettingsStatus());
+    }
+    if (req.method === "POST" && (pathname === "/api/settings" || pathname === "/api/ai-key")) {
+      let body;
+      try {
+        body = await readJsonBody(req, 256 * 1024);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || "Body JSON tidak valid." });
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return sendJson(res, 400, { ok: false, error: "Payload pengaturan tidak valid." });
+      }
+      try {
+        const status = updateGeminiSettings(body);
+        return sendJson(res, 200, status);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || "Gagal menyimpan pengaturan AI." });
+      }
+    }
+    if (req.method === "DELETE" && pathname === "/api/ai-key") {
+      try {
+        const status = updateGeminiSettings({ deleteKey: true });
+        return sendJson(res, 200, status);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || "Gagal menghapus key AI." });
+      }
     }
 
     // Cookies YouTube API (synced with Urus Potong)
@@ -803,6 +1022,7 @@ const server = http.createServer(async (req, res) => {
             targetDuration: Number(fields.targetDuration || 60),
             maxHighlights: Number(fields.maxHighlights || 6),
             language: fields.language || "auto",
+            aiEnabled: parseOptionalBool(fields.aiEnabled),
           },
           waitSync
         );
@@ -821,6 +1041,7 @@ const server = http.createServer(async (req, res) => {
             targetDuration: Number(body.targetDuration || 60),
             maxHighlights: Number(body.maxHighlights || 6),
             language: body.language || "auto",
+            aiEnabled: parseOptionalBool(body.aiEnabled),
           },
           waitSync
         );
@@ -853,6 +1074,7 @@ const server = http.createServer(async (req, res) => {
           sourceType: j.sourceType,
           sourceUrl: j.sourceUrl,
           focusTopics: j.focusTopics,
+          analysisSource: j.analysisSource || j.meta?.analysisSource,
           meta: j.meta,
           highlightsCount: (j.highlights || []).length,
           renderedCount: (j.renderedClips || []).length,

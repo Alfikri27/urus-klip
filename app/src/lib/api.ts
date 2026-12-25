@@ -1,4 +1,4 @@
-import type { CookiesStatus, JobRecord, RenderClipPayload, SourceTab } from "./types";
+import type { AiSettingsStatus, CookiesStatus, JobRecord, RenderClipPayload, SourceTab } from "./types";
 
 export const DEFAULT_WORKER_URL = "https://klip-api.sabaksentral.com";
 
@@ -22,9 +22,42 @@ async function parseJson<T>(res: Response): Promise<T> {
   return data as T;
 }
 
-export async function fetchHealth(): Promise<{ ok: boolean; cookiesConfigured?: boolean }> {
+export async function fetchHealth(): Promise<{
+  ok: boolean;
+  cookiesConfigured?: boolean;
+  aiEnabled?: boolean;
+  hasGeminiKey?: boolean;
+  aiModel?: string;
+  aiProvider?: string;
+}> {
   const res = await fetch(`${getWorkerUrl()}/health`, { cache: "no-store" });
   return parseJson(res);
+}
+
+export async function fetchAiSettings(): Promise<AiSettingsStatus> {
+  const res = await fetch(`${getWorkerUrl()}/api/settings`, { cache: "no-store" });
+  return parseJson<AiSettingsStatus>(res);
+}
+
+export interface SaveAiSettingsPayload {
+  geminiApiKey?: string;
+  aiModel?: string;
+  aiEnabled?: boolean;
+  deleteKey?: boolean;
+}
+
+export async function saveAiSettings(payload: SaveAiSettingsPayload): Promise<AiSettingsStatus> {
+  const res = await fetch(`${getWorkerUrl()}/api/settings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseJson<AiSettingsStatus>(res);
+}
+
+export async function deleteAiKey(): Promise<AiSettingsStatus> {
+  const res = await fetch(`${getWorkerUrl()}/api/ai-key`, { method: "DELETE" });
+  return parseJson<AiSettingsStatus>(res);
 }
 
 export async function fetchCookiesStatus(): Promise<CookiesStatus> {
@@ -54,6 +87,7 @@ export interface AnalyzeUrlParams {
   targetDuration: number;
   maxHighlights: number;
   language: string;
+  aiEnabled?: boolean;
 }
 
 export async function analyzeUrl(p: AnalyzeUrlParams): Promise<{ jobId: string; job: JobRecord }> {
@@ -67,7 +101,7 @@ export async function analyzeUrl(p: AnalyzeUrlParams): Promise<{ jobId: string; 
 
 export function analyzeUpload(
   file: File,
-  fields: { focusTopics: string; targetDuration: number; maxHighlights: number; language: string },
+  fields: { focusTopics: string; targetDuration: number; maxHighlights: number; language: string; aiEnabled?: boolean },
   onProgress?: (percent: number) => void,
 ): Promise<{ jobId: string; job: JobRecord }> {
   return new Promise((resolve, reject) => {
@@ -77,6 +111,9 @@ export function analyzeUpload(
     fd.append("targetDuration", String(fields.targetDuration));
     fd.append("maxHighlights", String(fields.maxHighlights));
     fd.append("language", fields.language);
+    if (fields.aiEnabled !== undefined) {
+      fd.append("aiEnabled", fields.aiEnabled ? "true" : "false");
+    }
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${getWorkerUrl()}/api/analyze`);
     xhr.upload.onprogress = (e) => {

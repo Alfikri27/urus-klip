@@ -12,6 +12,8 @@ hasil/
 *.webm
 *.zip
 .env*
+*.env
+secrets/
 
 # uji lokal & berkas sementara
 uji-lokal/

@@ -7,7 +7,16 @@ export type SubtitleSize = "sm" | "md" | "lg";
 export type SubtitlePosition = "bottom" | "middle";
 export type TitleFormat = "bottom_white_card" | "top_quote" | "none";
 export type TitleSize = "small" | "medium" | "large";
+export type AnalysisSource = "gemini" | "local";
 export type JobStatus = "analyzing" | "ready" | "rendering" | "done" | "error" | string;
+
+export interface AiSettingsStatus {
+  ok?: boolean;
+  aiEnabled: boolean;
+  hasGeminiKey: boolean;
+  aiModel: string;
+  aiProvider: "gemini" | string;
+}
 
 export interface SubtitleWord { start: number; end: number; word: string }
 export interface SubtitleLine { start: number; end: number; text: string; words?: SubtitleWord[] }
@@ -42,6 +51,7 @@ export interface JobMeta {
   height?: number;
   language?: string;
   transcriptSource?: string;
+  analysisSource?: AnalysisSource;
   sizeBytes?: number;
 }
 
@@ -85,6 +95,7 @@ export interface JobRecord {
   focusTopics?: string;
   targetDuration?: number;
   downloadQuality?: string;
+  analysisSource?: AnalysisSource;
   createdAt: string;
   updatedAt?: string;
   meta?: JobMeta | null;

@@ -12,6 +12,7 @@ import {
   FileVideo,
   HardDrive,
   History,
+  KeyRound,
   Link2,
   Loader2,
   Moon,
@@ -38,12 +39,15 @@ import {
   analyzeUpload,
   analyzeUrl,
   bulkDeleteJobs,
+  deleteAiKey,
   deleteJob,
+  fetchAiSettings,
   fetchCookiesStatus,
   fetchHealth,
   getJob,
   listJobs,
   renderClips,
+  saveAiSettings,
   zipUrlFor,
 } from "@/lib/api";
 import {
@@ -62,6 +66,7 @@ import {
   statusLabel,
 } from "@/lib/format";
 import type {
+  AiSettingsStatus,
   AppSettings,
   ClipSettings,
   ConfirmDialogConfig,
@@ -131,12 +136,28 @@ function transcriptSourceLabel(job: JobRecord | null | undefined): string {
   return "Transkrip: Whisper AI";
 }
 
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+
+const GEMINI_MODEL_OPTS = [
+  { value: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite — Default, Cepat & Hemat" },
+  { value: "gemini-3.5-flash", label: "Gemini 3.5 Flash — Lebih Mendalam" },
+  { value: "gemini-flash-latest", label: "Gemini Flash Latest" },
+] as const;
+
 export function UrusKlipApp() {
   const [dark, setDark] = useState(false);
   const [workerOnline, setWorkerOnline] = useState<boolean | null>(null);
   const [cookies, setCookies] = useState<CookiesStatus | null>(null);
   const [cookiesOpen, setCookiesOpen] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmDialogConfig | null>(null);
+
+  const [aiSettings, setAiSettings] = useState<AiSettingsStatus | null>(null);
+  const [useAiAnalyze, setUseAiAnalyze] = useState(true);
+  const aiToggleTouchedRef = useRef(false);
+  const [geminiKeyInput, setGeminiKeyInput] = useState("");
+  const [aiModelDraft, setAiModelDraft] = useState(DEFAULT_GEMINI_MODEL);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiPanelMsg, setAiPanelMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
 
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsDraft, setSettingsDraft] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -195,10 +216,27 @@ export function UrusKlipApp() {
     } catch {}
   }, []);
 
+  const applyAiStatus = useCallback((st: AiSettingsStatus, forceToggleSync = false) => {
+    setAiSettings(st);
+    setAiModelDraft(st.aiModel || DEFAULT_GEMINI_MODEL);
+    if (forceToggleSync || !aiToggleTouchedRef.current) {
+      setUseAiAnalyze(Boolean(st.hasGeminiKey && st.aiEnabled));
+    }
+  }, []);
+
   const refreshStatus = useCallback(async () => {
     try {
       const h = await fetchHealth();
       setWorkerOnline(Boolean(h.ok));
+      if (typeof h.hasGeminiKey === "boolean") {
+        applyAiStatus({
+          ok: true,
+          aiEnabled: Boolean(h.aiEnabled),
+          hasGeminiKey: h.hasGeminiKey,
+          aiModel: h.aiModel || DEFAULT_GEMINI_MODEL,
+          aiProvider: h.aiProvider || "gemini",
+        });
+      }
     } catch {
       setWorkerOnline(false);
     }
@@ -207,7 +245,13 @@ export function UrusKlipApp() {
     } catch {
       setCookies(null);
     }
-  }, []);
+    try {
+      const s = await fetchAiSettings();
+      applyAiStatus(s);
+    } catch {
+      // worker offline or older endpoint
+    }
+  }, [applyAiStatus]);
 
   const refreshHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -339,10 +383,15 @@ export function UrusKlipApp() {
     setManualHighlights([]);
     setDrafts({});
     try {
+      const aiEnabledForJob = Boolean(aiSettings?.hasGeminiKey && useAiAnalyze);
       let res: { jobId: string; job: JobRecord };
       if (tab === "upload" && file) {
         setUploadPct(0);
-        res = await analyzeUpload(file, { focusTopics, targetDuration, maxHighlights, language }, setUploadPct);
+        res = await analyzeUpload(
+          file,
+          { focusTopics, targetDuration, maxHighlights, language, aiEnabled: aiEnabledForJob },
+          setUploadPct,
+        );
       } else {
         res = await analyzeUrl({
           sourceType: tab === "gdrive" ? "gdrive" : "youtube",
@@ -352,6 +401,7 @@ export function UrusKlipApp() {
           targetDuration,
           maxHighlights,
           language,
+          aiEnabled: aiEnabledForJob,
         });
       }
       const j = res.job || (await getJob(res.jobId));
@@ -489,6 +539,91 @@ export function UrusKlipApp() {
     });
   };
 
+  const openSettingsModal = () => {
+    setSettingsDraft(settings);
+    setGeminiKeyInput("");
+    setAiModelDraft(aiSettings?.aiModel || DEFAULT_GEMINI_MODEL);
+    setAiPanelMsg(null);
+    setSettingsOpen(true);
+    fetchAiSettings()
+      .then((s) => applyAiStatus(s))
+      .catch(() => {});
+  };
+
+  const askSaveAiKey = () => {
+    const trimmedKey = geminiKeyInput.trim();
+    if (!trimmedKey && !aiSettings?.hasGeminiKey) {
+      setAiPanelMsg({ tone: "err", text: "Masukkan Gemini API Key terlebih dahulu." });
+      return;
+    }
+    if (trimmedKey && /[\r\n\s]/.test(trimmedKey)) {
+      setAiPanelMsg({ tone: "err", text: "API Key tidak boleh mengandung spasi atau baris baru." });
+      return;
+    }
+    const replacingKey = Boolean(trimmedKey);
+    setConfirm({
+      title: replacingKey ? "Simpan Key AI Gemini?" : "Simpan Model AI Gemini?",
+      message: replacingKey
+        ? `API Key Gemini akan disimpan aman di server worker (tidak pernah dikirim balik ke browser) dengan model ${aiModelDraft}.`
+        : `Model AI Gemini akan diperbarui menjadi ${aiModelDraft}.`,
+      confirmLabel: "Ya, Simpan",
+      tone: "primary",
+      onConfirm: async () => {
+        setAiBusy(true);
+        setAiPanelMsg(null);
+        try {
+          const updated = await saveAiSettings({
+            ...(trimmedKey ? { geminiApiKey: trimmedKey, aiEnabled: true } : {}),
+            aiModel: aiModelDraft,
+          });
+          aiToggleTouchedRef.current = false;
+          applyAiStatus(updated, true);
+          setGeminiKeyInput("");
+          setAiPanelMsg({
+            tone: "ok",
+            text: replacingKey
+              ? `Key AI Gemini tersimpan aman (model ${updated.aiModel}).`
+              : `Model AI Gemini diperbarui ke ${updated.aiModel}.`,
+          });
+          setNotice("Pengaturan AI Gemini berhasil disimpan.");
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "Gagal menyimpan pengaturan AI Gemini.";
+          setAiPanelMsg({ tone: "err", text: msg });
+          throw e;
+        } finally {
+          setAiBusy(false);
+        }
+      },
+    });
+  };
+
+  const askDeleteAiKey = () => {
+    setConfirm({
+      title: "Hapus Key AI Gemini?",
+      message: "API Key Gemini akan dihapus dari worker. Analisis video berikutnya akan memakai Mode Lokal sampai key baru dipasang.",
+      confirmLabel: "Ya, Hapus",
+      tone: "danger",
+      onConfirm: async () => {
+        setAiBusy(true);
+        setAiPanelMsg(null);
+        try {
+          const updated = await deleteAiKey();
+          aiToggleTouchedRef.current = false;
+          applyAiStatus(updated, true);
+          setGeminiKeyInput("");
+          setAiPanelMsg({ tone: "ok", text: "Key AI Gemini berhasil dihapus. Mode Lokal aktif." });
+          setNotice("Key AI Gemini telah dihapus.");
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "Gagal menghapus key AI Gemini.";
+          setAiPanelMsg({ tone: "err", text: msg });
+          throw e;
+        } finally {
+          setAiBusy(false);
+        }
+      },
+    });
+  };
+
   const askSaveSettings = () => {
     setConfirm({
       title: "Simpan pengaturan default?",
@@ -601,6 +736,8 @@ export function UrusKlipApp() {
   const jobProgress = Math.max(0, Math.min(100, Math.round(Number(job?.progress ?? 0) || 0)));
   const canEdit = job && (job.status === "ready" || job.status === "done" || (job.status === "error" && (job.highlights || []).length > 0));
   const rendered = job?.renderedClips || [];
+  const hasGeminiKey = Boolean(aiSettings?.hasGeminiKey);
+  const jobAnalysisSource = job?.analysisSource || job?.meta?.analysisSource;
 
   return (
     <div className="mx-auto w-full max-w-6xl px-3 pb-16 pt-3 sm:px-6 sm:pt-5">
@@ -645,11 +782,21 @@ export function UrusKlipApp() {
           </button>
           <button
             type="button"
+            data-testid="ai-status-badge"
+            onClick={openSettingsModal}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
+              hasGeminiKey
+                ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                : "border-[#EADAC9] bg-[#F5ECE3] text-[#6D4C41] hover:bg-[#EADAC9] dark:border-[#533B32] dark:bg-[#3E2723] dark:text-[#D7B48C]"
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0" />
+            <span>{hasGeminiKey ? "AI Gemini Aktif" : "Mode Lokal"}</span>
+          </button>
+          <button
+            type="button"
             aria-label="Pengaturan default"
-            onClick={() => {
-              setSettingsDraft(settings);
-              setSettingsOpen(true);
-            }}
+            onClick={openSettingsModal}
             className="rounded-full border border-[#EADAC9] p-2 hover:bg-[#F5ECE3] dark:border-[#533B32] dark:hover:bg-[#3E2723]"
           >
             <Settings2 className="h-4 w-4" />
@@ -853,6 +1000,60 @@ export function UrusKlipApp() {
           </div>
         </div>
 
+        {/* Toggle Analisis & Judul AI (Gemini Flash) */}
+        <div className="mt-4 rounded-xl border border-[#EADAC9] bg-[#FBF8F4] px-3 py-2.5 dark:border-[#533B32] dark:bg-[#180F0C]">
+          <div className="flex items-start justify-between gap-3">
+            <label
+              htmlFor="toggle-ai-analyze"
+              className={`flex min-w-0 flex-1 items-start gap-2.5 ${hasGeminiKey ? "cursor-pointer" : "cursor-not-allowed opacity-75"}`}
+            >
+              <input
+                id="toggle-ai-analyze"
+                data-testid="toggle-ai-analyze"
+                type="checkbox"
+                checked={hasGeminiKey && useAiAnalyze}
+                disabled={!hasGeminiKey}
+                onChange={(e) => {
+                  aiToggleTouchedRef.current = true;
+                  setUseAiAnalyze(e.target.checked);
+                }}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-[#6D4C41]"
+              />
+              <span className="min-w-0">
+                <span className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-[#3E2723] dark:text-[#FBF8F4]">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#A66E43]" />
+                  <span>Analisis &amp; Judul AI (Gemini Flash)</span>
+                  {hasGeminiKey && (
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                      {aiSettings?.aiModel || DEFAULT_GEMINI_MODEL}
+                    </span>
+                  )}
+                </span>
+                {hasGeminiKey ? (
+                  <span className="mt-0.5 block text-xs text-[#6D4C41] dark:text-[#D7B48C]">
+                    {useAiAnalyze
+                      ? "Aktif: pilih momen paling menarik & buat judul hook otomatis (1 panggilan hemat token)."
+                      : "Dimatikan: memakai analisis heuristik lokal di perangkat."}
+                  </span>
+                ) : (
+                  <span className="mt-0.5 block text-xs text-[#6D4C41] dark:text-[#D7B48C]">
+                    Key Gemini belum terpasang (saat ini Mode Lokal). Pasang API Key di <b>Pengaturan → AI Gemini</b>.
+                  </span>
+                )}
+              </span>
+            </label>
+            {!hasGeminiKey && (
+              <button
+                type="button"
+                onClick={openSettingsModal}
+                className="shrink-0 rounded-lg border border-[#EADAC9] bg-white px-2.5 py-1 text-xs font-semibold text-[#6D4C41] transition hover:bg-[#F5ECE3] dark:border-[#533B32] dark:bg-[#241713] dark:text-[#D7B48C] dark:hover:bg-[#3E2723]"
+              >
+                Pasang Key
+              </button>
+            )}
+          </div>
+        </div>
+
         <div className="mt-4 rounded-xl border border-[#EADAC9] bg-[#FBF8F4] dark:border-[#533B32] dark:bg-[#180F0C]">
           <button
             type="button"
@@ -984,11 +1185,26 @@ export function UrusKlipApp() {
             </div>
           )}
 
-          {!processing && job.meta?.transcriptSource && (job.status === "ready" || job.status === "done") && (
+          {!processing && (job.meta?.transcriptSource || jobAnalysisSource) && (job.status === "ready" || job.status === "done") && (
             <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
-              <span className="rounded-full border border-[#D7B48C] bg-[#FBF8F4] px-2 py-0.5 font-medium text-[#6D4C41] dark:border-[#6D4C41] dark:bg-[#180F0C] dark:text-[#D7B48C]">
-                {job.meta.transcriptSource === "youtube_subtitles" ? "Transkrip: Subtitle YouTube Instan" : "Transkrip: Whisper AI"}
-              </span>
+              {job.meta?.transcriptSource && (
+                <span className="rounded-full border border-[#D7B48C] bg-[#FBF8F4] px-2 py-0.5 font-medium text-[#6D4C41] dark:border-[#6D4C41] dark:bg-[#180F0C] dark:text-[#D7B48C]">
+                  {job.meta.transcriptSource === "youtube_subtitles" ? "Transkrip: Subtitle YouTube Instan" : "Transkrip: Whisper AI"}
+                </span>
+              )}
+              {jobAnalysisSource && (
+                <span
+                  data-testid="job-analysis-source"
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-semibold ${
+                    jobAnalysisSource === "gemini"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                      : "border-[#EADAC9] bg-[#F5ECE3] text-[#6D4C41] dark:border-[#533B32] dark:bg-[#3E2723] dark:text-[#D7B48C]"
+                  }`}
+                >
+                  {jobAnalysisSource === "gemini" ? <Sparkles className="h-3 w-3 shrink-0" /> : null}
+                  {jobAnalysisSource === "gemini" ? "AI Gemini" : "Lokal"}
+                </span>
+              )}
             </div>
           )}
 
@@ -996,9 +1212,24 @@ export function UrusKlipApp() {
           {canEdit && highlights.length > 0 && (
             <div className="mt-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="flex items-center gap-2 text-base font-bold">
-                  <Scissors className="h-4 w-4 text-[#A66E43]" /> Rekomendasi Klip ({highlights.length})
-                </h4>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="flex items-center gap-2 text-base font-bold">
+                    <Scissors className="h-4 w-4 text-[#A66E43]" /> Rekomendasi Klip ({highlights.length})
+                  </h4>
+                  {jobAnalysisSource && (
+                    <span
+                      data-testid="highlights-source-badge"
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                        jobAnalysisSource === "gemini"
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                          : "border-[#EADAC9] bg-[#F5ECE3] text-[#6D4C41] dark:border-[#533B32] dark:bg-[#3E2723] dark:text-[#D7B48C]"
+                      }`}
+                    >
+                      {jobAnalysisSource === "gemini" ? <Sparkles className="h-3 w-3 shrink-0" /> : null}
+                      {jobAnalysisSource === "gemini" ? "AI Gemini" : "Lokal"}
+                    </span>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button type="button" onClick={applyRenderStyleToAll} className={`${btnGhost} px-2.5 py-1 text-xs`}>
                     Terapkan Tampilan ke Semua Klip
@@ -1409,7 +1640,13 @@ export function UrusKlipApp() {
 
       {/* Settings modal */}
       {settingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-sm sm:items-center sm:p-4" onClick={() => setSettingsOpen(false)}>
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => {
+            setSettingsOpen(false);
+            setGeminiKeyInput("");
+          }}
+        >
           <div
             role="dialog"
             aria-modal="true"
@@ -1420,6 +1657,120 @@ export function UrusKlipApp() {
             <h2 className="flex items-center gap-2 text-lg font-semibold">
               <Settings2 className="h-5 w-5 text-[#A66E43]" /> Pengaturan Default
             </h2>
+
+            {/* AI Gemini Settings */}
+            <div
+              data-testid="ai-gemini-settings"
+              className="mt-4 rounded-2xl border border-[#EADAC9] bg-[#FBF8F4] p-4 dark:border-[#533B32] dark:bg-[#180F0C]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 shrink-0 text-[#A66E43]" />
+                  <h3 className="text-sm font-bold text-[#3E2723] dark:text-[#FBF8F4]">AI Gemini</h3>
+                </div>
+                <span
+                  data-testid="ai-key-status"
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                    hasGeminiKey
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                      : "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
+                  }`}
+                >
+                  <span className={`h-2 w-2 rounded-full ${hasGeminiKey ? "bg-emerald-500" : "bg-amber-500"}`} />
+                  {hasGeminiKey ? "Terpasang" : "Belum terpasang"}
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs text-[#6D4C41] dark:text-[#D7B48C]">
+                API Key disimpan aman di server worker dan tidak pernah ditampilkan kembali di browser.
+              </p>
+
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <label htmlFor="gemini-api-key" className={labelCls}>
+                    {hasGeminiKey ? "Ganti API Key Gemini" : "API Key Gemini"}
+                  </label>
+                  <input
+                    id="gemini-api-key"
+                    data-testid="gemini-api-key-input"
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={geminiKeyInput}
+                    onChange={(e) => setGeminiKeyInput(e.target.value)}
+                    placeholder={hasGeminiKey ? "Kosongkan bila tidak mengganti key" : "Tempel Gemini API Key..."}
+                    className={inputCls}
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label htmlFor="gemini-model-select" className={labelCls}>
+                    Model Gemini
+                  </label>
+                  <select
+                    id="gemini-model-select"
+                    data-testid="gemini-model-select"
+                    value={aiModelDraft}
+                    onChange={(e) => setAiModelDraft(e.target.value)}
+                    className={inputCls}
+                  >
+                    {GEMINI_MODEL_OPTS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                    {!GEMINI_MODEL_OPTS.some((opt) => opt.value === aiModelDraft) && aiModelDraft ? (
+                      <option value={aiModelDraft}>{aiModelDraft}</option>
+                    ) : null}
+                  </select>
+                </div>
+              </div>
+
+              {aiPanelMsg && (
+                <div
+                  className={`mt-3 flex items-start gap-2 rounded-lg px-3 py-2 text-xs ${
+                    aiPanelMsg.tone === "ok"
+                      ? "bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
+                      : "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-200"
+                  }`}
+                >
+                  {aiPanelMsg.tone === "ok" ? (
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span className="min-w-0 break-words">{aiPanelMsg.text}</span>
+                </div>
+              )}
+
+              <div className="mt-3 flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+                {hasGeminiKey ? (
+                  <button
+                    type="button"
+                    data-testid="delete-ai-key-button"
+                    onClick={askDeleteAiKey}
+                    disabled={aiBusy}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-600 transition hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:bg-[#241713] dark:text-red-300 dark:hover:bg-red-950/40"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>Hapus Key AI</span>
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-[#6D4C41] dark:text-[#D7B48C]">
+                    Otomatis fallback ke Mode Lokal bila key tidak tersedia.
+                  </span>
+                )}
+                <button
+                  type="button"
+                  data-testid="save-ai-key-button"
+                  onClick={askSaveAiKey}
+                  disabled={aiBusy}
+                  className={`${btnPrimary} px-4 py-2 text-xs`}
+                >
+                  {aiBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+                  <span>Simpan Key AI</span>
+                </button>
+              </div>
+            </div>
+
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <div>
                 <span className={labelCls}>Durasi Target Klip (detik)</span>
@@ -1456,7 +1807,14 @@ export function UrusKlipApp() {
               />
             </div>
             <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button type="button" onClick={() => setSettingsOpen(false)} className={btnGhost}>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setGeminiKeyInput("");
+                }}
+                className={btnGhost}
+              >
                 Batal
               </button>
               <button type="button" onClick={askSaveSettings} className={btnPrimary}>
