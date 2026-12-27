@@ -64,3 +64,15 @@ Tanggal: 24 Desember 2026 (WIB)
 - Tes: worker 31/31, app npm test 24/24, tsc dan build lulus. Live 360/390/1280 overflow 0. Chat live membalas.
 - Commit e9da718 di origin/main. Deploy produksi https://urus-klip.vercel.app. Worker 3891 direstart.
 
+
+
+## 27 Des 2026 16:17 WIB - Auto-posting rutin Urus Klip ke ManyPage (a5a28c6) LIVE, nonaktif
+- Dikerjakan lewat Claude Code CLI Sonnet (Claude Duet tidak bisa diakses hari ini). Backup: C:\kerja\backups\ac55-urus-klip-20261227-154709.
+- Panel baru "Auto-posting ManyPage" di https://urus-klip.vercel.app: login pemilik Email + Password standar, aturan (channel YouTube sumber, channel ManyPage tujuan, jam posting WIB, klip per video 1-5, fokus topik), Aktifkan/Nonaktifkan, Hapus, Jalankan sekarang, riwayat, dan error. Semua simpan/hapus/aktif/nonaktif/jalankan lewat ConfirmModal.
+- Keamanan: login di route Next.js /api/owner/session (cookie HttpOnly, Secure, SameSite=Strict, 12 jam, rate limit, fail closed). Proxy /api/owner/automation/* hanya dengan sesi, meneruskan ke worker dengan header rahasia. Worker /api/automation/* menolak 401 tanpa kunci yang cocok. Kunci di secrets/automation.env (worker) dan env Vercel Secret.
+- Worker: cek channel sumber tiap 20 menit, baseline video lama saat aturan diaktifkan, dedup, klip via Gemini, caption Gemini (fallback judul), slot jam WIB berikutnya, draft + jadwal ManyPage dengan idempotensi (hasil tidak pasti = "Perlu dicek di ManyPage", tidak diulang). Klip otomatisasi disalin ke worker/automation/media (tidak kena timer 60 detik/retensi), disajikan di /media/automation/<acak>.mp4.
+- MCP: tool read-only urus_klip_automation_status.
+- Worker tetap hidup setelah restart CPU Box: Scheduled Task "Jaga Worker Urus Klip" (saat logon + tiap 5 menit) menjalankan worker/start-worker.ps1 yang hanya menyalakan worker/tunnel bila mati.
+- Env Vercel (Secret, production/preview/development): URUS_KLIP_OWNER_EMAIL, URUS_KLIP_OWNER_PASSWORD, URUS_KLIP_SESSION_SECRET, URUS_KLIP_AUTOMATION_KEY.
+- Tes: worker 47/47, app 28/28, tsc dan build lulus. Live: login benar 200, password salah 401, origin asing 403, proxy tanpa sesi 401, worker tanpa kunci 401, status rules kosong, MCP status ok. Playwright live 360/390/1280: overflow 0, tidak ada teks terpotong, 0 error, browser tidak memanggil worker langsung.
+- Status: otomatisasi nonaktif, belum ada aturan. Tidak ada draft/jadwal uji yang dikirim dari fitur ini. Worker 3891 di-restart 16:11 WIB saat tidak ada job aktif.
