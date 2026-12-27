@@ -1,0 +1,164 @@
+import { clampRange, formatTime, isDriveUrl, parseTime, switchTitleFormat } from "./format";
+import { normalizeClipSettings, syncGlobalRenderStyleToDrafts, type ClipDraft } from "./renderSync";
+import type { ClipSettings, Highlight, Quality, SourceTab, TitleFormat } from "./types";
+
+export type SettingsPatch = Partial<ClipSettings> & {
+  targetDuration?: number;
+  maxHighlights?: number;
+  downloadQuality?: Quality;
+  language?: string;
+};
+
+export interface ManyPagePrefill {
+  clipId?: string;
+  caption?: string;
+  channelIds?: string[];
+  postTime?: string;
+}
+
+export type ChatAction =
+  | { type: "analyze"; start: boolean; url?: string; focusTopics?: string; targetDuration?: number }
+  | { type: "select_clips"; clipIds: string[]; selected: boolean; exclusive?: boolean }
+  | { type: "set_range"; clipId: string; startSec?: number; endSec?: number }
+  | { type: "set_title"; clipId: string; title: string }
+  | { type: "render"; clipIds: string[] }
+  | { type: "update_settings"; settings: SettingsPatch }
+  | ({ type: "prepare_manypage" } & ManyPagePrefill);
+
+export interface ChatSnapshot {
+  highlights: Highlight[];
+  drafts: Record<string, ClipDraft>;
+  renderStyle: ClipSettings;
+  musicIds: string[];
+  canRender: boolean;
+  maxDurationSec?: number;
+}
+
+export interface ChatPlan {
+  drafts: Record<string, ClipDraft>;
+  renderStyle: ClipSettings;
+  form: {
+    url?: string;
+    tab?: Exclude<SourceTab, "upload">;
+    focusTopics?: string;
+    targetDuration?: number;
+    maxHighlights?: number;
+    downloadQuality?: Quality;
+    language?: string;
+  };
+  startAnalyze: boolean;
+  renderIds: string[] | null;
+  manypage: ManyPagePrefill | null;
+  lines: string[];
+  skipped: string[];
+}
+
+/** Terjemahkan aksi chat menjadi perubahan state (murni, belum dijalankan). */
+export function planChatActions(snap: ChatSnapshot, actions: ChatAction[]): ChatPlan {
+  const plan: ChatPlan = {
+    drafts: { ...snap.drafts },
+    renderStyle: snap.renderStyle,
+    form: {},
+    startAnalyze: false,
+    renderIds: null,
+    manypage: null,
+    lines: [],
+    skipped: [],
+  };
+  const startsAnalyze = actions.some((a) => a.type === "analyze" && a.start);
+  const titleOf = (id: string) => plan.drafts[id]?.title || snap.highlights.find((h) => h.id === id)?.title || id;
+  const order = ["analyze", "update_settings", "select_clips", "set_range", "set_title", "render", "prepare_manypage"];
+
+  for (const a of [...actions].sort((x, y) => order.indexOf(x.type) - order.indexOf(y.type))) {
+    if (startsAnalyze && a.type !== "analyze" && a.type !== "update_settings") {
+      plan.skipped.push("Aksi klip/render ditunda sampai analisis baru selesai.");
+      continue;
+    }
+    if (a.type === "analyze") {
+      if (a.url) {
+        plan.form.url = a.url;
+        plan.form.tab = isDriveUrl(a.url) ? "gdrive" : "youtube";
+        plan.lines.push(`Isi link video: ${a.url}`);
+      }
+      if (a.focusTopics !== undefined) {
+        plan.form.focusTopics = a.focusTopics;
+        plan.lines.push(`Fokus topik: ${a.focusTopics || "(kosongkan)"}`);
+      }
+      if (a.targetDuration !== undefined) {
+        plan.form.targetDuration = a.targetDuration;
+        plan.lines.push(`Durasi target: ${a.targetDuration} detik`);
+      }
+      if (a.start) {
+        plan.startAnalyze = true;
+        plan.lines.push("Mulai analisis video");
+      }
+    } else if (a.type === "update_settings") {
+      const { targetDuration, maxHighlights, downloadQuality, language, titleFormat, ...rest } = a.settings;
+      if (targetDuration !== undefined) plan.form.targetDuration = targetDuration;
+      if (maxHighlights !== undefined) plan.form.maxHighlights = maxHighlights;
+      if (downloadQuality !== undefined) plan.form.downloadQuality = downloadQuality;
+      if (language !== undefined) plan.form.language = language;
+      if (rest.musicId && !snap.musicIds.includes(rest.musicId)) {
+        delete rest.musicId;
+        plan.skipped.push("Musik yang diminta tidak ada di daftar.");
+      }
+      let style = plan.renderStyle;
+      if (titleFormat) style = switchTitleFormat(style, titleFormat as TitleFormat);
+      plan.renderStyle = normalizeClipSettings({ ...style, ...rest });
+      plan.drafts = syncGlobalRenderStyleToDrafts(plan.drafts, plan.renderStyle);
+      const text = Object.entries(a.settings).map(([k, v]) => `${k}=${String(v)}`).join(", ");
+      plan.lines.push(`Ubah pengaturan: ${text}`);
+    } else if (a.type === "select_clips") {
+      const known = a.clipIds.filter((id) => plan.drafts[id]);
+      if (!known.length) {
+        plan.skipped.push("Klip yang diminta tidak ditemukan.");
+        continue;
+      }
+      if (a.exclusive && a.selected) {
+        for (const id of Object.keys(plan.drafts)) plan.drafts[id] = { ...plan.drafts[id], selected: false };
+      }
+      for (const id of known) plan.drafts[id] = { ...plan.drafts[id], selected: a.selected };
+      const verb = a.selected ? (a.exclusive ? "Pilih hanya" : "Pilih") : "Batalkan pilihan";
+      plan.lines.push(`${verb}: ${known.map(titleOf).join("; ")}`);
+    } else if (a.type === "set_range") {
+      const d = plan.drafts[a.clipId];
+      const h = snap.highlights.find((x) => x.id === a.clipId);
+      if (!d || !h) {
+        plan.skipped.push("Klip untuk ubah rentang tidak ditemukan.");
+        continue;
+      }
+      const start = a.startSec ?? parseTime(d.startText) ?? h.startSec;
+      const end = a.endSec ?? parseTime(d.endText) ?? h.endSec;
+      if (end <= start) {
+        plan.skipped.push("Rentang waktu tidak valid.");
+        continue;
+      }
+      const r = clampRange(start, end, snap.maxDurationSec);
+      plan.drafts[a.clipId] = { ...d, startText: formatTime(r.startSec), endText: formatTime(r.endSec) };
+      plan.lines.push(`Rentang "${titleOf(a.clipId)}": ${formatTime(r.startSec)} – ${formatTime(r.endSec)}`);
+    } else if (a.type === "set_title") {
+      const d = plan.drafts[a.clipId];
+      if (!d) {
+        plan.skipped.push("Klip untuk ubah judul tidak ditemukan.");
+        continue;
+      }
+      plan.drafts[a.clipId] = { ...d, title: a.title, titleEdited: true };
+      plan.lines.push(`Ganti judul klip menjadi "${a.title}"`);
+    } else if (a.type === "render") {
+      const ids = (a.clipIds.length ? a.clipIds : Object.keys(plan.drafts).filter((id) => plan.drafts[id].selected)).filter(
+        (id) => plan.drafts[id],
+      );
+      if (!snap.canRender || !ids.length) {
+        plan.skipped.push("Render belum bisa: tidak ada job siap atau klip yang dipilih.");
+        continue;
+      }
+      plan.renderIds = ids;
+      plan.lines.push(`Render ${ids.length} klip: ${ids.map(titleOf).join("; ")}`);
+    } else if (a.type === "prepare_manypage") {
+      const { type: _type, ...prefill } = a;
+      plan.manypage = prefill;
+      plan.lines.push("Siapkan pengiriman ke ManyPage (belum membuat draft / jadwal)");
+    }
+  }
+  return plan;
+}

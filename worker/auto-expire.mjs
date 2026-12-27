@@ -126,6 +126,18 @@ export function createAutoExpire({
     return job;
   }
 
+  /** Batalkan hapus otomatis (mis. klip sedang disiapkan untuk ManyPage). */
+  function hold(id) {
+    const job = jobs.get(id);
+    if (!isFlagged(job)) return false;
+    cancelTimer(id);
+    job.autoDeleteAfterDownload = false;
+    job.downloadDeadlineAt = null;
+    job.downloadState = null;
+    saveJob(job);
+    return true;
+  }
+
   /** Pulihkan timer setelah worker restart. Job tanpa flag diabaikan. */
   function restore() {
     let restored = 0;
@@ -225,5 +237,5 @@ export function createAutoExpire({
     return timers.size;
   }
 
-  return { markRenderDone, restore, downloadIntent, beginTransfer, info, deleteJob, fire, pendingTimers, isFlagged, ttlMs };
+  return { hold, markRenderDone, restore, downloadIntent, beginTransfer, info, deleteJob, fire, pendingTimers, isFlagged, ttlMs };
 }

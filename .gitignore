@@ -4,6 +4,7 @@ engine/.venv/
 engine/__pycache__/
 worker/jobs/
 worker/music/
+worker/manypage-drafts.json
 worker/*.log
 publik/*.log
 publik/*.txt

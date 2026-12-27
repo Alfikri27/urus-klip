@@ -26,6 +26,12 @@
  *   GET    /api/storage
  *   POST   /api/storage/retention
  *   POST   /api/storage/cleanup
+ *   POST   /api/chat            (asisten Gemini: balasan + daftar aksi)
+ *   GET    /api/manypage/status
+ *   GET    /api/manypage/channels
+ *   POST   /api/manypage/prepare   (validasi + ringkasan, tanpa draft/jadwal)
+ *   POST   /api/manypage/draft     (wajib confirmed === true)
+ *   POST   /api/manypage/schedule  (wajib confirmed === true)
  *   POST   /mcp  &  GET /mcp    (Streamable HTTP JSON-RPC 2.0 MCP)
  */
 
@@ -58,6 +64,10 @@ import {
 } from "./retention.mjs";
 import { createAutoExpire, resolveDownloadTtlMs } from "./auto-expire.mjs";
 import { paginateJobsList } from "./jobs-pagination.mjs";
+import { runChat } from "./chat.mjs";
+import { createManyPageClient, loadBrankasConfig } from "./manypage.mjs";
+import { createManyPageService } from "./manypage-service.mjs";
+import { isOriginBlocked } from "./origin.mjs";
 
 const PORT = Number(process.env.URUS_KLIP_PORT || 3891);
 const PUBLIC_BASE = process.env.URUS_KLIP_PUBLIC_BASE || "https://klip-api.sabaksentral.com";
@@ -1259,6 +1269,17 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
   return { job };
 }
 
+// --- ManyPage (lewat Brankas MCP) ---
+const BRANKAS_ENV_PATH = path.join(ROOT_DIR, "secrets", "brankas.env");
+const manyPage = createManyPageService({
+  client: createManyPageClient({ getConfig: () => loadBrankasConfig({ envPath: BRANKAS_ENV_PATH }) }),
+  jobs,
+  jobsDir: JOBS_DIR,
+  publicBase: PUBLIC_BASE,
+  draftsPath: path.join(ROOT_DIR, "worker", "manypage-drafts.json"),
+  holdJobFiles: (jobId) => autoExpire.hold(jobId),
+});
+
 // --- MCP JSON-RPC 2.0 ---
 const MCP_TOOLS = [
   {
@@ -1335,6 +1356,16 @@ const MCP_TOOLS = [
   {
     name: "urus_klip_storage",
     description: "Ringkasan penggunaan penyimpanan file video aktif, jumlah riwayat tersimpan, dan pengaturan retensi auto-hapus (read-only).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "urus_klip_ai_status",
+    description: "Status AI Gemini dan chat asisten Urus Klip (read-only, tanpa API key).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "urus_klip_manypage_status",
+    description: "Cek koneksi nyata konektor ManyPage (read-only, tanpa token).",
     inputSchema: { type: "object", properties: {} },
   },
 ];
@@ -1487,6 +1518,11 @@ async function handleMcpCall(body) {
           jobsMap: jobs,
           nextCleanupAt,
         });
+      } else if (toolName === "urus_klip_ai_status") {
+        const ai = getAiSettingsStatus();
+        out = { ...ai, chatAvailable: ai.aiEnabled };
+      } else if (toolName === "urus_klip_manypage_status") {
+        out = await manyPage.status();
       } else {
         throw new Error(`Tool tidak dikenal: ${toolName}`);
       }
@@ -1517,6 +1553,11 @@ const server = http.createServer(async (req, res) => {
 
   const urlObj = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
   const pathname = urlObj.pathname;
+
+  // /api/chat & /api/manypage/* hanya untuk Origin yang dikenal
+  if (isOriginBlocked(req.method, pathname, req.headers.origin)) {
+    return sendJson(res, 403, { ok: false, error: "Origin tidak diizinkan." });
+  }
 
   try {
     // Health (GET /health & alias GET /api/health)
@@ -1850,6 +1891,38 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ...result, summary });
       } catch (err) {
         return sendJson(res, 500, { ok: false, error: err.message || "Gagal menjalankan pembersihan penyimpanan." });
+      }
+    }
+
+    // Chat asisten Gemini (hanya mengusulkan aksi; tidak mengeksekusi apa pun)
+    if (req.method === "POST" && pathname === "/api/chat") {
+      try {
+        const body = await readJsonBody(req, 128 * 1024);
+        const result = await runChat({
+          config: getGeminiConfigInternal(),
+          message: body?.message,
+          history: body?.history,
+          state: body?.state,
+        });
+        return sendJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        return sendJson(res, err.status || 400, { ok: false, error: err.message || "Chat gagal." });
+      }
+    }
+
+    // Konektor ManyPage
+    if (pathname.startsWith("/api/manypage/")) {
+      const route = `${req.method} ${pathname.slice("/api/manypage/".length)}`;
+      try {
+        if (route === "GET status") return sendJson(res, 200, await manyPage.status());
+        if (route === "GET channels") return sendJson(res, 200, await manyPage.channels());
+        const action = { "POST prepare": "prepare", "POST draft": "draft", "POST schedule": "schedule" }[route];
+        if (action) {
+          const body = await readJsonBody(req, 64 * 1024);
+          return sendJson(res, 200, await manyPage[action](body));
+        }
+      } catch (err) {
+        return sendJson(res, err.status || 502, { ok: false, error: err.message || "ManyPage gagal." });
       }
     }
 

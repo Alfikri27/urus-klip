@@ -3,6 +3,9 @@ import type {
   CookiesStatus,
   JobRecord,
   JobsPageResponse,
+  ManyPageChannel,
+  ManyPagePrepared,
+  ManyPageStatus,
   MusicDefaults,
   MusicItem,
   MusicLibraryResponse,
@@ -12,6 +15,7 @@ import type {
   StorageCleanupResult,
   StorageSummary,
 } from "./types";
+import type { ChatAction } from "./chat";
 
 export const DEFAULT_WORKER_URL = "https://klip-api.sabaksentral.com";
 
@@ -334,4 +338,51 @@ export async function deleteMusicItem(
     method: "DELETE",
   });
   return parseJson(res);
+}
+
+async function postJson<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${getWorkerUrl()}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return parseJson<T>(res);
+}
+
+export function sendChat(
+  message: string,
+  history: { role: "user" | "assistant"; text: string }[],
+  state: unknown,
+): Promise<{ reply: string; actions: ChatAction[] }> {
+  return postJson("/api/chat", { message, history: history.slice(-8), state });
+}
+
+export async function fetchManyPageStatus(): Promise<ManyPageStatus> {
+  const res = await fetch(`${getWorkerUrl()}/api/manypage/status`, { cache: "no-store" });
+  return parseJson<ManyPageStatus>(res);
+}
+
+export async function fetchManyPageChannels(): Promise<{ channels: ManyPageChannel[] }> {
+  const res = await fetch(`${getWorkerUrl()}/api/manypage/channels`, { cache: "no-store" });
+  return parseJson(res);
+}
+
+export function prepareManyPage(p: {
+  jobId: string;
+  clipId: string;
+  caption: string;
+  channelIds: string[];
+  postTime?: string;
+}): Promise<ManyPagePrepared> {
+  return postJson("/api/manypage/prepare", p);
+}
+
+/** Panggil hanya dari onConfirm ConfirmModal. */
+export function createManyPageDraft(p: { jobId: string; clipId: string; caption: string }): Promise<{ draftId: string }> {
+  return postJson("/api/manypage/draft", { ...p, confirmed: true });
+}
+
+/** Panggil hanya dari onConfirm ConfirmModal. */
+export function scheduleManyPage(p: { draftId: string; channelIds: string[]; postTime: string }): Promise<{ scheduled: boolean }> {
+  return postJson("/api/manypage/schedule", { ...p, timezone: "Asia/Jakarta", confirmed: true });
 }

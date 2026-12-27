@@ -55,7 +55,7 @@ export function ConfirmModal({ config, onClose }: { config: ConfirmDialogConfig 
             <h3 id="confirm-title" className="text-base font-semibold text-[#3E2723] dark:text-[#FBF8F4]">
               {config.title}
             </h3>
-            <p className="mt-1 text-sm leading-relaxed text-[#6D4C41] dark:text-[#D7B48C]">{config.message}</p>
+            <p className="mt-1 max-h-[45vh] overflow-y-auto whitespace-pre-line break-words text-sm leading-relaxed text-[#6D4C41] dark:text-[#D7B48C]">{config.message}</p>
           </div>
           <button
             type="button"

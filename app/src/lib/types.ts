@@ -272,3 +272,34 @@ export interface JobsPageResponse {
   hasMore: boolean;
   failedCount: number;
 }
+
+export interface ManyPageChannel {
+  id: string;
+  name: string;
+  platformType: string;
+  isConnected: boolean;
+}
+
+export interface ManyPageStatus {
+  ok: boolean;
+  connected: boolean;
+  dryRun: boolean;
+  channelCount: number | null;
+  error?: string;
+}
+
+export interface ManyPagePrepared {
+  ok: boolean;
+  valid: boolean;
+  filesHeld: boolean;
+  summary: {
+    jobId: string;
+    clipId: string;
+    title: string;
+    caption: string;
+    videoUrl: string;
+    channels: ManyPageChannel[];
+    postTime: string | null;
+    timezone: string;
+  };
+}

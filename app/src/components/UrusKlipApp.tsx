@@ -33,6 +33,9 @@ import { ConfirmModal } from "./ConfirmModal";
 import { CookiesPanel } from "./CookiesPanel";
 import { StoragePanel } from "./StoragePanel";
 import { DownloadCountdown } from "./DownloadCountdown";
+import { ChatPanel } from "./ChatPanel";
+import { ManyPagePanel } from "./ManyPagePanel";
+import { planChatActions, type ChatAction, type ManyPagePrefill } from "@/lib/chat";
 import { AUTO_DELETED_MESSAGE, isJobGoneError } from "@/lib/countdown";
 import {
   ChipGroup,
@@ -226,6 +229,7 @@ export function UrusKlipApp() {
   const [manualEnd, setManualEnd] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
+  const [manyPageRequest, setManyPageRequest] = useState<ManyPagePrefill | null>(null);
 
   // Init: theme, settings, worker, cookies, history
   useEffect(() => {
@@ -524,25 +528,29 @@ export function UrusKlipApp() {
     setNotice("Pengaturan tampilan, bingkai & musik diterapkan ke semua klip.");
   };
 
-  const startAnalyze = async () => {
+  const startAnalyze = async (override: ReturnType<typeof planChatActions>["form"] = {}) => {
+    const sourceTab = override.tab ?? tab;
+    const sourceUrl = override.url ?? url;
+    const topics = override.focusTopics ?? focusTopics;
+    const highlightsWanted = override.maxHighlights ?? maxHighlights;
     setError(null);
     setNotice(null);
-    const targetDuration = customDuration.trim() ? Number(customDuration) : duration;
+    const targetDuration = override.targetDuration ?? (customDuration.trim() ? Number(customDuration) : duration);
     if (!Number.isFinite(targetDuration) || targetDuration < 10 || targetDuration > 300) {
       setError("Durasi target harus antara 10 sampai 300 detik.");
       return;
     }
-    if (tab !== "upload") {
-      const u = url.trim();
+    if (sourceTab !== "upload") {
+      const u = sourceUrl.trim();
       if (!u) {
-        setError(tab === "youtube" ? "Masukkan link YouTube dulu ya." : "Masukkan link Google Drive dulu ya.");
+        setError(sourceTab === "youtube" ? "Masukkan link YouTube dulu ya." : "Masukkan link Google Drive dulu ya.");
         return;
       }
-      if (tab === "youtube" && !isYouTubeUrl(u)) {
+      if (sourceTab === "youtube" && !isYouTubeUrl(u)) {
         setError("Link tidak terlihat seperti link YouTube. Contoh: https://youtu.be/xxxx");
         return;
       }
-      if (tab === "gdrive" && !isDriveUrl(u)) {
+      if (sourceTab === "gdrive" && !isDriveUrl(u)) {
         setError("Link tidak terlihat seperti link Google Drive.");
         return;
       }
@@ -556,22 +564,22 @@ export function UrusKlipApp() {
     try {
       const aiEnabledForJob = Boolean(aiSettings?.hasGeminiKey && useAiAnalyze);
       let res: { jobId: string; job: JobRecord };
-      if (tab === "upload" && file) {
+      if (sourceTab === "upload" && file) {
         setUploadPct(0);
         res = await analyzeUpload(
           file,
-          { focusTopics, targetDuration, maxHighlights, language, aiEnabled: aiEnabledForJob },
+          { focusTopics: topics, targetDuration, maxHighlights: highlightsWanted, language: override.language ?? language, aiEnabled: aiEnabledForJob },
           setUploadPct,
         );
       } else {
         res = await analyzeUrl({
-          sourceType: tab === "gdrive" ? "gdrive" : "youtube",
-          url: url.trim(),
-          downloadQuality,
-          focusTopics,
+          sourceType: sourceTab === "gdrive" ? "gdrive" : "youtube",
+          url: sourceUrl.trim(),
+          downloadQuality: override.downloadQuality ?? downloadQuality,
+          focusTopics: topics,
           targetDuration,
-          maxHighlights,
-          language,
+          maxHighlights: highlightsWanted,
+          language: override.language ?? language,
           aiEnabled: aiEnabledForJob,
         });
       }
@@ -1046,6 +1054,14 @@ export function UrusKlipApp() {
     });
   };
 
+  const musicDefaultsFor = (style: ClipSettings): MusicDefaults => ({
+    musicEnabled: Boolean(style.musicEnabled),
+    musicMode: normalizeMusicMode(style.musicMode, DEFAULT_MUSIC_MODE),
+    musicId: style.musicId || null,
+    musicVolume: clampMusicVolume(style.musicVolume, DEFAULT_MUSIC_VOLUME),
+    niches: musicNiches,
+  });
+
   const currentMusicDefaults = useMemo<MusicDefaults>(
     () => ({
       musicEnabled: Boolean(renderStyle.musicEnabled),
@@ -1098,21 +1114,29 @@ export function UrusKlipApp() {
     });
   };
 
-  const buildPayload = (h: Highlight): RenderClipPayload | null => {
-    const d = drafts[h.id];
+  const buildPayload = (
+    h: Highlight,
+    fromDrafts: Record<string, ClipDraft> = drafts,
+    style: ClipSettings = renderStyle,
+  ): RenderClipPayload | null => {
+    const d = fromDrafts[h.id];
     if (!d) return null;
     return buildRenderClipPayload({
       highlight: h,
       draft: d,
-      globalStyle: renderStyle,
-      musicDefaults: currentMusicDefaults,
+      globalStyle: style,
+      musicDefaults: musicDefaultsFor(style),
       maxDurationSec: job?.meta?.duration,
     });
   };
 
-  const doRender = async (ids: string[]) => {
+  const doRender = async (
+    ids: string[],
+    fromDrafts: Record<string, ClipDraft> = drafts,
+    style: ClipSettings = renderStyle,
+  ) => {
     if (!job) return;
-    const clips = highlights.filter((h) => ids.includes(h.id)).map(buildPayload).filter((c): c is RenderClipPayload => Boolean(c));
+    const clips = highlights.filter((h) => ids.includes(h.id)).map((h) => buildPayload(h, fromDrafts, style)).filter((c): c is RenderClipPayload => Boolean(c));
     if (clips.length === 0) {
       setError("Pilih minimal satu klip untuk dirender.");
       return;
@@ -1121,7 +1145,7 @@ export function UrusKlipApp() {
     setNotice(null);
     setRendering(true);
     try {
-      const res = await renderClips(job.id, clips, deleteSourceAfter, currentMusicDefaults);
+      const res = await renderClips(job.id, clips, deleteSourceAfter, musicDefaultsFor(style));
       setJob(res.job || (await getJob(job.id)));
     } catch (e) {
       setRendering(false);
@@ -1171,8 +1195,81 @@ export function UrusKlipApp() {
   const hasGeminiKey = Boolean(aiSettings?.hasGeminiKey);
   const jobAnalysisSource = job?.analysisSource || job?.meta?.analysisSource;
 
+  // --- Chat asisten ---
+  const buildChatState = () => ({
+    form: {
+      tab,
+      url,
+      focusTopics,
+      targetDuration: customDuration.trim() ? Number(customDuration) : duration,
+      maxHighlights,
+      downloadQuality,
+      language,
+    },
+    job: job ? { id: job.id, status: job.status, title: job.meta?.title, durationSec: job.meta?.duration } : null,
+    clips: highlights.map((h) => ({
+      id: h.id,
+      title: drafts[h.id]?.title || h.title,
+      start: drafts[h.id]?.startText,
+      end: drafts[h.id]?.endText,
+      score: h.score,
+      selected: Boolean(drafts[h.id]?.selected),
+    })),
+    renderedClips: rendered.map((c) => ({ id: c.id, title: c.title })),
+    renderSettings: renderStyle,
+    music: musicItems.map((m) => ({ id: m.id, name: m.name })),
+  });
+
+  const handleChatActions = (actions: ChatAction[]): string | null => {
+    const plan = planChatActions(
+      {
+        highlights,
+        drafts,
+        renderStyle,
+        musicIds: musicItems.map((m) => m.id),
+        canRender: Boolean(canEdit) && !processing && !rendering && !jobFilesExpired,
+        maxDurationSec: job?.meta?.duration,
+      },
+      actions,
+    );
+    const skipped = [...new Set(plan.skipped)];
+    if (!plan.lines.length) return skipped.join(" ") || "Tidak ada aksi yang bisa dijalankan.";
+    setConfirm({
+      title: "Jalankan aksi dari chat?",
+      message: [...plan.lines, ...skipped.map((s) => `Dilewati: ${s}`)].map((l) => `• ${l}`).join("\n"),
+      confirmLabel: "Ya, Jalankan",
+      onConfirm: () => {
+        const f = plan.form;
+        if (f.tab) setTab(f.tab);
+        if (f.url !== undefined) setUrl(f.url);
+        if (f.focusTopics !== undefined) setFocusTopics(f.focusTopics);
+        if (f.targetDuration !== undefined) {
+          setDuration(f.targetDuration);
+          setCustomDuration(String(f.targetDuration));
+        }
+        if (f.maxHighlights !== undefined) setMaxHighlights(f.maxHighlights);
+        if (f.downloadQuality) setDownloadQuality(f.downloadQuality);
+        if (f.language) setLanguage(f.language);
+        setRenderStyle(plan.renderStyle);
+        setDrafts(plan.drafts);
+        // Tidak di-await: progres tampil di halaman, error tampil di banner.
+        if (plan.startAnalyze) {
+          if (submitting || processing) setError("Masih ada proses berjalan. Coba lagi setelah selesai.");
+          else void startAnalyze(f);
+        }
+        if (plan.renderIds) void doRender(plan.renderIds, plan.drafts, plan.renderStyle);
+        if (plan.manypage) {
+          // Bila sekalian render, klip baru belum ada: panel cukup terisi setelah render selesai.
+          if (plan.renderIds) setNotice("Setelah render selesai, tekan \"Siapkan pengiriman\" di panel ManyPage (dalam 60 detik).");
+          else setManyPageRequest(plan.manypage);
+        }
+      },
+    });
+    return null;
+  };
+
   return (
-    <div className="mx-auto w-full max-w-6xl px-3 pb-16 pt-3 sm:px-6 sm:pt-5">
+    <div className="mx-auto w-full max-w-6xl px-3 pb-36 pt-3 sm:px-6 sm:pt-5">
       {/* Header */}
       <header className={`${card} sticky top-2 z-30 flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-4`}>
         <div className="flex min-w-0 items-center gap-2.5">
@@ -1525,7 +1622,7 @@ export function UrusKlipApp() {
           )}
         </div>
 
-        <button type="button" data-testid="analyze-button" onClick={startAnalyze} disabled={submitting || Boolean(processing)} className={`${btnPrimary} mt-4 w-full py-3 text-base`}>
+        <button type="button" data-testid="analyze-button" onClick={() => startAnalyze()} disabled={submitting || Boolean(processing)} className={`${btnPrimary} mt-4 w-full py-3 text-base`}>
           {submitting ? <Loader2 className="h-5 w-5 animate-spin" /> : <Sparkles className="h-5 w-5" />}
           {submitting ? (uploadPct !== null ? `Mengunggah ${uploadPct}%...` : "Memulai analisis...") : "Analisis & Cari Poin Penting"}
         </button>
@@ -2123,6 +2220,15 @@ export function UrusKlipApp() {
         </section>
       )}
 
+      <ManyPagePanel
+        job={job}
+        request={manyPageRequest}
+        requestConfirm={setConfirm}
+        onFilesHeld={(id) =>
+          setJob((prev) => (prev && prev.id === id ? { ...prev, autoDeleteAfterDownload: false, downloadDeadlineAt: null } : prev))
+        }
+      />
+
       {/* Storage panel */}
       <StoragePanel
         summary={storageSummary}
@@ -2475,6 +2581,7 @@ export function UrusKlipApp() {
       )}
 
       <CookiesPanel open={cookiesOpen} onClose={() => setCookiesOpen(false)} status={cookies} onStatusChange={setCookies} requestConfirm={setConfirm} />
+      <ChatPanel buildState={buildChatState} onActions={handleChatActions} />
       <ConfirmModal config={confirm} onClose={() => setConfirm(null)} />
     </div>
   );
