@@ -118,6 +118,15 @@ export function createAutoExpire({
 
   /** Dipanggil saat status render menjadi "done". */
   function markRenderDone(job) {
+    // Job otomatisasi tidak pernah diberi hapus otomatis.
+    if (job.automation === true) {
+      cancelTimer(job.id);
+      job.autoDeleteAfterDownload = false;
+      job.downloadDeadlineAt = null;
+      job.downloadState = null;
+      saveJob(job);
+      return job;
+    }
     job.autoDeleteAfterDownload = true;
     job.downloadState = "pending";
     job.downloadedClips = [];

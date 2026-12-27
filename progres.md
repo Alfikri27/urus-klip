@@ -101,3 +101,14 @@ pm run build 0 error, render preview nyata 720x1280 terverifikasi visual, worker
   - UI: komponen DownloadCountdown di area Hasil Klip, teks "Unduh dalam MM:SS sebelum file dan data dihapus otomatis", status saat unduhan dimulai/selesai, dan pesan "File dan data klip sudah dihapus otomatis untuk menjaga penyimpanan tetap ringan." saat job terhapus.
   - Verifikasi: tsc 0 error, npm test 22/22, build 0 error, worker test 22/22, engine 35/35. Playwright lokal 360/390/1280 dengan job uji berflag (salinan, sudah dihapus): countdown tampil dan berjalan, tidak terpotong, 0 overflow, 0 error konsol; job lama tidak menampilkan countdown. Live https://urus-klip.vercel.app HTTP 200, bundle memuat countdown, job lama tanpa countdown. Worker 3891 direstart (PID 24532), /health lokal & publik 200, 6 job lama tetap ada setelah >60 detik dan semuanya flag=false.
   - Catatan: pengerjaan Antigravity pertama gagal karena kuota habis; diulang pukul 17.05 WIB dengan model claude-sonnet-5-5-medium dan berhasil.
+
+
+## 27 Des 2026 11:18 WIB - Chat Gemini mengambang kiri bawah + konektor ManyPage nyata (e9da718) LIVE
+- Antigravity CLI gagal karena kuota individu habis (reset sekitar 46 jam). Dikerjakan lewat Claude Code CLI Sonnet.
+- Tombol chat kiri bawah (bottom-20 left-3) membuka Asisten Gemini. Aksi analisis, pilih klip, ubah rentang/judul, render, ubah pengaturan, dan siapkan ManyPage muncul di ConfirmModal sebelum dijalankan.
+- Konektor ManyPage lewat Brankas MCP https://brankassidiq.online/mcp. Status live: connected true, dryRun false, 198 channel. Draft dan jadwal hanya jika confirmed true dan lewat ConfirmModal. Tidak ada draft/jadwal uji yang dikirim.
+- Endpoint chat dan ManyPage menolak Origin asing dengan 403. Origin masih bisa dipalsukan klien non-browser.
+- MCP /mcp menambah tool read-only urus_klip_ai_status dan urus_klip_manypage_status.
+- Tes: worker 31/31, app npm test 24/24, tsc dan build lulus. Live 360/390/1280 overflow 0. Chat live membalas.
+- Commit e9da718 di origin/main. Deploy produksi https://urus-klip.vercel.app. Worker 3891 direstart.
+

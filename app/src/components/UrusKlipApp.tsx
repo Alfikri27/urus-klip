@@ -35,6 +35,7 @@ import { StoragePanel } from "./StoragePanel";
 import { DownloadCountdown } from "./DownloadCountdown";
 import { ChatPanel } from "./ChatPanel";
 import { ManyPagePanel } from "./ManyPagePanel";
+import { AutomationPanel } from "./AutomationPanel";
 import { planChatActions, type ChatAction, type ManyPagePrefill } from "@/lib/chat";
 import { AUTO_DELETED_MESSAGE, isJobGoneError } from "@/lib/countdown";
 import {
@@ -2228,6 +2229,8 @@ export function UrusKlipApp() {
           setJob((prev) => (prev && prev.id === id ? { ...prev, autoDeleteAfterDownload: false, downloadDeadlineAt: null } : prev))
         }
       />
+
+      <AutomationPanel requestConfirm={setConfirm} />
 
       {/* Storage panel */}
       <StoragePanel

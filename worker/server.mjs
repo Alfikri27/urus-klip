@@ -32,6 +32,8 @@
  *   POST   /api/manypage/prepare   (validasi + ringkasan, tanpa draft/jadwal)
  *   POST   /api/manypage/draft     (wajib confirmed === true)
  *   POST   /api/manypage/schedule  (wajib confirmed === true)
+ *   *      /api/automation/*        (auto-posting; wajib header X-Urus-Klip-Automation-Key)
+ *   GET    /media/automation/:file  (klip otomatisasi untuk ManyPage; nama acak)
  *   POST   /mcp  &  GET /mcp    (Streamable HTTP JSON-RPC 2.0 MCP)
  */
 
@@ -68,14 +70,22 @@ import { runChat } from "./chat.mjs";
 import { createManyPageClient, loadBrankasConfig } from "./manypage.mjs";
 import { createManyPageService } from "./manypage-service.mjs";
 import { isOriginBlocked } from "./origin.mjs";
+import { createAutomation, makeCaption } from "./automation-service.mjs";
+import { handleAutomation, isAutomationPath, loadAutomationKey, serveMedia } from "./automation-http.mjs";
+import { listChannelVideos } from "./automation-youtube.mjs";
 
 const PORT = Number(process.env.URUS_KLIP_PORT || 3891);
 const PUBLIC_BASE = process.env.URUS_KLIP_PUBLIC_BASE || "https://klip-api.sabaksentral.com";
 const ROOT_DIR = "C:\\kerja\\urus-klip";
 const PYTHON_EXE = path.join(ROOT_DIR, "engine", ".venv", "Scripts", "python.exe");
 const CLIPPER_PY = path.join(ROOT_DIR, "engine", "clipper.py");
-const JOBS_DIR = path.join(ROOT_DIR, "worker", "jobs");
-const RETENTION_SETTINGS_PATH = path.join(ROOT_DIR, "worker", "retention-settings.json");
+// Folder data bisa diarahkan ke tempat lain untuk uji lokal tanpa menyentuh data produksi.
+const JOBS_DIR = process.env.URUS_KLIP_JOBS_DIR || path.join(ROOT_DIR, "worker", "jobs");
+const RETENTION_SETTINGS_PATH = process.env.URUS_KLIP_JOBS_DIR
+  ? path.join(JOBS_DIR, "..", "retention-settings.json")
+  : path.join(ROOT_DIR, "worker", "retention-settings.json");
+const AUTOMATION_DIR = process.env.URUS_KLIP_AUTOMATION_DIR || path.join(ROOT_DIR, "worker", "automation");
+const AUTOMATION_ENV_PATH = path.join(ROOT_DIR, "secrets", "automation.env");
 const MUSIC_DIR = path.join(ROOT_DIR, "worker", "music");
 const MUSIC_INDEX_PATH = path.join(MUSIC_DIR, "index.json");
 const MUSIC_DEFAULTS_PATH = path.join(MUSIC_DIR, "music-defaults.json");
@@ -1105,6 +1115,7 @@ async function startAnalyzeJob(params, waitSync = false) {
     targetDuration: Number(params.targetDuration || 60),
     downloadQuality: params.downloadQuality || "720p",
     analysisSource: undefined,
+    automation: params.automation === true ? true : undefined,
     fileStatus: "active",
     filesCleanedAt: null,
     createdAt: new Date().toISOString(),
@@ -1280,6 +1291,77 @@ const manyPage = createManyPageService({
   holdJobFiles: (jobId) => autoExpire.hold(jobId),
 });
 
+function buildDefaultClips(job, wanted, args = {}) {
+  return wanted.map((cid) => {
+    const h = (job.highlights || []).find((x) => x.id === cid) || job.highlights?.[0];
+    return {
+      id: h ? h.id : cid,
+      niche: h ? h.niche || "umum" : "umum",
+      startSec: h ? h.startSec : 0,
+      endSec: h ? h.endSec : 60,
+      title: h ? h.title : "Klip Utama",
+      customTitle: args.customTitle || "",
+      showTitle: args.showTitle !== false,
+      titleFormat: args.titleFormat || (args.showTitle === false ? "none" : "bottom_white_card"),
+      titleSize: args.titleSize || "medium",
+      titleBgColor: args.titleBgColor || "#FFFFFF",
+      titleTextColor: args.titleTextColor || "#111111",
+      titleAccentColor: args.titleAccentColor,
+      frameEnabled: args.frameEnabled !== false,
+      frameColor: args.frameColor || "#047857",
+      subtitleEnabled: true,
+      subtitleStyle: args.subtitleStyle || "hijau",
+      customSubtitles: h ? h.subtitles : undefined,
+      ratio: args.ratio || "9:16",
+      quality: args.quality || "720p",
+      faceFocus: args.faceFocus || "auto",
+    };
+  });
+}
+
+// --- Otomatisasi auto-posting (nonaktif sampai pemilik mengaktifkan sebuah aturan) ---
+async function produceAutomationClips({ url, focusTopics, count }) {
+  const analyzed = await startAnalyzeJob(
+    { sourceType: "youtube", url, focusTopics, maxHighlights: Math.max(6, count), aiEnabled: true, automation: true },
+    true
+  );
+  if (analyzed.status !== "ready") throw new Error(analyzed.error || "Analisis video gagal.");
+  const ids = [...(analyzed.highlights || [])]
+    .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0))
+    .slice(0, count)
+    .map((h) => h.id);
+  if (!ids.length) throw new Error("Analisis tidak menemukan momen yang bisa dijadikan klip.");
+  const { job, newClips } = await startRenderJob(analyzed.id, buildDefaultClips(analyzed, ids), true, true);
+  const byId = new Map((job.highlights || []).map((h) => [h.id, h]));
+  return {
+    jobId: job.id,
+    videoTitle: job.meta?.title,
+    clips: newClips.map((c) => ({
+      clipId: c.id,
+      title: c.title || byId.get(c.id)?.title,
+      excerpt: byId.get(c.id)?.excerpt,
+      filePath: path.join(JOBS_DIR, job.id, "clips", path.basename(c.fileName)),
+    })),
+  };
+}
+
+const automation = createAutomation({
+  dir: AUTOMATION_DIR,
+  publicBase: PUBLIC_BASE,
+  listVideos: (sourceUrl, limit) => listChannelVideos({ exe: findYtDlpExe(), run: runSpawnCapture, sourceUrl, limit }),
+  produceClips: produceAutomationClips,
+  caption: (input) => makeCaption({ ...input, config: getGeminiConfigInternal() }),
+  client: createManyPageClient({ getConfig: () => loadBrankasConfig({ envPath: BRANKAS_ENV_PATH }) }),
+  dryRun: process.env.URUS_KLIP_AUTOMATION_DRY_RUN === "1",
+});
+
+function startAutomationLoop() {
+  const minutes = Math.min(120, Math.max(5, Number(process.env.URUS_KLIP_AUTOMATION_INTERVAL_MIN) || 20));
+  const run = () => automation.tick().catch((err) => console.error("[automation]", err.message));
+  setTimeout(run, 30_000).unref();
+  setInterval(run, minutes * 60_000).unref();
+}
+
 // --- MCP JSON-RPC 2.0 ---
 const MCP_TOOLS = [
   {
@@ -1368,6 +1450,11 @@ const MCP_TOOLS = [
     description: "Cek koneksi nyata konektor ManyPage (read-only, tanpa token).",
     inputSchema: { type: "object", properties: {} },
   },
+  {
+    name: "urus_klip_automation_status",
+    description: "Status auto-posting ManyPage: aturan, ringkasan riwayat, dan error terakhir (read-only, tanpa rahasia).",
+    inputSchema: { type: "object", properties: {} },
+  },
 ];
 
 async function handleMcpCall(body) {
@@ -1433,31 +1520,7 @@ async function handleMcpCall(body) {
         const job = jobs.get(args.jobId);
         if (!job) throw new Error(`Job ${args.jobId} tidak ditemukan`);
         const wanted = Array.isArray(args.clipIds) && args.clipIds.length > 0 ? args.clipIds : [job.highlights?.[0]?.id || "clip-1"];
-        const clips = wanted.map((cid) => {
-          const h = (job.highlights || []).find((x) => x.id === cid) || job.highlights?.[0];
-          return {
-            id: h ? h.id : cid,
-            niche: h ? h.niche || "umum" : "umum",
-            startSec: h ? h.startSec : 0,
-            endSec: h ? h.endSec : 60,
-            title: h ? h.title : "Klip Utama",
-            customTitle: args.customTitle || "",
-            showTitle: args.showTitle !== false,
-            titleFormat: args.titleFormat || (args.showTitle === false ? "none" : "bottom_white_card"),
-            titleSize: args.titleSize || "medium",
-            titleBgColor: args.titleBgColor || "#FFFFFF",
-            titleTextColor: args.titleTextColor || "#111111",
-            titleAccentColor: args.titleAccentColor,
-            frameEnabled: args.frameEnabled !== false,
-            frameColor: args.frameColor || "#047857",
-            subtitleEnabled: true,
-            subtitleStyle: args.subtitleStyle || "hijau",
-            customSubtitles: h ? h.subtitles : undefined,
-            ratio: args.ratio || "9:16",
-            quality: args.quality || "720p",
-            faceFocus: args.faceFocus || "auto",
-          };
-        });
+        const clips = buildDefaultClips(job, wanted, args);
         const wait = args.wait !== false;
         const mcpMusic = {};
         if (args.musicEnabled !== undefined) mcpMusic.musicEnabled = args.musicEnabled;
@@ -1523,6 +1586,8 @@ async function handleMcpCall(body) {
         out = { ...ai, chatAvailable: ai.aiEnabled };
       } else if (toolName === "urus_klip_manypage_status") {
         out = await manyPage.status();
+      } else if (toolName === "urus_klip_automation_status") {
+        out = automation.summary();
       } else {
         throw new Error(`Tool tidak dikenal: ${toolName}`);
       }
@@ -1554,12 +1619,30 @@ const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
   const pathname = urlObj.pathname;
 
+  // Klip otomatisasi untuk ManyPage (di luar folder job: tidak kena timer 60 detik / retensi)
+  const mediaMatch = pathname.match(/^\/media\/automation\/([^/]+)$/);
+  if (mediaMatch && (req.method === "GET" || req.method === "HEAD")) {
+    return serveMedia(req, res, automation.mediaPath(mediaMatch[1]));
+  }
+
   // /api/chat & /api/manypage/* hanya untuk Origin yang dikenal
   if (isOriginBlocked(req.method, pathname, req.headers.origin)) {
     return sendJson(res, 403, { ok: false, error: "Origin tidak diizinkan." });
   }
 
   try {
+    // Otomatisasi: hanya untuk pemilik (lewat server Next.js yang memegang kunci)
+    if (isAutomationPath(pathname)) {
+      const r = await handleAutomation({
+        req,
+        pathname,
+        automation,
+        key: loadAutomationKey({ envPath: AUTOMATION_ENV_PATH }),
+        readJsonBody,
+      });
+      return sendJson(res, r.status, r.body);
+    }
+
     // Health (GET /health & alias GET /api/health)
     if (req.method === "GET" && (pathname === "/health" || pathname === "/api/health")) {
       const ai = getAiSettingsStatus();
@@ -2243,4 +2326,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`[urus-klip-worker] Aktif di http://127.0.0.1:${PORT} (publik: ${PUBLIC_BASE})`);
+  startAutomationLoop(); // hanya setelah port berhasil dipakai: proses kedua tidak ikut berjalan
 });
