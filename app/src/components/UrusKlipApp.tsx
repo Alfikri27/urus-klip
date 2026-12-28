@@ -3,12 +3,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Calendar,
   CheckCircle2,
   CheckSquare,
   ChevronDown,
   Clapperboard,
   Cookie,
+  Bot,
   Download,
+  ExternalLink,
   FileVideo,
   HardDrive,
   History,
@@ -16,6 +19,7 @@ import {
   Link2,
   Loader2,
   Moon,
+  MoreVertical,
   Music2,
   Plus,
   RefreshCw,
@@ -26,7 +30,9 @@ import {
   Sun,
   Tag,
   Trash2,
+  Send,
   Upload,
+  X,
   Youtube,
 } from "lucide-react";
 import { ConfirmModal } from "./ConfirmModal";
@@ -60,6 +66,7 @@ import {
   sendDownloadIntent,
   importMusicUrl,
   listJobsPage,
+  prepareManyPage,
   renderClips,
   runStorageCleanup,
   saveAiSettings,
@@ -122,6 +129,7 @@ import type {
   MusicNicheConfig,
   Quality,
   RenderClipPayload,
+  RenderedClip,
   RetentionDays,
   SourceTab,
   StorageSummary,
@@ -138,6 +146,9 @@ const btnPrimary =
   "inline-flex items-center justify-center gap-2 rounded-xl bg-[#6D4C41] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#3E2723] disabled:cursor-not-allowed disabled:opacity-60";
 const btnGhost =
   "inline-flex items-center justify-center gap-2 rounded-xl border border-[#EADAC9] bg-white px-3 py-2 text-sm font-medium transition hover:bg-[#F5ECE3] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#533B32] dark:bg-[#241713] dark:hover:bg-[#3E2723]";
+const menuItemCls =
+  "flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium hover:bg-[#F5ECE3] dark:hover:bg-[#3E2723]";
+const toggleCardCls = `${card} mt-5 flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-bold`;
 const labelCls = "mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[#6D4C41] dark:text-[#D7B48C]";
 
 function transcriptSourceLabel(job: JobRecord | null | undefined): string {
@@ -186,6 +197,13 @@ export function UrusKlipApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [renderStyle, setRenderStyle] = useState<ClipSettings>(() => pickClipSettings(DEFAULT_SETTINGS));
   const [renderStyleOpen, setRenderStyleOpen] = useState(true);
+  const [formSettingsOpen, setFormSettingsOpen] = useState(false);
+  const [clipStyleOpen, setClipStyleOpen] = useState(false);
+  const [storageOpen, setStorageOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [integration, setIntegration] = useState<"automation" | "manypage" | null>(null);
+  const [handoffClipId, setHandoffClipId] = useState<string | null>(null);
 
   const [tab, setTab] = useState<SourceTab>("youtube");
   const [url, setUrl] = useState("");
@@ -1196,6 +1214,70 @@ export function UrusKlipApp() {
   const hasGeminiKey = Boolean(aiSettings?.hasGeminiKey);
   const jobAnalysisSource = job?.analysisSource || job?.meta?.analysisSource;
 
+  // --- Urus Jadwal ---
+  const scheduleInJadwal = async (c: RenderedClip) => {
+    if (!job) return;
+    const id = job.id;
+    // Tab dibuka saat klik (sebelum await) agar tidak diblokir browser.
+    const tab = window.open("", "_blank");
+    if (tab) tab.opener = null;
+    setHandoffClipId(c.id);
+    setError(null);
+    const title = c.title.replace(/\*/g, "").trim();
+    try {
+      // Tahan file di worker dulu (hapus otomatis 60 detik), tanpa membuat draft ManyPage.
+      let held = false;
+      try {
+        held = (await prepareManyPage({ jobId: id, clipId: c.id, caption: title, channelIds: [] })).filesHeld;
+      } catch {
+        // Validasi ManyPage gagal: worker tetap sudah menahan file sebelum memvalidasi.
+      }
+      const res = await fetch("/api/jadwal/handoff", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "compose",
+          clip: {
+            jobId: id,
+            file: c.fileName,
+            title,
+            caption: title,
+            videoUrl: c.streamUrl,
+            thumbnailUrl: c.thumbnailUrl,
+            aspectRatio: c.ratio,
+          },
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; url?: string; error?: string } | null;
+      if (!data?.ok || !data.url) throw new Error(data?.error || "Gagal membuka Urus Jadwal.");
+      // Status hitung mundur di layar mengikuti worker.
+      const fresh = held ? null : await getJob(id).catch(() => null);
+      if (held || fresh) {
+        setJob((prev) =>
+          prev && prev.id === id
+            ? { ...prev, autoDeleteAfterDownload: fresh?.autoDeleteAfterDownload ?? false, downloadDeadlineAt: fresh?.downloadDeadlineAt ?? null }
+            : prev,
+        );
+      }
+      if (tab) tab.location.href = data.url;
+      else window.location.assign(data.url);
+    } catch (e) {
+      tab?.close();
+      setError(e instanceof Error ? e.message : "Gagal membuka Urus Jadwal.");
+    } finally {
+      setHandoffClipId(null);
+    }
+  };
+
+  const formSummary = [
+    `${customDuration.trim() || duration}d`,
+    tab !== "upload" ? downloadQuality : null,
+    renderStyle.ratio,
+    hasGeminiKey && useAiAnalyze ? "AI Aktif" : "Mode Lokal",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   // --- Chat asisten ---
   const buildChatState = () => ({
     form: {
@@ -1261,8 +1343,11 @@ export function UrusKlipApp() {
         if (plan.renderIds) void doRender(plan.renderIds, plan.drafts, plan.renderStyle);
         if (plan.manypage) {
           // Bila sekalian render, klip baru belum ada: panel cukup terisi setelah render selesai.
-          if (plan.renderIds) setNotice("Setelah render selesai, tekan \"Siapkan pengiriman\" di panel ManyPage (dalam 60 detik).");
-          else setManyPageRequest(plan.manypage);
+          if (plan.renderIds) setNotice("Setelah render selesai, buka menu ⋮ → Kirim manual ke ManyPage, lalu \"Siapkan pengiriman\" (dalam 60 detik).");
+          else {
+            setIntegration("manypage");
+            setManyPageRequest(plan.manypage);
+          }
         }
       },
     });
@@ -1270,7 +1355,7 @@ export function UrusKlipApp() {
   };
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-3 pb-36 pt-3 sm:px-6 sm:pt-5">
+    <div className="mx-auto w-full max-w-6xl px-3 pb-24 pt-3 sm:px-6 sm:pt-5">
       {/* Header */}
       <header className={`${card} sticky top-2 z-30 flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-4`}>
         <div className="flex min-w-0 items-center gap-2.5">
@@ -1339,6 +1424,54 @@ export function UrusKlipApp() {
           >
             {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
+          <button
+            type="button"
+            data-testid="more-menu-button"
+            aria-label="Menu lainnya"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+            className="rounded-full border border-[#EADAC9] p-2 hover:bg-[#F5ECE3] dark:border-[#533B32] dark:hover:bg-[#3E2723]"
+          >
+            <MoreVertical className="h-4 w-4" />
+          </button>
+          {menuOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
+              <div
+                role="menu"
+                data-testid="more-menu"
+                onKeyDown={(e) => e.key === "Escape" && setMenuOpen(false)}
+                className="absolute right-2 top-full z-50 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-[#EADAC9] bg-white p-1.5 shadow-2xl dark:border-[#533B32] dark:bg-[#241713]"
+              >
+                <a role="menuitem" href="/api/jadwal/handoff" target="_blank" rel="noopener" onClick={() => setMenuOpen(false)} className={menuItemCls}>
+                  <Calendar className="h-4 w-4 shrink-0 text-[#A66E43]" />
+                  <span className="min-w-0 flex-1">Integrasi ManyPage · Urus Jadwal</span>
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#A66E43]" />
+                </a>
+                {(
+                  [
+                    { id: "automation", label: "Auto-Posting Rutin", icon: Bot },
+                    { id: "manypage", label: "Kirim manual ke ManyPage", icon: Send },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setIntegration(m.id);
+                    }}
+                    className={menuItemCls}
+                  >
+                    <m.icon className="h-4 w-4 shrink-0 text-[#A66E43]" />
+                    <span className="min-w-0 flex-1">{m.label}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       </header>
 
@@ -1467,7 +1600,27 @@ export function UrusKlipApp() {
           )}
         </div>
 
-        <div className="mt-4">
+        <div className="mt-4 rounded-xl border border-[#EADAC9] dark:border-[#533B32]">
+          <button
+            type="button"
+            data-testid="form-settings-toggle"
+            aria-expanded={formSettingsOpen}
+            onClick={() => setFormSettingsOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
+          >
+            <span className="min-w-0">
+              <span className="block text-sm font-semibold">Pengaturan Klip &amp; Render</span>
+              {!formSettingsOpen && (
+                <span data-testid="form-settings-summary" className="block truncate text-xs text-[#6D4C41] dark:text-[#D7B48C]">
+                  {formSummary}
+                </span>
+              )}
+            </span>
+            <ChevronDown className={`h-4 w-4 shrink-0 text-[#A66E43] transition ${formSettingsOpen ? "rotate-180" : ""}`} />
+          </button>
+          {formSettingsOpen && (
+        <div className="border-t border-[#EADAC9] px-3 pb-3 dark:border-[#533B32]">
+        <div className="mt-3">
           <label htmlFor="focus-topics" className={labelCls}>
             Fokus Poin / Topik Penting <span className="font-normal normal-case">(opsional)</span>
           </label>
@@ -1620,6 +1773,10 @@ export function UrusKlipApp() {
                 {...musicPanelProps}
               />
             </div>
+          )}
+        </div>
+
+        </div>
           )}
         </div>
 
@@ -1797,15 +1954,25 @@ export function UrusKlipApp() {
                 </div>
               </div>
               <div className="mt-3 rounded-2xl border border-[#EADAC9] bg-white p-3 sm:p-4 dark:border-[#533B32] dark:bg-[#241713]">
-                <p className="mb-3 text-xs font-bold uppercase tracking-wide text-[#A66E43]">
-                  Pengaturan Tampilan &amp; Render Semua Klip (Live Preview)
-                </p>
-                <ClipRenderSettings
-                  value={renderStyle}
-                  onChange={handleGlobalRenderStyleChange}
-                  sampleTitle={drafts[highlights[0]?.id]?.title || highlights[0]?.title}
-                  {...musicPanelProps}
-                />
+                <button
+                  type="button"
+                  aria-expanded={clipStyleOpen}
+                  onClick={() => setClipStyleOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 text-left text-xs font-bold uppercase tracking-wide text-[#A66E43]"
+                >
+                  <span className="min-w-0">Pengaturan Tampilan &amp; Render Semua Klip (Live Preview)</span>
+                  <ChevronDown className={`h-4 w-4 shrink-0 transition ${clipStyleOpen ? "rotate-180" : ""}`} />
+                </button>
+                {clipStyleOpen && (
+                  <div className="mt-3">
+                    <ClipRenderSettings
+                      value={renderStyle}
+                      onChange={handleGlobalRenderStyleChange}
+                      sampleTitle={drafts[highlights[0]?.id]?.title || highlights[0]?.title}
+                      {...musicPanelProps}
+                    />
+                  </div>
+                )}
               </div>
               <div className="mt-3 grid gap-3 lg:grid-cols-2">
                 {highlights.map((h, i) => {
@@ -2212,6 +2379,17 @@ export function UrusKlipApp() {
                           <Download className="h-4 w-4" /> Download MP4
                         </a>
                       )}
+                      {!clipExpired && (
+                        <button
+                          type="button"
+                          data-testid="schedule-jadwal-button"
+                          onClick={() => scheduleInJadwal(c)}
+                          disabled={handoffClipId !== null}
+                          className={`${btnGhost} mt-2 w-full`}
+                        >
+                          {handoffClipId === c.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Calendar className="h-4 w-4" />} Jadwalkan di Urus Jadwal
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -2221,31 +2399,17 @@ export function UrusKlipApp() {
         </section>
       )}
 
-      <ManyPagePanel
-        job={job}
-        request={manyPageRequest}
-        requestConfirm={setConfirm}
-        onFilesHeld={(id) =>
-          setJob((prev) => (prev && prev.id === id ? { ...prev, autoDeleteAfterDownload: false, downloadDeadlineAt: null } : prev))
-        }
-        onFileRemoved={(id, clipId, jobExpired) =>
-          setJob((prev) =>
-            prev && prev.id === id
-              ? {
-                  ...prev,
-                  autoDeleteAfterDownload: false,
-                  downloadDeadlineAt: null,
-                  ...(jobExpired ? { fileStatus: "expired" } : {}),
-                  renderedClips: prev.renderedClips?.map((c) => (c.id === clipId ? { ...c, fileAvailable: false } : c)),
-                }
-              : prev
-          )
-        }
-      />
-
-      <AutomationPanel requestConfirm={setConfirm} />
-
       {/* Storage panel */}
+      <button type="button" data-testid="storage-toggle" aria-expanded={storageOpen} onClick={() => setStorageOpen((v) => !v)} className={toggleCardCls}>
+        <span className="flex min-w-0 items-center gap-2">
+          <HardDrive className="h-4 w-4 shrink-0 text-[#A66E43]" />
+          <span className="truncate">
+            Penyimpanan{storageSummary ? ` · ${formatStorageSize(storageSummary.activeBytes)}` : ""}
+          </span>
+        </span>
+        <ChevronDown className={`h-4 w-4 shrink-0 text-[#A66E43] transition ${storageOpen ? "rotate-180" : ""}`} />
+      </button>
+      {storageOpen && (
       <StoragePanel
         summary={storageSummary}
         loading={storageLoading}
@@ -2255,9 +2419,18 @@ export function UrusKlipApp() {
         onSaveRetention={askSaveRetention}
         onCleanupNow={askCleanupStorageNow}
       />
+      )}
 
       {/* History */}
-      <section className={`${card} mt-5 p-4 sm:p-5`}>
+      <button type="button" data-testid="history-toggle" aria-expanded={historyOpen} onClick={() => setHistoryOpen((v) => !v)} className={toggleCardCls}>
+        <span className="flex min-w-0 items-center gap-2">
+          <History className="h-4 w-4 shrink-0 text-[#A66E43]" />
+          <span className="truncate">Riwayat Job{historyTotal > 0 ? ` · ${historyTotal}` : ""}</span>
+        </span>
+        <ChevronDown className={`h-4 w-4 shrink-0 text-[#A66E43] transition ${historyOpen ? "rotate-180" : ""}`} />
+      </button>
+      {historyOpen && (
+      <section className={`${card} mt-2 p-4 sm:p-5`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <h3 className="flex items-center gap-2 text-base font-bold">
@@ -2405,8 +2578,56 @@ export function UrusKlipApp() {
           </>
         )}
       </section>
+      )}
 
       <footer className="mt-8 text-center text-xs text-[#6D4C41] dark:text-[#D7B48C]">Urus Klip · AI Video Clipper oleh Sabak Sentral</footer>
+
+      {/* Integrasi: dibuka dari menu titik tiga atau chat */}
+      <div
+        className={integration ? "fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-sm sm:items-center sm:p-4" : "hidden"}
+        onClick={() => setIntegration(null)}
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={integration === "manypage" ? "Kirim ke ManyPage" : "Auto-Posting Rutin"}
+          data-testid="integration-modal"
+          className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-[#FBF8F4] p-3 shadow-2xl sm:rounded-3xl dark:bg-[#180F0C]"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex justify-end">
+            <button type="button" aria-label="Tutup panel" onClick={() => setIntegration(null)} className={`${btnGhost} px-2.5 py-1.5 text-xs`}>
+              <X className="h-3.5 w-3.5" /> Tutup
+            </button>
+          </div>
+          <div className={integration === "manypage" ? "" : "hidden"}>
+          <ManyPagePanel
+            job={job}
+            request={manyPageRequest}
+            requestConfirm={setConfirm}
+            onFilesHeld={(id) =>
+              setJob((prev) => (prev && prev.id === id ? { ...prev, autoDeleteAfterDownload: false, downloadDeadlineAt: null } : prev))
+            }
+            onFileRemoved={(id, clipId, jobExpired) =>
+              setJob((prev) =>
+                prev && prev.id === id
+                  ? {
+                      ...prev,
+                      autoDeleteAfterDownload: false,
+                      downloadDeadlineAt: null,
+                      ...(jobExpired ? { fileStatus: "expired" } : {}),
+                      renderedClips: prev.renderedClips?.map((c) => (c.id === clipId ? { ...c, fileAvailable: false } : c)),
+                    }
+                  : prev
+              )
+            }
+          />
+          </div>
+          <div className={integration === "automation" ? "" : "hidden"}>
+            <AutomationPanel requestConfirm={setConfirm} />
+          </div>
+        </div>
+      </div>
 
       {/* Settings modal */}
       {settingsOpen && (

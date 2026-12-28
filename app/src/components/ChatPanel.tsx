@@ -63,7 +63,7 @@ export function ChatPanel({
           role="dialog"
           aria-label="Chat asisten Urus Klip"
           data-testid="chat-panel"
-          className="fixed bottom-36 left-3 z-40 flex h-[28rem] max-h-[calc(100dvh-10rem)] w-[22rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-[#EADAC9] bg-white shadow-2xl dark:border-[#533B32] dark:bg-[#241713]"
+          className="fixed bottom-20 right-3 z-40 flex h-[28rem] max-h-[calc(100dvh-6rem)] w-[22rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-[#EADAC9] bg-white shadow-2xl dark:border-[#533B32] dark:bg-[#241713]"
         >
           <div className="flex items-center justify-between gap-2 border-b border-[#EADAC9] px-3 py-2 dark:border-[#533B32]">
             <p className="text-sm font-bold">Asisten Gemini</p>
@@ -120,14 +120,13 @@ export function ChatPanel({
           </form>
         </div>
       )}
-      {/* bottom-20: menyisakan ruang di bawahnya untuk tombol instal PWA bila kelak ditambahkan */}
       <button
         type="button"
         data-testid="chat-fab"
         aria-label={open ? "Tutup chat" : "Buka chat asisten"}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="fixed bottom-20 left-3 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-[#6D4C41] text-white shadow-lg hover:bg-[#3E2723]"
+        className="fixed bottom-4 right-4 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-[#6D4C41] text-white shadow-lg hover:bg-[#3E2723]"
       >
         <MessageCircle className="h-5 w-5" />
       </button>
