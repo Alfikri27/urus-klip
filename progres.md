@@ -156,3 +156,15 @@ pm run build 0 error, render preview nyata 720x1280 terverifikasi visual, worker
 - Tes: worker 65/65, engine 36/36, app 33/33, tsc lolos, `npm run build` Turbopack lolos. Commit `6239a07` di origin/main. Deploy production sidiq-grup Ready, alias https://urus-klip.vercel.app. Worker 3891 di-restart saat 0 job aktif (PID 18276).
 - Live: usage 200 dengan Origin situs, Origin asing 403, MCP tanpa token 401, MCP dengan Bearer 200. Chat live menjawab token 0 dan tidak ada aturan auto-posting; setelah itu tercatat 1.193 token chat, biaya perkiraan Rp7,30. Playwright 360/390/1280: overflow 0, teks tidak terpotong, 0 error konsol, ikon PWA 200. Screenshot `ac90-live/chat-hp390.png` dan `ac90-live/chat-desk1280.png`.
 - Berikutnya: daftarkan Bearer MCP Urus Klip di Urus Brankas/dashboard (saat ini masih `auth: none`, jadi klien lama akan dapat 401). Jangan aktifkan auto-posting kecuali bro minta.
+
+
+## 28 Des 2026 12:47 WIB - Urus Potong digabung sebagai bagian terpisah di Urus Clip (3364c44) LIVE
+
+- Keputusan bro 12:16 WIB: Urus Potong digabung ke Urus Clip, bukan menyalin fitur Clip ke Potong.
+- Tab **Urus Potong** di https://urus-klip.vercel.app. Mesin potong dan riwayat tetap di worker Urus Potong https://potong-api.sabaksentral.com. Aplikasi lama https://uruspotong.online tetap hidup. DNS dan domain kustom tidak diubah. Data asli tidak dihapus.
+- Bagian Potong: YouTube dan upload lokal, durasi 1/2/3/4/5/10 menit + kustom, resolusi, pratinjau part, unduh part/ZIP, hitung mundur 60 detik, riwayat, cookies lewat panel Clip, pengaturan default yang bisa disembunyikan.
+- ManyPage, chat Gemini mengambang, dan Urus Jadwal memakai integrasi Urus Clip. Token Gemini dan perkiraan biaya tampil di atas bagian Potong.
+- Commit 3364c44 sudah di origin/main. Deploy produksi Vercel sidiq-grup. Worker Clip 3891 di-restart saat 0 job (PID 21428) agar salinan part Potong untuk ManyPage aktif.
+- Playwright live 360/390/1280: HTTP 200, tab Urus Potong ada, Worker Potong Online, token 1.193 perkiraan Rp7,30, menu titik tiga berisi Integrasi ManyPage · Urus Jadwal, overflow 0, error konsol 0, teks tidak terpotong.
+- Saat cek, worker Potong melaporkan 0 job karena hapus otomatis 60 detik, jadi buka ulang riwayat lama tidak bisa ditunjukkan. Pengaturan browser lama di domain uruspotong.online tidak ikut pindah karena origin berbeda.
+- Tidak ada draft/jadwal ManyPage sungguhan dan tidak ada potongan baru saat uji.
