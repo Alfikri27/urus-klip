@@ -69,6 +69,7 @@ import { paginateJobsList } from "./jobs-pagination.mjs";
 import { runChat } from "./chat.mjs";
 import { createManyPageClient, loadBrankasConfig } from "./manypage.mjs";
 import { createManyPageService } from "./manypage-service.mjs";
+import { removeScheduledClip, sameContent } from "./scheduled-cleanup.mjs";
 import { isOriginBlocked } from "./origin.mjs";
 import { createAutomation, makeCaption } from "./automation-service.mjs";
 import { handleAutomation, isAutomationPath, loadAutomationKey, serveMedia } from "./automation-http.mjs";
@@ -1289,6 +1290,7 @@ const manyPage = createManyPageService({
   publicBase: PUBLIC_BASE,
   draftsPath: path.join(ROOT_DIR, "worker", "manypage-drafts.json"),
   holdJobFiles: (jobId) => autoExpire.hold(jobId),
+  saveJob,
 });
 
 function buildDefaultClips(job, wanted, args = {}) {
@@ -1352,6 +1354,8 @@ const automation = createAutomation({
   produceClips: produceAutomationClips,
   caption: (input) => makeCaption({ ...input, config: getGeminiConfigInternal() }),
   client: createManyPageClient({ getConfig: () => loadBrankasConfig({ envPath: BRANKAS_ENV_PATH }) }),
+  removeClipFiles: ({ jobId, clipId, mediaPath }) =>
+    removeScheduledClip({ jobsDir: JOBS_DIR, jobs, saveJob, jobId, clipId, matches: (file) => sameContent(file, mediaPath) }),
   dryRun: process.env.URUS_KLIP_AUTOMATION_DRY_RUN === "1",
 });
 
@@ -2166,7 +2170,8 @@ const server = http.createServer(async (req, res) => {
         if (!job) {
           return sendJson(res, 410, { ok: false, deleted: true, error: "File dan data klip sudah dihapus otomatis." });
         }
-        if (job && (job.fileStatus === "expired" || Boolean(job.filesCleanedAt))) {
+        const scheduledAway = (job.renderedClips || []).some((c) => c.fileName === fileName && c.removedAfterScheduleAt);
+        if (scheduledAway || job.fileStatus === "expired" || Boolean(job.filesCleanedAt)) {
           return sendJson(res, 410, {
             ok: false,
             expired: true,

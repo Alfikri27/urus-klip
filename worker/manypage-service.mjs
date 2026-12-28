@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_TIMEZONE, findDraftId, normalizeChannels } from "./manypage.mjs";
+import { removeScheduledClip } from "./scheduled-cleanup.mjs";
 
 function fail(message, status = 400) {
   return Object.assign(new Error(message), { status });
@@ -27,7 +28,7 @@ export function normalizePostTime(value, timezone = DEFAULT_TIMEZONE, now = Date
   return local;
 }
 
-export function createManyPageService({ client, jobs, jobsDir, publicBase, draftsPath, holdJobFiles }) {
+export function createManyPageService({ client, jobs, jobsDir, publicBase, draftsPath, holdJobFiles, saveJob }) {
   function loadDrafts() {
     try {
       const list = JSON.parse(fs.readFileSync(draftsPath, "utf-8"));
@@ -127,6 +128,8 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
     const post = resolveClip(body);
     holdJobFiles(post.job.id);
     await validate(post);
+    // Sidik file yang dikirim: hanya file inilah yang boleh dihapus setelah dijadwalkan.
+    const sent = fs.statSync(path.join(jobsDir, post.job.id, "clips", post.fileName));
     // imageUrl (bukan video): backend ManyPage mengunduh & menyimpan salinan medianya sendiri.
     const res = await client.callTool("manypage_create_draft", {
       postType: "video",
@@ -138,15 +141,38 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
     });
     const draftId = findDraftId(res);
     if (!draftId) throw fail("ManyPage tidak mengembalikan draftId. Cek daftar draft di ManyPage sebelum mengulang.", 502);
-    const list = [...loadDrafts(), { draftId, jobId: post.job.id, clipId: post.clip.id, createdAt: new Date().toISOString() }];
+    const list = [...loadDrafts(), { draftId, jobId: post.job.id, clipId: post.clip.id, fileName: post.fileName, size: sent.size, mtimeMs: sent.mtimeMs, createdAt: new Date().toISOString() }];
     fs.writeFileSync(draftsPath, JSON.stringify(list.slice(-200), null, 2), "utf-8");
     return { ok: true, draftId, scheduled: false };
+  }
+
+  /** Jadwal sudah berhasil: ManyPage menyimpan salinannya, file lokal langsung dihapus. */
+  function removeAfterSchedule(record) {
+    const none = { fileRemoved: false, jobExpired: false };
+    if (!record?.jobId || !record.clipId) return none;
+    try {
+      holdJobFiles(record.jobId); // hapus otomatis 60 detik akan ikut membuang riwayat
+    } catch {
+      // abaikan
+    }
+    return removeScheduledClip({
+      jobsDir,
+      jobs,
+      saveJob,
+      jobId: record.jobId,
+      clipId: record.clipId,
+      fileName: record.fileName,
+      // Catatan draft lama belum menyimpan sidik file: pakai hanya file yang tidak berubah sejak draft dibuat.
+      matches: (_file, stat) =>
+        record.fileName ? stat.size === record.size && stat.mtimeMs === record.mtimeMs : stat.mtimeMs <= Date.parse(record.createdAt),
+    });
   }
 
   async function schedule(body) {
     requireConfirmed(body);
     const draftId = String(body.draftId || "").trim();
-    if (!loadDrafts().some((d) => d.draftId === draftId)) throw fail("Hanya draft yang dibuat lewat Urus Klip yang bisa dijadwalkan.");
+    const record = loadDrafts().findLast((d) => d.draftId === draftId);
+    if (!record) throw fail("Hanya draft yang dibuat lewat Urus Klip yang bisa dijadwalkan.");
     const timezone = body.timezone || DEFAULT_TIMEZONE;
     const postTime = normalizePostTime(body.postTime, timezone);
     const selected = await pickChannels(body.channelIds);
@@ -154,7 +180,8 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
     const args = { draftId, channelIds: selected.map((c) => c.id), postTime, timezone };
     await client.callTool("manypage_prepare_schedule", args); // gagal di sini = tidak ada yang dijadwalkan
     await client.callTool("manypage_schedule_post", args);
-    return { ok: true, scheduled: true, draftId, postTime, timezone, channels: selected };
+    const removed = removeAfterSchedule(record);
+    return { ok: true, scheduled: true, draftId, postTime, timezone, channels: selected, jobId: record.jobId, clipId: record.clipId, ...removed };
   }
 
   return { status, channels, prepare, draft, schedule };

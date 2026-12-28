@@ -265,8 +265,8 @@ test("kunci: fail closed dan 401 tanpa kunci", async () => {
   }
 });
 
-test("file otomatisasi tidak kena auto-expire dan dibersihkan setelah jadwal lewat", async () => {
-  const ctx = setup();
+test("file otomatisasi tidak kena auto-expire; media uji coba dibersihkan setelah jadwal lewat", async () => {
+  const ctx = setup({ dryRun: true }); // jadwal sungguhan menghapus media seketika (scheduled-cleanup.test.mjs)
   const jobs = new Map();
   const timers = [];
   const expire = createAutoExpire({ jobs, jobsDir: ctx.dir, saveJob: (j) => jobs.set(j.id, j), setTimer: (fn) => timers.push(fn), clearTimer: () => {} });

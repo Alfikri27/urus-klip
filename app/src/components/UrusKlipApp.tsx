@@ -2228,6 +2228,19 @@ export function UrusKlipApp() {
         onFilesHeld={(id) =>
           setJob((prev) => (prev && prev.id === id ? { ...prev, autoDeleteAfterDownload: false, downloadDeadlineAt: null } : prev))
         }
+        onFileRemoved={(id, clipId, jobExpired) =>
+          setJob((prev) =>
+            prev && prev.id === id
+              ? {
+                  ...prev,
+                  autoDeleteAfterDownload: false,
+                  downloadDeadlineAt: null,
+                  ...(jobExpired ? { fileStatus: "expired" } : {}),
+                  renderedClips: prev.renderedClips?.map((c) => (c.id === clipId ? { ...c, fileAvailable: false } : c)),
+                }
+              : prev
+          )
+        }
       />
 
       <AutomationPanel requestConfirm={setConfirm} />

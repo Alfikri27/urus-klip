@@ -383,6 +383,6 @@ export function createManyPageDraft(p: { jobId: string; clipId: string; caption:
 }
 
 /** Panggil hanya dari onConfirm ConfirmModal. */
-export function scheduleManyPage(p: { draftId: string; channelIds: string[]; postTime: string }): Promise<{ scheduled: boolean }> {
+export function scheduleManyPage(p: { draftId: string; channelIds: string[]; postTime: string }): Promise<{ scheduled: boolean; jobId: string; clipId: string; fileRemoved: boolean; jobExpired: boolean }> {
   return postJson("/api/manypage/schedule", { ...p, timezone: "Asia/Jakarta", confirmed: true });
 }

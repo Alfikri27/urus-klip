@@ -132,8 +132,9 @@ export async function makeCaption({ config, videoTitle, clipTitle, excerpt, fetc
  *   produceClips({ url, focusTopics, count }) -> { jobId, videoTitle, clips: [{ clipId, title, excerpt, filePath }] }
  *   caption({ videoTitle, clipTitle, excerpt }) -> string
  *   client.callTool(name, args)  (ManyPage)
+ *   removeClipFiles({ jobId, clipId, mediaPath })  (opsional) hapus file klip job setelah dijadwalkan
  */
-export function createAutomation({ dir, publicBase, listVideos, produceClips, caption, client, dryRun = false, now = () => Date.now() }) {
+export function createAutomation({ dir, publicBase, listVideos, produceClips, caption, client, removeClipFiles, dryRun = false, now = () => Date.now() }) {
   const statePath = path.join(dir, "state.json");
   const mediaDir = path.join(dir, "media");
   let running = false;
@@ -362,6 +363,25 @@ export function createAutomation({ dir, publicBase, listVideos, produceClips, ca
     save();
   }
 
+  /** Hanya setelah status "scheduled" tersimpan. Gagal hapus tidak boleh mengubah hasil jadwal. */
+  function dropScheduledFiles(item, clip) {
+    if (!clip.mediaName || !MEDIA_RE.test(clip.mediaName)) return;
+    const media = path.join(mediaDir, clip.mediaName);
+    try {
+      // Salinan media dipakai untuk mencocokkan file job, jadi file job dihapus lebih dulu.
+      removeClipFiles?.({ jobId: item.jobId, clipId: clip.clipId, mediaPath: media });
+    } catch {
+      // abaikan
+    }
+    try {
+      fs.rmSync(media, { force: true });
+      clip.mediaName = null;
+      save();
+    } catch {
+      // file terkunci: cleanupMedia mencoba lagi nanti
+    }
+  }
+
   /** Kembalikan false bila aturan dimatikan di tengah jalan. */
   async function publishClip(rule, item, clip) {
     if (clip.status === "drafting" || clip.status === "scheduling") {
@@ -443,6 +463,7 @@ export function createAutomation({ dir, publicBase, listVideos, produceClips, ca
     clip.status = "scheduled";
     clip.error = null;
     save();
+    dropScheduledFiles(item, clip);
     return true;
   }
 
@@ -490,8 +511,12 @@ export function createAutomation({ dir, publicBase, listVideos, produceClips, ca
           ? Date.parse(`${clip.postTime}+07:00`) + 3 * DAY_MS
           : Date.parse(item.updatedAt) + (item.status === "cancelled" ? 1 : 14) * DAY_MS;
         if (now() < until) continue;
-        fs.rmSync(path.join(mediaDir, clip.mediaName), { force: true });
-        clip.mediaName = null;
+        try {
+          fs.rmSync(path.join(mediaDir, clip.mediaName), { force: true });
+          clip.mediaName = null;
+        } catch {
+          // terkunci: coba lagi di putaran berikutnya
+        }
       }
     }
   }

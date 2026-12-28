@@ -16,12 +16,14 @@ export function ManyPagePanel({
   request,
   requestConfirm,
   onFilesHeld,
+  onFileRemoved,
 }: {
   job: JobRecord | null;
   /** Isian dari chat; objek baru = permintaan baru. */
   request: ManyPagePrefill | null;
   requestConfirm: (c: ConfirmDialogConfig) => void;
   onFilesHeld: (jobId: string) => void;
+  onFileRemoved: (jobId: string, clipId: string, jobExpired: boolean) => void;
 }) {
   const [status, setStatus] = useState<ManyPageStatus | null>(null);
   const [channels, setChannels] = useState<ManyPageChannel[]>([]);
@@ -136,16 +138,20 @@ export function ManyPagePanel({
     const names = channels.filter((c) => channelIds.includes(c.id)).map((c) => `${c.name} (${c.platformType})`);
     requestConfirm({
       title: "Jadwalkan posting sungguhan?",
-      message: `Draft ini akan dijadwalkan pada ${postTime.replace("T", " ")} WIB ke: ${names.join(", ")}.`,
+      message: `Draft ini akan dijadwalkan pada ${postTime.replace("T", " ")} WIB ke: ${names.join(", ")}. Setelah berhasil, file video klip ini langsung dihapus dari Urus Klip (ManyPage menyimpan salinannya).`,
       confirmLabel: "Ya, Jadwalkan",
       tone: "danger",
       onConfirm: async () => {
         setBusy(true);
         try {
-          await scheduleManyPage({ draftId, channelIds, postTime });
+          const res = await scheduleManyPage({ draftId, channelIds, postTime });
+          if (res.fileRemoved) onFileRemoved(res.jobId, res.clipId, res.jobExpired);
           setDraftId("");
           setPrepared(null);
-          setMsg({ tone: "ok", text: "Posting berhasil dijadwalkan di ManyPage." });
+          setMsg({
+            tone: "ok",
+            text: `Posting berhasil dijadwalkan di ManyPage.${res.fileRemoved ? " File video klip sudah dihapus dari Urus Klip; riwayat tetap tersimpan." : ""}`,
+          });
         } catch (e) {
           fail(e);
         } finally {
