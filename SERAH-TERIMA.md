@@ -147,3 +147,16 @@ Tanggal: 24 Desember 2026 (WIB)
 - Tarif resmi disegarkan dari https://ai.google.dev/gemini-api/docs/pricing. Jika gagal atau parsing tidak yakin, harga valid terakhir dipakai. Perubahan tarif dicatat dan tampil di rincian. Penyegaran live 28 Des 2026 14:06 WIB berhasil; tarif flash-lite input $0,30 / output $2,50, flash input $0,75 / output $3,75.
 - Tes: worker 87/87, app 42/42, engine 36/36, tsc, build. Worker 3891 di-restart saat 0 job (PID 19680), health 200. Playwright 360/390/1280: overflow 0, teks tidak terpotong, 0 error konsol. Status produksi tetap gratis setelah uji.
 - Tidak menampilkan kunci atau token. Tidak mengubah billing Google, DNS, atau data asli. Auto-posting tidak diaktifkan. Tidak ada draft/jadwal ManyPage.
+
+
+## [28 Des 2026 18:38 WIB] Urus Klip: retensi file video default 10 menit dan durasi kustom — LIVE
+
+- Permintaan bro 28 Des 2026 18.18 WIB: hapus file video setelah 30 menit karena 7 hari terlalu berat. Pukul 18.20 WIB bro mengubahnya: "10 menit aja buat, atau gak durasi ya bisa saya ketik aja terus simpan" dan "Yang file lam hapus".
+- Dikerjakan dengan Grok Build CLI di C:\kerja\urus-klip. Commit kode 04a422c di-push ke Alfikri27/urus-klip main. Deploy production Vercel sidiq-grup dpl_F5mQoMpVxSW7nPCu4xzMy6b714uW (https://urus-klip-ed4sn0di2-sidiq-grup.vercel.app), alias https://urus-klip.vercel.app.
+- Retensi berbasis retentionMinutes, default 10 menit. Setting lama 7 hari dimigrasikan sekali; pilihan baru yang disimpan pengguna tetap bertahan. Preset: 10 menit, 30 menit, 1 jam, 24 jam, 3 hari, 7 hari, Nonaktif. Input durasi kustom: angka + Menit / Jam / Hari.
+- Dialog konfirmasi Simpan Retensi dan Bersihkan File Lama Sekarang tetap ada.
+- Auto-cleanup worker tiap 2 menit. Job aktif (queued, downloading, transcribing, analyzing, rendering, uploading), transfer yang sedang berjalan, dan sumber YouTube yang belum tersimpan ke Urus Streaming tidak dihapus. Catatan riwayat teks tetap disimpan (fileStatus expired).
+- Worker 3891 di-restart 18.36 WIB saat 0 job aktif, PID 19360, retensi aktif 10 menit, /health lokal dan publik 200.
+- Pembersihan manual produksi: 0 file, 0 MB, karena worker/jobs sudah kosong. Video referensi uji lama di C:\kerja\urus-klip\uji-ref (3 file, sekitar 50,8 MB) berada di luar folder job dan tidak dihapus.
+- Tes berurutan: tsc lulus, worker 93/93, app 42/42, npm run build lulus. Playwright lokal dan live 360/390/1280: HTTP 200, overflow 0, teks tidak terpotong, 0 error konsol. Lokal menguji simpan durasi kustom menit/jam/hari, Nonaktif, dan pembersihan dengan data terpisah. Server uji lokal sudah dihentikan.
+
