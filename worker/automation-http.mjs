@@ -28,15 +28,17 @@ export function isAutomationPath(pathname) {
   return pathname === "/api/automation" || pathname.startsWith("/api/automation/");
 }
 
+const WATCH_BODY_MAX = 1024 * 1024;
+
 /** Kembalikan { status, body }. Autentikasi diperiksa sebelum body dibaca. */
-export async function handleAutomation({ req, pathname, automation, key, readJsonBody }) {
+export async function handleAutomation({ req, pathname, automation, watch, key, readJsonBody }) {
   if (!isAuthorized(req.headers[KEY_HEADER], key)) {
     return { status: 401, body: { ok: false, error: "Tidak diizinkan." } };
   }
   const route = pathname.slice("/api/automation/".length);
   const method = req.method;
-  const confirmedBody = async () => {
-    const body = await readJsonBody(req, 64 * 1024);
+  const confirmedBody = async (maxBytes = 64 * 1024) => {
+    const body = await readJsonBody(req, maxBytes);
     if (body?.confirmed !== true) {
       throw Object.assign(new Error("Aksi ini memerlukan konfirmasi pengguna (confirmed: true)."), { status: 400 });
     }
@@ -68,6 +70,54 @@ export async function handleAutomation({ req, pathname, automation, key, readJso
       automation.deleteRule(m[1]);
       return ok();
     }
+
+    if (route === "watch" || route.startsWith("watch/")) {
+      if (!watch) return { status: 404, body: { ok: false, error: "Endpoint tidak ditemukan." } };
+      if (method === "GET" && route === "watch/status") return { status: 200, body: watch.status() };
+      if (method === "GET" && route === "watch/channels") return ok({ channels: await watch.channels() });
+      if (method === "GET" && route === "watch/health") return ok({ health: watch.status().health });
+      if (method === "POST" && route === "watch/lists") {
+        const body = await confirmedBody(WATCH_BODY_MAX);
+        return ok({ list: await watch.saveList(body) });
+      }
+      if (method === "POST" && route === "watch/run") {
+        await confirmedBody();
+        if (watch.isRunning()) return ok({ started: false, message: "Pemeriksaan sedang berjalan." });
+        watch.runNow().catch((err) => console.error("[channel-watch]", err.message));
+        return ok({ started: true });
+      }
+      if (method === "POST" && route === "watch/health") {
+        await confirmedBody();
+        return ok({ health: await watch.refreshHealth() });
+      }
+      m = route.match(/^watch\/lists\/(list-[a-f0-9]{8})\/enabled$/);
+      if (method === "POST" && m) {
+        const body = await confirmedBody();
+        return ok({ list: await watch.setEnabled(m[1], body.enabled) });
+      }
+      m = route.match(/^watch\/lists\/(list-[a-f0-9]{8})\/sources$/);
+      if (method === "POST" && m) {
+        const body = await confirmedBody(WATCH_BODY_MAX);
+        return ok(await watch.addSources(m[1], body));
+      }
+      m = route.match(/^watch\/lists\/(list-[a-f0-9]{8})\/sources\/(src-[a-f0-9]{8})$/);
+      if (method === "POST" && m) {
+        const body = await confirmedBody();
+        return ok({ source: await watch.editSource(m[1], m[2], body) });
+      }
+      if (method === "DELETE" && m) {
+        await confirmedBody();
+        watch.deleteSource(m[1], m[2]);
+        return ok();
+      }
+      m = route.match(/^watch\/lists\/(list-[a-f0-9]{8})$/);
+      if (method === "DELETE" && m) {
+        await confirmedBody();
+        watch.deleteList(m[1]);
+        return ok();
+      }
+    }
+
     return { status: 404, body: { ok: false, error: "Endpoint tidak ditemukan." } };
   } catch (err) {
     return { status: err.status || 502, body: { ok: false, error: err.message || "Otomatisasi gagal." } };

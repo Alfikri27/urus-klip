@@ -673,5 +673,27 @@ export function createAutomation({ dir, publicBase, listVideos, produceClips, ca
     return fs.existsSync(p) ? p : null;
   }
 
-  return { saveRule, setEnabled, deleteRule, tick, status, summary, channels, mediaPath, isRunning: () => running };
+  /** Slot posting yang sudah terpakai untuk channel tujuan (dibaca Auto-Clipper, tanpa mengubah perilaku). */
+  function occupiedPostTimes(channelId) {
+    return [...takenSlots(channelId)];
+  }
+
+  /** Video yang sudah masuk antrean/proses auto-posting lama untuk channel tujuan yang sama. */
+  function knownVideoIds(channelId) {
+    return state.items.filter((i) => i.channelId === channelId && i.status !== "cancelled").map((i) => i.videoId);
+  }
+
+  return {
+    saveRule,
+    setEnabled,
+    deleteRule,
+    tick,
+    status,
+    summary,
+    channels,
+    mediaPath,
+    occupiedPostTimes,
+    knownVideoIds,
+    isRunning: () => running,
+  };
 }

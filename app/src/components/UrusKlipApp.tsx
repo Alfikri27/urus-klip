@@ -44,6 +44,7 @@ import { ChatPanel } from "./ChatPanel";
 import { GeminiUsageStrip } from "./GeminiUsageStrip";
 import { ManyPagePanel } from "./ManyPagePanel";
 import { AutomationPanel } from "./AutomationPanel";
+import { ChannelWatchPanel } from "./ChannelWatchPanel";
 import { planChatActions, type ChatAction, type ManyPagePrefill } from "@/lib/chat";
 import { AUTO_DELETED_MESSAGE, isJobGoneError } from "@/lib/countdown";
 import {
@@ -214,7 +215,7 @@ export function UrusKlipApp() {
   const [storageOpen, setStorageOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [integration, setIntegration] = useState<"automation" | "manypage" | null>(null);
+  const [integration, setIntegration] = useState<"automation" | "manypage" | "watch" | null>(null);
   const [section, setSection] = useState<"klip" | "potong">("klip");
   const potongRef = useRef<PotongHandle>(null);
   const [potongManyJob, setPotongManyJob] = useState<import("@/lib/potong-types").PotongJob | null>(null);
@@ -1535,6 +1536,7 @@ export function UrusKlipApp() {
                 {(
                   [
                     { id: "automation", label: "Auto-Posting Rutin", icon: Bot },
+                    { id: "watch", label: "Auto-Clipper Daftar YouTube", icon: Youtube },
                     { id: "manypage", label: "Kirim manual ke ManyPage", icon: Send },
                   ] as const
                 ).map((m) => (
@@ -2785,9 +2787,15 @@ export function UrusKlipApp() {
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={integration === "manypage" ? "Kirim ke ManyPage" : "Auto-Posting Rutin"}
+          aria-label={
+            integration === "manypage"
+              ? "Kirim ke ManyPage"
+              : integration === "watch"
+                ? "Auto-Clipper Daftar YouTube"
+                : "Auto-Posting Rutin"
+          }
           data-testid="integration-modal"
-          className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-[#FBF8F4] p-3 shadow-2xl sm:rounded-3xl dark:bg-[#180F0C]"
+          className="max-h-[92dvh] w-full max-w-3xl overflow-x-hidden overflow-y-auto rounded-t-3xl bg-[#FBF8F4] p-3 shadow-2xl sm:rounded-3xl dark:bg-[#180F0C]"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex justify-end">
@@ -2821,6 +2829,9 @@ export function UrusKlipApp() {
           </div>
           <div className={integration === "automation" ? "" : "hidden"}>
             <AutomationPanel requestConfirm={setConfirm} />
+          </div>
+          <div className={integration === "watch" ? "" : "hidden"}>
+            <ChannelWatchPanel requestConfirm={setConfirm} />
           </div>
         </div>
       </div>

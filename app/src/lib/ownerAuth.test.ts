@@ -78,6 +78,22 @@ test("proxy: butuh sesi, kunci hanya ditambahkan di server, path dibatasi", asyn
   assert.ok(seen[0].url.endsWith("/api/automation/status"));
   assert.equal(seen[0].key, env.URUS_KLIP_AUTOMATION_KEY);
   assert.ok(!(await ok.text()).includes(env.URUS_KLIP_AUTOMATION_KEY));
+
+  const watchOk = await proxyAutomation(req("GET", undefined, { cookie }), ["watch", "status"], env, fakeFetch);
+  assert.equal(watchOk.status, 200);
+  assert.ok(seen.at(-1)?.url.endsWith("/api/automation/watch/status"));
+  const bulkRes = await proxyAutomation(
+    req("POST", { text: "x".repeat(30000), confirmed: true }, { cookie }),
+    ["watch", "lists", "list-aaaaaaaa", "sources"],
+    env,
+    fakeFetch,
+  );
+  assert.equal(bulkRes.status, 200);
+  assert.equal(
+    (await proxyAutomation(req("POST", { confirmed: true }, { cookie }), ["watch", "lists", "list-aaaaaaaa", "sources", "nope"], env, fakeFetch))
+      .status,
+    404,
+  );
 });
 
 test("billing Gemini: publik ditolak, pemilik meneruskan kunci di server", async () => {

@@ -34,7 +34,8 @@
  *   POST   /api/manypage/prepare   (validasi + ringkasan, tanpa draft/jadwal)
  *   POST   /api/manypage/draft     (wajib confirmed === true)
  *   POST   /api/manypage/schedule  (wajib confirmed === true)
- *   *      /api/automation/*        (auto-posting; wajib header X-Urus-Klip-Automation-Key)
+ *   *      /api/automation/*        (auto-posting + Auto-Clipper; wajib header X-Urus-Klip-Automation-Key)
+ *   *      /api/automation/watch/*  (daftar channel YouTube per akun tujuan)
  *   GET    /media/automation/:file  (klip otomatisasi untuk ManyPage; nama acak)
  *   POST   /mcp  &  GET /mcp    (Streamable HTTP JSON-RPC 2.0 MCP)
  */
@@ -79,6 +80,11 @@ import { createPotongMediaStore } from "./potong-media.mjs";
 import { removeScheduledClip, sameContent } from "./scheduled-cleanup.mjs";
 import { isOriginBlocked } from "./origin.mjs";
 import { createAutomation, makeCaption } from "./automation-service.mjs";
+import {
+  channelIdFromHtml,
+  channelIdFromYtDlpJson,
+  createChannelWatch,
+} from "./channel-watch.mjs";
 import {
   applyStreamingToJob,
   composeClipCaption,
@@ -1594,11 +1600,62 @@ const automation = createAutomation({
   dryRun: process.env.URUS_KLIP_AUTOMATION_DRY_RUN === "1",
 });
 
+async function resolveWatchChannelId(sourceUrl) {
+  const exe = findYtDlpExe();
+  const attempts = [
+    ["--flat-playlist", "--playlist-items", "0", "--dump-single-json", "--no-warnings", "--", sourceUrl],
+    ["--flat-playlist", "--playlist-end", "1", "--dump-single-json", "--no-warnings", "--", sourceUrl],
+  ];
+  for (const args of attempts) {
+    try {
+      const res = await runSpawnCapture(exe, args, 120000);
+      if (res.code === 0) return channelIdFromYtDlpJson(res.stdout);
+    } catch {
+      // coba cara berikutnya
+    }
+  }
+  const htmlRes = await fetch(sourceUrl, {
+    redirect: "follow",
+    signal: AbortSignal.timeout(20000),
+    headers: { "User-Agent": "UrusKlip-ChannelWatch/1.0" },
+  });
+  if (!htmlRes.ok) throw new Error(`Gagal membaca halaman channel (HTTP ${htmlRes.status}).`);
+  return channelIdFromHtml(await htmlRes.text());
+}
+
+const channelWatch = createChannelWatch({
+  dir: AUTOMATION_DIR,
+  mediaDir: path.join(AUTOMATION_DIR, "media"),
+  publicBase: PUBLIC_BASE,
+  produceClips: produceAutomationClips,
+  caption: (input) =>
+    makeCaption({
+      ...input,
+      config: getGeminiConfigInternal(),
+      onUsage: (data, model) => recordGeminiUsage(GEMINI_USAGE_PATH, data, { source: "auto-clipper", model }),
+    }),
+  client: createManyPageClient({ getConfig: () => loadBrankasConfig({ envPath: BRANKAS_ENV_PATH }) }),
+  removeClipFiles: ({ jobId, clipId, mediaPath }) =>
+    removeScheduledClip({ jobsDir: JOBS_DIR, jobs, saveJob, jobId, clipId, matches: (file) => sameContent(file, mediaPath) }),
+  verifyStreaming: (link) => streaming.verifyLink(link),
+  dryRun: process.env.URUS_KLIP_AUTOMATION_DRY_RUN === "1",
+  resolveChannelId: resolveWatchChannelId,
+  listLiveVideos: (sourceUrl) => listChannelVideos({ exe: findYtDlpExe(), run: runSpawnCapture, sourceUrl, limit: 20 }),
+  legacyOccupiedSlots: (channelId) => automation.occupiedPostTimes(channelId),
+  legacyKnownVideos: (channelId) => automation.knownVideoIds(channelId),
+});
+
 function startAutomationLoop() {
   const minutes = Math.min(120, Math.max(5, Number(process.env.URUS_KLIP_AUTOMATION_INTERVAL_MIN) || 20));
   const run = () => automation.tick().catch((err) => console.error("[automation]", err.message));
   setTimeout(run, 30_000).unref();
   setInterval(run, minutes * 60_000).unref();
+}
+
+function startChannelWatchLoop() {
+  const run = () => channelWatch.tick().catch((err) => console.error("[channel-watch]", err.message));
+  setTimeout(run, 45_000).unref();
+  setInterval(run, 5 * 60_000).unref();
 }
 
 // --- MCP JSON-RPC 2.0 ---
@@ -1868,7 +1925,7 @@ const server = http.createServer(async (req, res) => {
   // Klip otomatisasi untuk ManyPage (di luar folder job: tidak kena timer 60 detik / retensi)
   const mediaMatch = pathname.match(/^\/media\/automation\/([^/]+)$/);
   if (mediaMatch && (req.method === "GET" || req.method === "HEAD")) {
-    return serveMedia(req, res, automation.mediaPath(mediaMatch[1]));
+    return serveMedia(req, res, automation.mediaPath(mediaMatch[1]) || channelWatch.mediaPath(mediaMatch[1]));
   }
   const potongMediaMatch = pathname.match(/^\/media\/potong\/([^/]+)$/);
   if (potongMediaMatch && (req.method === "GET" || req.method === "HEAD")) {
@@ -1887,6 +1944,7 @@ const server = http.createServer(async (req, res) => {
         req,
         pathname,
         automation,
+        watch: channelWatch,
         key: loadAutomationKey({ envPath: AUTOMATION_ENV_PATH }),
         readJsonBody,
       });
@@ -2684,4 +2742,5 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`[urus-klip-worker] Aktif di http://127.0.0.1:${PORT} (publik: ${PUBLIC_BASE})`);
   startAutomationLoop(); // hanya setelah port berhasil dipakai: proses kedua tidak ikut berjalan
+  startChannelWatchLoop();
 });

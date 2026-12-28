@@ -114,10 +114,13 @@ export function logout(req: Request): Response {
 }
 
 const ROUTES: Record<string, RegExp> = {
-  GET: /^(status|channels)$/,
-  POST: /^(rules|run|rules\/rule-[a-f0-9]{8}\/enabled)$/,
-  DELETE: /^rules\/rule-[a-f0-9]{8}$/,
+  GET: /^(status|channels|watch\/status|watch\/channels|watch\/health)$/,
+  POST: /^(rules|run|rules\/rule-[a-f0-9]{8}\/enabled|watch\/lists|watch\/run|watch\/health|watch\/lists\/list-[a-f0-9]{8}\/enabled|watch\/lists\/list-[a-f0-9]{8}\/sources|watch\/lists\/list-[a-f0-9]{8}\/sources\/src-[a-f0-9]{8})$/,
+  DELETE: /^(rules\/rule-[a-f0-9]{8}|watch\/lists\/list-[a-f0-9]{8}|watch\/lists\/list-[a-f0-9]{8}\/sources\/src-[a-f0-9]{8})$/,
 };
+
+const WATCH_BODY_MAX = 1024 * 1024;
+const DEFAULT_BODY_MAX = 20000;
 
 function workerBase(env: Env): string | null {
   const base = (env.URUS_KLIP_WORKER_URL || env.NEXT_PUBLIC_WORKER_URL || "https://klip-api.sabaksentral.com").trim().replace(/\/+$/, "");
@@ -174,10 +177,11 @@ export async function proxyAutomation(
     return json(503, { ok: false, error: "URL worker harus HTTPS." });
   }
   try {
+    const watchPath = path === "watch" || path.startsWith("watch/");
     const res = await fetchImpl(`${base}/api/automation/${path}`, {
       method: req.method,
       headers: { "Content-Type": "application/json", "X-Urus-Klip-Automation-Key": key },
-      body: req.method === "GET" ? undefined : (await req.text()).slice(0, 20000),
+      body: req.method === "GET" ? undefined : (await req.text()).slice(0, watchPath ? WATCH_BODY_MAX : DEFAULT_BODY_MAX),
       cache: "no-store",
       redirect: "error",
       signal: AbortSignal.timeout(55000),

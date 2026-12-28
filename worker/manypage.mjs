@@ -6,6 +6,7 @@ import fs from "node:fs";
 
 export const MANYPAGE_TOOLS = new Set([
   "manypage_list_channels",
+  "manypage_get_content_calendar",
   "manypage_validate_post",
   "manypage_create_draft",
   "manypage_prepare_schedule",
