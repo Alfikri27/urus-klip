@@ -135,3 +135,15 @@ Tanggal: 24 Desember 2026 (WIB)
 - Tes: worker 84/84, app 41/41, tsc, build lulus. Live: bundle produksi memuat clip-caption dan streaming/ensure; endpoint tanpa Origin 403, dengan Origin urus-klip 404 untuk job tidak ada (aktif). Playwright 360/390/1280: HTTP 200, overflow 0, error konsol 0, tab Urus Potong ada.
 - Tidak ada unggahan video uji ke Urus Streaming, tidak ada draft/jadwal ManyPage sungguhan, tidak ada video dihapus. Repo Urus Streaming dan Urus Jadwal tidak diubah.
 - Keterbatasan: video yang dulu diimpor ke Urus Streaming tanpa originRef yt:<id> tidak dikenali sebagai sama, jadi bisa terunggah lagi. Urus Jadwal meneruskan caption dari handoff apa adanya; bila caption diedit di Urus Jadwal dan link dihapus, Urus Jadwal sendiri belum menahannya (repo sedang dipakai worker lain). Daftar pemilik Urus Streaming kosong, jadi cadangan impor URL tidak dipakai; cadangan mengunduh ulang dengan yt-dlp.
+
+
+## [28 Des 2026 14:10 WIB] Status gratis, biaya Rp0, dan rincian pemakaian Gemini — LIVE
+
+- Status: LIVE di https://urus-klip.vercel.app. Worker https://klip-api.sabaksentral.com. Commit `d0dd8dd2d7327914e7f351bf0904e7e79db4f88c` sudah di origin/main. Deploy Vercel sidiq-grup `dpl_HWzxoKAFdovxLCQnY7rJWvmBWEro`, alias produksi https://urus-klip.vercel.app.
+- Setiap tampilan pemakaian Gemini menampilkan token terpakai, biaya, dan **API Gemini: gratis**. Selama gratis, biaya sebenarnya Rp0. Perkiraan setara tarif berbayar diberi label hanya perkiraan. Saat cek live: 1.193 token, perkiraan Rp7,30.
+- Tombol Info detail membuka model, token input/output, pemakaian per fitur, hari ini dan total, tarif, waktu diperbarui WIB, dan verifikasi 28 Des 2026 Google AI Studio Free tier akun sabaksentrals.
+- Info dimuat ulang setelah Gemini dipakai, setiap 15 detik saat halaman terlihat, dan tetap ada setelah refresh karena tersimpan di worker CPU Box (`worker/gemini-usage.json` dan `worker/gemini-meta.json`).
+- Pemilik yang sudah login dapat mengubah Gratis, Berbayar, atau Belum diverifikasi lewat ConfirmModal. POST tanpa sesi 401. Status tidak dibaca dari respons generate.
+- Tarif resmi disegarkan dari https://ai.google.dev/gemini-api/docs/pricing. Jika gagal atau parsing tidak yakin, harga valid terakhir dipakai. Perubahan tarif dicatat dan tampil di rincian. Penyegaran live 28 Des 2026 14:06 WIB berhasil; tarif flash-lite input $0,30 / output $2,50, flash input $0,75 / output $3,75.
+- Tes: worker 87/87, app 42/42, engine 36/36, tsc, build. Worker 3891 di-restart saat 0 job (PID 19680), health 200. Playwright 360/390/1280: overflow 0, teks tidak terpotong, 0 error konsol. Status produksi tetap gratis setelah uji.
+- Tidak menampilkan kunci atau token. Tidak mengubah billing Google, DNS, atau data asli. Auto-posting tidak diaktifkan. Tidak ada draft/jadwal ManyPage.
