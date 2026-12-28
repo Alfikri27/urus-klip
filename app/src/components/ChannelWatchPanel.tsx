@@ -1,8 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ListVideo, Pencil, Play, Plus, Power, RefreshCw, Search, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Download, ListVideo, Pencil, Play, Plus, Power, RefreshCw, Search, Trash2, Upload } from "lucide-react";
 import type { ConfirmDialogConfig, ManyPageChannel } from "@/lib/types";
+import {
+  IMPORT_FILE_ACCEPT,
+  YoutubeImportError,
+  applyImportedLinks,
+  buildCsvTemplate,
+  buildXlsxTemplate,
+  readYouTubeLinksFromFile,
+  type ImportMode,
+} from "@/lib/youtube-link-import";
 import {
   ALL_GROUPS,
   EMPTY_CHANNEL_FILTER,
@@ -177,6 +186,14 @@ export function ChannelWatchPanel({ requestConfirm }: { requestConfirm: (c: Conf
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>(EMPTY_CHANNEL_FILTER);
   const [openId, setOpenId] = useState<string | null>(null);
   const [bulk, setBulk] = useState("");
+  const [importMode, setImportMode] = useState<ImportMode>("merge");
+  const [importNote, setImportNote] = useState<{ tone: "ok" | "err" | "warn"; text: string } | null>(null);
+  const [importing, setImporting] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const bulkRef = useRef(bulk);
+  const openIdRef = useRef(openId);
+  bulkRef.current = bulk;
+  openIdRef.current = openId;
   const [query, setQuery] = useState("");
   const [editLink, setEditLink] = useState<{ listId: string; source: SourceLink } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -294,6 +311,7 @@ export function ChannelWatchPanel({ requestConfirm }: { requestConfirm: (c: Conf
           { text: bulk, confirmed: true },
         );
         setBulk("");
+        setImportNote(null);
         const invalidText = result.invalid.length
           ? ` Tidak valid: ${result.invalid.map((r) => `baris ${r.line} (${r.raw})`).join(", ")}.`
           : "";
@@ -329,6 +347,73 @@ export function ChannelWatchPanel({ requestConfirm }: { requestConfirm: (c: Conf
       "Link dihapus.",
       "danger",
     );
+
+  const resetFileInput = () => {
+    if (fileRef.current) fileRef.current.value = "";
+  };
+
+  const downloadBlob = (filename: string, blob: Blob) => {
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const downloadCsvTemplate = () => {
+    downloadBlob("template-link-youtube.csv", new Blob([buildCsvTemplate()], { type: "text/csv;charset=utf-8" }));
+  };
+
+  const downloadXlsxTemplate = async () => {
+    try {
+      const bytes = await buildXlsxTemplate();
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      downloadBlob(
+        "template-link-youtube.xlsx",
+        new Blob([copy], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
+      );
+    } catch {
+      setImportNote({ tone: "err", text: "Template Excel gagal dibuat. Coba unduh template CSV." });
+    }
+  };
+
+  const onImportFile = async (file: File | undefined) => {
+    if (!file) {
+      resetFileInput();
+      return;
+    }
+    setImporting(true);
+    const targetList = openId;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const extracted = await readYouTubeLinksFromFile({ name: file.name, bytes });
+      if (openIdRef.current !== targetList) return;
+      const applied = applyImportedLinks({
+        existingText: bulkRef.current,
+        importedLinks: extracted.links,
+        importedDuplicates: extracted.duplicates,
+        fileName: file.name,
+        mode: importMode,
+      });
+      setBulk(applied.text);
+      setImportNote({
+        tone: applied.warning ? "warn" : "ok",
+        text: applied.warning ? `${applied.summary} ${applied.warning}` : applied.summary,
+      });
+    } catch (e) {
+      if (openIdRef.current !== targetList) return;
+      const text =
+        e instanceof YoutubeImportError || e instanceof Error
+          ? e.message
+          : "File gagal dibaca. Isi kotak tempel tidak diubah.";
+      setImportNote({ tone: "err", text });
+    } finally {
+      setImporting(false);
+      resetFileInput();
+    }
+  };
 
   const openList = status?.lists.find((l) => l.id === openId) || null;
   const filteredSources = useMemo(() => {
@@ -437,7 +522,7 @@ export function ChannelWatchPanel({ requestConfirm }: { requestConfirm: (c: Conf
             <ul className="mt-2 space-y-3">
               {status.lists.map((list) => (
                 <li key={list.id} className={card}>
-                  <button type="button" onClick={() => { setOpenId(list.id); setQuery(""); setBulk(""); }} className="block w-full min-w-0 space-y-1 text-left">
+                  <button type="button" onClick={() => { setOpenId(list.id); setQuery(""); setBulk(""); setImportNote(null); }} className="block w-full min-w-0 space-y-1 text-left">
                     <span className="flex items-start justify-between gap-2">
                       <span className="min-w-0 break-words text-sm font-semibold">{list.name}</span>
                       <span className={`${badge} ${list.enabled ? toneOn : toneOff}`}>{list.enabled ? "Aktif" : "Nonaktif"}</span>
@@ -710,7 +795,83 @@ export function ChannelWatchPanel({ requestConfirm }: { requestConfirm: (c: Conf
                 rows={5}
                 className={`${field} min-h-[7rem] resize-y`}
               />
-              <button type="button" onClick={() => addBulk(openList)} className={btnPrimary}>
+              <div className="min-w-0 space-y-2 rounded-xl border border-[#EADAC9] bg-[#FBF8F4] p-3 dark:border-[#533B32] dark:bg-[#180F0C]">
+                <p className="text-xs font-semibold">Impor dari file</p>
+                <p className={`break-words ${muted}`}>
+                  Unggah Excel, CSV, atau TXT untuk mengisi kotak tempel. Semua sheet dan kolom dibaca. Penyimpanan tetap lewat Tambah massal.
+                </p>
+                <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                  <label className={`${btn} w-full min-w-0 cursor-pointer sm:w-auto ${importing ? "pointer-events-none opacity-50" : ""}`}>
+                    <Upload className="h-3.5 w-3.5 shrink-0" />
+                    <span className="min-w-0 break-words">{importing ? "Membaca file..." : "Unggah Excel / CSV / TXT"}</span>
+                    <input
+                      ref={fileRef}
+                      type="file"
+                      accept={IMPORT_FILE_ACCEPT}
+                      aria-label="Unggah Excel / CSV / TXT"
+                      disabled={importing}
+                      className="sr-only"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        void onImportFile(file);
+                      }}
+                    />
+                  </label>
+                  <div role="radiogroup" aria-label="Cara mengisi kotak tempel" className="flex min-w-0 flex-wrap gap-2">
+                    <label className={`${btn} min-w-0 cursor-pointer ${importMode === "merge" ? "bg-[#6D4C41]! border-[#6D4C41]! text-white! hover:bg-[#3E2723]! dark:border-[#C69763]!" : ""}`}>
+                      <input
+                        type="radio"
+                        name="channel-watch-import-mode"
+                        className="sr-only"
+                        checked={importMode === "merge"}
+                        onChange={() => setImportMode("merge")}
+                      />
+                      Gabungkan
+                    </label>
+                    <label className={`${btn} min-w-0 cursor-pointer ${importMode === "replace" ? "bg-[#6D4C41]! border-[#6D4C41]! text-white! hover:bg-[#3E2723]! dark:border-[#C69763]!" : ""}`}>
+                      <input
+                        type="radio"
+                        name="channel-watch-import-mode"
+                        className="sr-only"
+                        checked={importMode === "replace"}
+                        onChange={() => setImportMode("replace")}
+                      />
+                      Ganti isi kotak
+                    </label>
+                  </div>
+                </div>
+                <div className="min-w-0 space-y-1.5">
+                  <p className="text-xs font-semibold">Unduh Template Excel/CSV</p>
+                  <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap">
+                    <button type="button" onClick={() => void downloadXlsxTemplate()} className={`${btn} w-full min-w-0 sm:w-auto`}>
+                      <Download className="h-3.5 w-3.5 shrink-0" />
+                      <span className="break-words">Template .xlsx</span>
+                    </button>
+                    <button type="button" onClick={downloadCsvTemplate} className={`${btn} w-full min-w-0 sm:w-auto`}>
+                      <Download className="h-3.5 w-3.5 shrink-0" />
+                      <span className="break-words">Template .csv</span>
+                    </button>
+                  </div>
+                  <p className={`break-words ${muted}`}>Contoh format 1 kolom link_youtube, siap diisi.</p>
+                </div>
+                {importNote && (
+                  <p
+                    role="status"
+                    data-testid="channel-watch-import-summary"
+                    className={`break-words text-xs ${
+                      importNote.tone === "ok"
+                        ? "text-emerald-700 dark:text-emerald-300"
+                        : importNote.tone === "warn"
+                          ? "text-amber-800 dark:text-amber-300"
+                          : "text-red-700 dark:text-red-300"
+                    }`}
+                  >
+                    {importNote.text}
+                  </p>
+                )}
+              </div>
+              <button type="button" disabled={importing} onClick={() => addBulk(openList)} className={`${btnPrimary} w-full sm:w-auto`}>
                 Tambah massal
               </button>
               <label className="relative block">
