@@ -218,6 +218,33 @@ test("caption: fallback template bila Gemini mati atau gagal", async () => {
   assert.match(bad, /^Judul\n/);
 });
 
+test("caption: usageMetadata diteruskan ke pencatat", async () => {
+  const seen = [];
+  const text = await makeCaption({
+    config: { aiEnabled: true, apiKey: "k", aiModel: "gemini-3.5-flash-lite" },
+    clipTitle: "Judul",
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        candidates: [{ content: { parts: [{ text: "Caption uji" }] } }],
+        usageMetadata: { promptTokenCount: 9, candidatesTokenCount: 3, totalTokenCount: 12 },
+      }),
+    }),
+    onUsage: (data, model) => seen.push({ model, total: data.usageMetadata.totalTokenCount }),
+  });
+  assert.equal(text, "Caption uji");
+  assert.deepEqual(seen, [{ model: "gemini-3.5-flash-lite", total: 12 }]);
+});
+
+test("aturan: durasi klip divalidasi dan default 60", async () => {
+  const ctx = setup();
+  const rule = await ctx.auto.saveRule(RULE);
+  assert.equal(rule.targetDuration, 60);
+  const updated = await ctx.auto.saveRule({ ...RULE, id: rule.id, targetDuration: 45 });
+  assert.equal(updated.targetDuration, 45);
+  await assert.rejects(ctx.auto.saveRule({ ...RULE, targetDuration: 5 }), /Durasi/);
+});
+
 test("kunci: fail closed dan 401 tanpa kunci", async () => {
   const key = "k".repeat(32);
   assert.equal(isAuthorized(key, key), true);

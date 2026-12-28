@@ -14,7 +14,7 @@ export function isAllowedOrigin(origin) {
 
 /** true = request harus ditolak 403. Hanya GET status yang boleh tanpa Origin. */
 export function isOriginBlocked(method, pathname, origin) {
-  if (pathname !== "/api/chat" && !pathname.startsWith("/api/manypage/")) return false;
+  if (pathname !== "/api/chat" && pathname !== "/api/gemini-usage" && !pathname.startsWith("/api/manypage/")) return false;
   if (origin === undefined && method === "GET" && pathname === "/api/manypage/status") return false;
   return !isAllowedOrigin(origin);
 }

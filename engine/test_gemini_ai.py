@@ -434,5 +434,34 @@ class TestGeminiFallbackToLocal(unittest.TestCase):
             self.assertTrue(bool(h["niche"]))
 
 
+class TestGeminiUsageRecording(unittest.TestCase):
+    def test_records_usage_metadata_and_ignores_missing(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "gemini-usage.json")
+            with mock.patch.dict(os.environ, {"URUS_KLIP_GEMINI_USAGE_PATH": path}, clear=False):
+                clipper.record_gemini_usage({"candidates": []}, "gemini-3.5-flash-lite")
+                self.assertFalse(Path(path).exists())
+                clipper.record_gemini_usage(
+                    {
+                        "usageMetadata": {
+                            "promptTokenCount": 12,
+                            "candidatesTokenCount": 4,
+                            "thoughtsTokenCount": 1,
+                            "totalTokenCount": 17,
+                        }
+                    },
+                    "gemini-3.5-flash-lite",
+                    "analisis",
+                )
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertEqual(len(data["records"]), 1)
+            self.assertEqual(data["records"][0]["source"], "analisis")
+            self.assertEqual(data["records"][0]["totalTokenCount"], 17)
+            self.assertNotIn("api_key", json.dumps(data))
+            self.assertTrue(data["startedAt"])
+
+
 if __name__ == "__main__":
     unittest.main()

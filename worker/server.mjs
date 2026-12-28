@@ -27,6 +27,7 @@
  *   POST   /api/storage/retention
  *   POST   /api/storage/cleanup
  *   POST   /api/chat            (asisten Gemini: balasan + daftar aksi)
+ *   GET    /api/gemini-usage    (pemakaian token Gemini tercatat; Origin dikenal)
  *   GET    /api/manypage/status
  *   GET    /api/manypage/channels
  *   POST   /api/manypage/prepare   (validasi + ringkasan, tanpa draft/jadwal)
@@ -67,6 +68,8 @@ import {
 import { createAutoExpire, resolveDownloadTtlMs } from "./auto-expire.mjs";
 import { paginateJobsList } from "./jobs-pagination.mjs";
 import { runChat } from "./chat.mjs";
+import { defaultUsagePath, ensureUsageStarted, recordGeminiUsage, summarizeGeminiUsage } from "./gemini-usage.mjs";
+import { bearerToken, isMcpAuthorized, loadMcpToken } from "./mcp-auth.mjs";
 import { createManyPageClient, loadBrankasConfig } from "./manypage.mjs";
 import { createManyPageService } from "./manypage-service.mjs";
 import { removeScheduledClip, sameContent } from "./scheduled-cleanup.mjs";
@@ -87,6 +90,10 @@ const RETENTION_SETTINGS_PATH = process.env.URUS_KLIP_JOBS_DIR
   : path.join(ROOT_DIR, "worker", "retention-settings.json");
 const AUTOMATION_DIR = process.env.URUS_KLIP_AUTOMATION_DIR || path.join(ROOT_DIR, "worker", "automation");
 const AUTOMATION_ENV_PATH = path.join(ROOT_DIR, "secrets", "automation.env");
+const MCP_ENV_PATH = path.join(ROOT_DIR, "secrets", "mcp.env");
+const GEMINI_USAGE_PATH = defaultUsagePath(ROOT_DIR);
+process.env.URUS_KLIP_GEMINI_USAGE_PATH = GEMINI_USAGE_PATH;
+ensureUsageStarted(GEMINI_USAGE_PATH);
 const MUSIC_DIR = path.join(ROOT_DIR, "worker", "music");
 const MUSIC_INDEX_PATH = path.join(MUSIC_DIR, "index.json");
 const MUSIC_DEFAULTS_PATH = path.join(MUSIC_DIR, "music-defaults.json");
@@ -1322,9 +1329,17 @@ function buildDefaultClips(job, wanted, args = {}) {
 }
 
 // --- Otomatisasi auto-posting (nonaktif sampai pemilik mengaktifkan sebuah aturan) ---
-async function produceAutomationClips({ url, focusTopics, count }) {
+async function produceAutomationClips({ url, focusTopics, count, targetDuration }) {
   const analyzed = await startAnalyzeJob(
-    { sourceType: "youtube", url, focusTopics, maxHighlights: Math.max(6, count), aiEnabled: true, automation: true },
+    {
+      sourceType: "youtube",
+      url,
+      focusTopics,
+      maxHighlights: Math.max(6, count),
+      targetDuration: targetDuration || 60,
+      aiEnabled: true,
+      automation: true,
+    },
     true
   );
   if (analyzed.status !== "ready") throw new Error(analyzed.error || "Analisis video gagal.");
@@ -1352,7 +1367,12 @@ const automation = createAutomation({
   publicBase: PUBLIC_BASE,
   listVideos: (sourceUrl, limit) => listChannelVideos({ exe: findYtDlpExe(), run: runSpawnCapture, sourceUrl, limit }),
   produceClips: produceAutomationClips,
-  caption: (input) => makeCaption({ ...input, config: getGeminiConfigInternal() }),
+  caption: (input) =>
+    makeCaption({
+      ...input,
+      config: getGeminiConfigInternal(),
+      onUsage: (data, model) => recordGeminiUsage(GEMINI_USAGE_PATH, data, { source: "auto-posting", model }),
+    }),
   client: createManyPageClient({ getConfig: () => loadBrankasConfig({ envPath: BRANKAS_ENV_PATH }) }),
   removeClipFiles: ({ jobId, clipId, mediaPath }) =>
     removeScheduledClip({ jobsDir: JOBS_DIR, jobs, saveJob, jobId, clipId, matches: (file) => sameContent(file, mediaPath) }),
@@ -1457,6 +1477,11 @@ const MCP_TOOLS = [
   {
     name: "urus_klip_automation_status",
     description: "Status auto-posting ManyPage: aturan, ringkasan riwayat, dan error terakhir (read-only, tanpa rahasia).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "urus_klip_gemini_usage",
+    description: "Pemakaian token Gemini API yang tercatat (chat, analisis, auto-posting) plus biaya perkiraan. Read-only, tanpa API key.",
     inputSchema: { type: "object", properties: {} },
   },
 ];
@@ -1592,6 +1617,8 @@ async function handleMcpCall(body) {
         out = await manyPage.status();
       } else if (toolName === "urus_klip_automation_status") {
         out = automation.summary();
+      } else if (toolName === "urus_klip_gemini_usage") {
+        out = summarizeGeminiUsage(GEMINI_USAGE_PATH);
       } else {
         throw new Error(`Tool tidak dikenal: ${toolName}`);
       }
@@ -1985,16 +2012,66 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/chat") {
       try {
         const body = await readJsonBody(req, 128 * 1024);
+        const clientState = body?.state && typeof body.state === "object" && !Array.isArray(body.state) ? body.state : {};
         const result = await runChat({
           config: getGeminiConfigInternal(),
           message: body?.message,
           history: body?.history,
-          state: body?.state,
+          state: {
+            ...clientState,
+            worker: {
+              jobs: Array.from(jobs.values())
+                .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+                .slice(0, 12)
+                .map((j) => ({
+                  id: j.id,
+                  status: j.status,
+                  title: j.meta?.title || j.sourceUrl || j.id,
+                  highlights: (j.highlights || []).slice(0, 8).map((h) => ({ id: h.id, title: h.title })),
+                })),
+              automation: (() => {
+                const s = automation.status();
+                return {
+                  ok: s.ok,
+                  dryRun: s.dryRun,
+                  running: s.running,
+                  rules: (s.rules || []).map((r) => ({
+                    id: r.id,
+                    name: r.name,
+                    source: r.source,
+                    channelName: r.channelName,
+                    platform: r.platform,
+                    times: r.times,
+                    clipsPerVideo: r.clipsPerVideo,
+                    focusTopics: r.focusTopics,
+                    targetDuration: r.targetDuration || 60,
+                    enabled: r.enabled === true,
+                  })),
+                  history: (s.history || []).slice(0, 8).map((h) => ({
+                    at: h.at,
+                    source: h.source,
+                    video: h.video,
+                    clip: h.clip,
+                    channel: h.channel,
+                    postTime: h.postTime,
+                    status: h.status,
+                  })),
+                  errors: (s.errors || []).slice(0, 5),
+                };
+              })(),
+              geminiUsage: summarizeGeminiUsage(GEMINI_USAGE_PATH),
+            },
+          },
+          onUsage: (data, model) => recordGeminiUsage(GEMINI_USAGE_PATH, data, { source: "chat", model }),
         });
         return sendJson(res, 200, { ok: true, ...result });
       } catch (err) {
         return sendJson(res, err.status || 400, { ok: false, error: err.message || "Chat gagal." });
       }
+    }
+
+    if (req.method === "GET" && pathname === "/api/gemini-usage") {
+      return sendJson(res, 200, summarizeGeminiUsage(GEMINI_USAGE_PATH));
     }
 
     // Konektor ManyPage
@@ -2300,8 +2377,12 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // MCP endpoint (Streamable HTTP JSON-RPC 2.0)
+    // MCP endpoint (Streamable HTTP JSON-RPC 2.0). Wajib Bearer token.
     if (pathname === "/mcp") {
+      const expected = loadMcpToken({ envPath: MCP_ENV_PATH });
+      if (!isMcpAuthorized(bearerToken(req.headers.authorization), expected)) {
+        return sendJson(res, 401, { ok: false, error: "Tidak diizinkan." });
+      }
       if (req.method === "GET") {
         return sendJson(res, 200, {
           ok: true,

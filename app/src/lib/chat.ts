@@ -23,7 +23,20 @@ export type ChatAction =
   | { type: "set_title"; clipId: string; title: string }
   | { type: "render"; clipIds: string[] }
   | { type: "update_settings"; settings: SettingsPatch }
-  | ({ type: "prepare_manypage" } & ManyPagePrefill);
+  | ({ type: "prepare_manypage" } & ManyPagePrefill)
+  | {
+      type: "save_automation_rule";
+      id?: string;
+      name?: string;
+      source?: string;
+      channelId?: string;
+      channelName?: string;
+      times?: string[];
+      clipsPerVideo?: number;
+      focusTopics?: string;
+      targetDuration?: number;
+    }
+  | { type: "set_automation_enabled"; id?: string; name?: string; enabled: boolean };
 
 export interface ChatSnapshot {
   highlights: Highlight[];
@@ -49,6 +62,7 @@ export interface ChatPlan {
   startAnalyze: boolean;
   renderIds: string[] | null;
   manypage: ManyPagePrefill | null;
+  automation: ChatAction[];
   lines: string[];
   skipped: string[];
 }
@@ -62,12 +76,23 @@ export function planChatActions(snap: ChatSnapshot, actions: ChatAction[]): Chat
     startAnalyze: false,
     renderIds: null,
     manypage: null,
+    automation: [],
     lines: [],
     skipped: [],
   };
   const startsAnalyze = actions.some((a) => a.type === "analyze" && a.start);
   const titleOf = (id: string) => plan.drafts[id]?.title || snap.highlights.find((h) => h.id === id)?.title || id;
-  const order = ["analyze", "update_settings", "select_clips", "set_range", "set_title", "render", "prepare_manypage"];
+  const order = [
+    "analyze",
+    "update_settings",
+    "select_clips",
+    "set_range",
+    "set_title",
+    "render",
+    "prepare_manypage",
+    "save_automation_rule",
+    "set_automation_enabled",
+  ];
 
   for (const a of [...actions].sort((x, y) => order.indexOf(x.type) - order.indexOf(y.type))) {
     if (startsAnalyze && a.type !== "analyze" && a.type !== "update_settings") {
@@ -158,6 +183,21 @@ export function planChatActions(snap: ChatSnapshot, actions: ChatAction[]): Chat
       const { type: _type, ...prefill } = a;
       plan.manypage = prefill;
       plan.lines.push("Siapkan pengiriman ke ManyPage (belum membuat draft / jadwal)");
+    } else if (a.type === "save_automation_rule") {
+      plan.automation.push(a);
+      const bits = [
+        a.name ? `nama ${a.name}` : null,
+        a.source ? `sumber ${a.source}` : null,
+        a.channelName || a.channelId ? `tujuan ${a.channelName || a.channelId}` : null,
+        a.times?.length ? `jam ${a.times.join(", ")} WIB` : null,
+        a.clipsPerVideo ? `${a.clipsPerVideo} klip/video` : null,
+        a.focusTopics !== undefined ? `fokus ${a.focusTopics || "(kosong)"}` : null,
+        a.targetDuration ? `durasi ${a.targetDuration} dtk` : null,
+      ].filter(Boolean);
+      plan.lines.push(`${a.id ? "Ubah" : "Buat"} aturan auto-posting${bits.length ? `: ${bits.join(" · ")}` : ""}. Aturan baru tetap nonaktif.`);
+    } else if (a.type === "set_automation_enabled") {
+      plan.automation.push(a);
+      plan.lines.push(`${a.enabled ? "Aktifkan" : "Jeda"} aturan auto-posting ${a.name || a.id || ""}`.trim());
     }
   }
   return plan;

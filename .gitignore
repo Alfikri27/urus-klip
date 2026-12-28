@@ -5,6 +5,9 @@ engine/__pycache__/
 worker/jobs/
 worker/music/
 worker/automation/
+worker/gemini-usage.json
+worker/gemini-usage.json.lock
+worker/gemini-usage.json.*.tmp
 worker/manypage-drafts.json
 worker/*.log
 publik/*.log

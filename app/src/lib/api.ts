@@ -349,6 +349,59 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
   return parseJson<T>(res);
 }
 
+export async function fetchGeminiUsage(): Promise<import("./gemini-cost").GeminiUsage> {
+  const res = await fetch(`${getWorkerUrl()}/api/gemini-usage`, { cache: "no-store" });
+  return parseJson(res);
+}
+
+async function ownerCall<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const res = await fetch(`/api/owner/${path}`, {
+    method,
+    credentials: "include",
+    cache: "no-store",
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok === false) {
+    throw new Error(data?.error || `Permintaan gagal (HTTP ${res.status}).`);
+  }
+  return data as T;
+}
+
+export function fetchOwnerSession(): Promise<{ loggedIn: boolean; configured: boolean }> {
+  return ownerCall("session");
+}
+
+export function fetchAutomationStatus(): Promise<{
+  rules: Array<{
+    id: string;
+    name: string;
+    source: string;
+    channelId: string;
+    channelName: string;
+    times: string[];
+    clipsPerVideo: number;
+    focusTopics: string;
+    targetDuration?: number;
+    enabled: boolean;
+  }>;
+}> {
+  return ownerCall("automation/status");
+}
+
+export function fetchAutomationChannels(): Promise<{ channels: ManyPageChannel[] }> {
+  return ownerCall("automation/channels");
+}
+
+export function saveAutomationRule(body: Record<string, unknown>): Promise<unknown> {
+  return ownerCall("automation/rules", "POST", { ...body, confirmed: true });
+}
+
+export function setAutomationEnabled(id: string, enabled: boolean): Promise<unknown> {
+  return ownerCall(`automation/rules/${id}/enabled`, "POST", { enabled, confirmed: true });
+}
+
 export function sendChat(
   message: string,
   history: { role: "user" | "assistant"; text: string }[],

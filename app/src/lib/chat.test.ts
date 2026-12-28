@@ -34,3 +34,23 @@ test("rencana aksi: analisis baru menunda aksi klip; id asing dilewati", () => {
   assert.equal(plan.renderIds, null);
   assert.equal(planChatActions(snap, [{ type: "set_title", clipId: "x", title: "y" }]).lines.length, 0);
 });
+
+test("rencana aksi: usulan auto-posting hanya masuk daftar konfirmasi", () => {
+  const plan = planChatActions(snap, [
+    {
+      type: "save_automation_rule",
+      name: "Pagi",
+      source: "@channel",
+      channelName: "Clip SSC1",
+      times: ["09:00"],
+      clipsPerVideo: 2,
+      focusTopics: "waktu",
+      targetDuration: 45,
+    },
+    { type: "set_automation_enabled", name: "Pagi", enabled: false },
+  ]);
+  assert.equal(plan.automation.length, 2);
+  assert.match(plan.lines.join(" "), /nonaktif/);
+  assert.match(plan.lines.join(" "), /Jeda/);
+  assert.equal(plan.renderIds, null);
+});

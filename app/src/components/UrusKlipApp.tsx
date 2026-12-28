@@ -58,10 +58,15 @@ import {
   deleteJob,
   deleteMusicItem,
   fetchAiSettings,
+  fetchAutomationChannels,
+  fetchAutomationStatus,
   fetchCookiesStatus,
   fetchHealth,
   fetchMusicLibrary,
+  fetchOwnerSession,
   fetchStorageSummary,
+  saveAutomationRule,
+  setAutomationEnabled,
   getJob,
   sendDownloadIntent,
   importMusicUrl,
@@ -1321,7 +1326,7 @@ export function UrusKlipApp() {
       title: "Jalankan aksi dari chat?",
       message: [...plan.lines, ...skipped.map((s) => `Dilewati: ${s}`)].map((l) => `• ${l}`).join("\n"),
       confirmLabel: "Ya, Jalankan",
-      onConfirm: () => {
+      onConfirm: async () => {
         const f = plan.form;
         if (f.tab) setTab(f.tab);
         if (f.url !== undefined) setUrl(f.url);
@@ -1347,6 +1352,51 @@ export function UrusKlipApp() {
           else {
             setIntegration("manypage");
             setManyPageRequest(plan.manypage);
+          }
+        }
+        if (plan.automation.length) {
+          try {
+          const session = await fetchOwnerSession();
+          if (!session.loggedIn) {
+            setIntegration("automation");
+            throw new Error("Login pemilik dulu di panel Auto-posting, lalu ulangi konfirmasi.");
+          }
+          const status = await fetchAutomationStatus();
+          const channels = (await fetchAutomationChannels()).channels;
+          for (const action of plan.automation) {
+            if (action.type === "save_automation_rule") {
+              const existing = action.id
+                ? status.rules.find((r) => r.id === action.id)
+                : action.name
+                  ? status.rules.find((r) => r.name === action.name)
+                  : undefined;
+              const channel =
+                channels.find((c) => c.id === (action.channelId || existing?.channelId)) ||
+                channels.find((c) => c.name === (action.channelName || existing?.channelName));
+              if (!channel) throw new Error("Channel tujuan ManyPage tidak ditemukan. Sebutkan nama channel yang ada.");
+              await saveAutomationRule({
+                id: existing?.id,
+                name: action.name || existing?.name,
+                source: action.source || existing?.source,
+                channelId: channel.id,
+                times: action.times || existing?.times,
+                clipsPerVideo: action.clipsPerVideo || existing?.clipsPerVideo,
+                focusTopics: action.focusTopics !== undefined ? action.focusTopics : existing?.focusTopics || "",
+                targetDuration: action.targetDuration || existing?.targetDuration || 60,
+              });
+            } else if (action.type === "set_automation_enabled") {
+              const rule = action.id
+                ? status.rules.find((r) => r.id === action.id)
+                : status.rules.find((r) => r.name === action.name);
+              if (!rule) throw new Error("Aturan auto-posting tidak ditemukan.");
+              await setAutomationEnabled(rule.id, action.enabled);
+            }
+          }
+          setIntegration("automation");
+          setNotice("Perubahan auto-posting disimpan. Aturan baru tetap nonaktif sampai diaktifkan.");
+          } catch (e) {
+            setError(e instanceof Error ? e.message : "Gagal menyimpan auto-posting.");
+            throw e;
           }
         }
       },

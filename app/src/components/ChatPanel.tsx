@@ -3,13 +3,89 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2, MessageCircle, Send, X } from "lucide-react";
 import type { ChatAction } from "@/lib/chat";
-import { sendChat } from "@/lib/api";
+import { fetchGeminiUsage, sendChat } from "@/lib/api";
+import { costUnknown, formatCount, formatIdr, formatSince, type GeminiUsage } from "@/lib/gemini-cost";
 
 interface Message {
   role: "user" | "assistant";
   text: string;
   actions?: ChatAction[];
   error?: boolean;
+}
+
+function UsageStrip() {
+  const [usage, setUsage] = useState<GeminiUsage | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const next = await fetchGeminiUsage();
+        if (!active) return;
+        if (!next.tokens || !next.bySource) throw new Error("jawaban tidak dikenal");
+        setUsage(next);
+        setFailed(false);
+      } catch {
+        if (active) setFailed(true);
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 20_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const cost = !usage
+    ? ""
+    : costUnknown(usage)
+      ? "harga belum diketahui"
+      : `${formatIdr(usage.costIdr)} perkiraan`;
+
+  return (
+    <div className="border-b border-[#EADAC9] bg-[#FBF8F4] px-3 py-2 dark:border-[#533B32] dark:bg-[#180F0C]" data-testid="gemini-usage">
+      {!usage ? (
+        <p className="text-xs leading-snug text-[#6D4C41] dark:text-[#D7B48C]">
+          {failed ? "Catatan token belum tersedia." : "Memuat pemakaian token..."}
+        </p>
+      ) : (
+        <>
+          <p className="text-xs font-semibold leading-snug text-[#3E2723] dark:text-[#F5ECE3]">
+            Token terpakai {formatCount(usage.tokens.total)}
+            <span className="font-normal text-[#6D4C41] dark:text-[#D7B48C]"> · biaya {cost}</span>
+          </p>
+          <p className="mt-0.5 text-[11px] leading-snug text-[#6D4C41] dark:text-[#D7B48C]">
+            {usage.startedAt ? `Tercatat sejak ${formatSince(usage.startedAt)}` : "Pencatatan belum mulai"}
+            {` · hari ini ${formatCount(usage.today.tokens.total)} token`}
+          </p>
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            className="mt-0.5 text-[11px] font-semibold text-[#6D4C41] underline dark:text-[#D7B48C]"
+          >
+            {open ? "Sembunyikan rincian" : "Rincian sumber"}
+          </button>
+          {open && (
+            <ul className="mt-1 space-y-1">
+              {usage.bySource.map((row) => (
+                <li key={row.source} className="text-[11px] leading-snug text-[#6D4C41] dark:text-[#D7B48C]">
+                  {row.label}: {formatCount(row.tokens.total)} token
+                  {row.calls > 0 && !costUnknown(row) ? ` · ${formatIdr(row.costIdr)} perkiraan` : ""}
+                </li>
+              ))}
+              <li className="text-[11px] leading-snug text-[#6D4C41] dark:text-[#D7B48C]">
+                Biaya ini perkiraan dari harga resmi Google. Sisa kredit tidak ditampilkan karena tidak bisa dibaca dari penyedia.
+              </li>
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 export function ChatPanel({
@@ -63,7 +139,7 @@ export function ChatPanel({
           role="dialog"
           aria-label="Chat asisten Urus Klip"
           data-testid="chat-panel"
-          className="fixed bottom-20 right-3 z-40 flex h-[28rem] max-h-[calc(100dvh-6rem)] w-[22rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-[#EADAC9] bg-white shadow-2xl dark:border-[#533B32] dark:bg-[#241713]"
+          className="fixed bottom-20 right-3 z-40 flex h-[32rem] max-h-[calc(100dvh-6rem)] w-[22rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-[#EADAC9] bg-white shadow-2xl dark:border-[#533B32] dark:bg-[#241713]"
         >
           <div className="flex items-center justify-between gap-2 border-b border-[#EADAC9] px-3 py-2 dark:border-[#533B32]">
             <p className="text-sm font-bold">Asisten Gemini</p>
@@ -71,10 +147,11 @@ export function ChatPanel({
               <X className="h-4 w-4" />
             </button>
           </div>
+          <UsageStrip />
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-sm" aria-live="polite">
             {messages.length === 0 && (
-              <p className="text-xs text-[#6D4C41] dark:text-[#D7B48C]">
-                Contoh: “pilih klip 1 dan 2 lalu render rasio 1:1”. Semua aksi menunggu konfirmasimu.
+              <p className="text-xs leading-snug text-[#6D4C41] dark:text-[#D7B48C]">
+                Tanya status job, klip, auto-posting, atau token. Contoh: “pilih klip 1 dan 2 lalu render rasio 1:1”. Semua aksi menunggu konfirmasimu.
               </p>
             )}
             {messages.map((m, i) => (

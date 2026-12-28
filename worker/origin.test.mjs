@@ -33,6 +33,9 @@ test("origin: asing, mirip, atau kosong ditolak", () => {
 
 test("origin: hanya endpoint baru yang dibatasi", () => {
   assert.equal(isOriginBlocked("POST", "/api/chat", undefined), true);
+  assert.equal(isOriginBlocked("GET", "/api/gemini-usage", undefined), true);
+  assert.equal(isOriginBlocked("GET", "/api/gemini-usage", "https://urus-klip.vercel.app"), false);
+  assert.equal(isOriginBlocked("GET", "/api/gemini-usage", "https://evil.example"), true);
   assert.equal(isOriginBlocked("POST", "/api/manypage/draft", "https://evil.example"), true);
   assert.equal(isOriginBlocked("GET", "/api/manypage/channels", undefined), true);
   assert.equal(isOriginBlocked("GET", "/api/manypage/status", undefined), false);

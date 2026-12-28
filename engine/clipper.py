@@ -1605,6 +1605,7 @@ def _try_llm_hook_title(text: str, source_title: str = "") -> str | None:
             )
             with urllib.request.urlopen(req, timeout=6) as resp:
                 body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            record_gemini_usage(body, prov.get("model") or DEFAULT_GEMINI_MODEL, "analisis")
             parts = (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])
             cand = str(parts[0].get("text") or "")
 
@@ -3007,6 +3008,95 @@ def _validate_gemini_highlights(
     return highlights
 
 
+def _gemini_usage_path() -> str:
+    env_path = (os.environ.get("URUS_KLIP_GEMINI_USAGE_PATH") or "").strip()
+    if env_path:
+        return env_path
+    return str(Path(__file__).resolve().parent.parent / "worker" / "gemini-usage.json")
+
+
+def _usage_count(value) -> int:
+    return value if isinstance(value, int) and value >= 0 else 0
+
+
+def record_gemini_usage(data, model: str, source: str = "analisis") -> None:
+    """Catat usageMetadata asli. Gagal mencatat tidak boleh menggagalkan analisis."""
+    try:
+        meta = data.get("usageMetadata") if isinstance(data, dict) else None
+        if not isinstance(meta, dict) or not isinstance(meta.get("promptTokenCount"), int):
+            return
+        if source not in ("chat", "analisis", "auto-posting"):
+            return
+        prompt = _usage_count(meta.get("promptTokenCount"))
+        candidates = _usage_count(meta.get("candidatesTokenCount"))
+        thoughts = _usage_count(meta.get("thoughtsTokenCount"))
+        cached = _usage_count(meta.get("cachedContentTokenCount"))
+        total = meta.get("totalTokenCount")
+        total = _usage_count(total) if isinstance(total, int) else prompt + candidates + thoughts
+        safe_model = re.sub(r"[^a-zA-Z0-9._-]", "", str(model or ""))[:80] or "unknown"
+        record = {
+            "id": f"py-{os.getpid()}-{time.time_ns()}",
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + f".{int(time.time() * 1000) % 1000:03d}Z",
+            "source": source,
+            "model": safe_model,
+            "promptTokenCount": prompt,
+            "candidatesTokenCount": candidates,
+            "thoughtsTokenCount": thoughts,
+            "cachedContentTokenCount": cached,
+            "totalTokenCount": total,
+        }
+        path = _gemini_usage_path()
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        lock_path = path + ".lock"
+        deadline = time.time() + 2.0
+        fd = None
+        while fd is None:
+            try:
+                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                try:
+                    if time.time() - os.path.getmtime(lock_path) > 8:
+                        os.unlink(lock_path)
+                except OSError:
+                    pass
+                if time.time() > deadline:
+                    return
+                time.sleep(0.02)
+        try:
+            store = {"startedAt": None, "records": []}
+            if os.path.isfile(path):
+                try:
+                    with open(path, "r", encoding="utf-8") as fh:
+                        loaded = json.load(fh)
+                    if isinstance(loaded, dict) and isinstance(loaded.get("records"), list):
+                        store = loaded
+                except Exception:
+                    store = {"startedAt": None, "records": []}
+            if not store.get("startedAt"):
+                store["startedAt"] = record["at"]
+            store.setdefault("records", []).append(record)
+            if len(store["records"]) > 8000:
+                store["records"] = store["records"][-8000:]
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(store, fh, ensure_ascii=False)
+                fh.write("\n")
+            os.replace(tmp, path)
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            try:
+                os.unlink(lock_path)
+            except OSError:
+                pass
+    except Exception:
+        return
+
+
 def _call_gemini_generate_content(prompt: str, api_key: str, model: str, timeout: int = 45) -> str:
     """Panggil REST API Gemini dengan header x-goog-api-key (tidak pernah menaruh key di URL)."""
     import urllib.request
@@ -3033,6 +3123,7 @@ def _call_gemini_generate_content(prompt: str, api_key: str, model: str, timeout
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         body_raw = resp.read().decode("utf-8", errors="replace")
     data = json.loads(body_raw)
+    record_gemini_usage(data, safe_model, "analisis")
     candidates = data.get("candidates") or []
     if not candidates:
         raise ValueError("Respons Gemini tidak memiliki candidates")

@@ -99,7 +99,7 @@ export function templateCaption(clipTitle) {
 }
 
 /** Caption Gemini; gagal apa pun -> template judul. */
-export async function makeCaption({ config, videoTitle, clipTitle, excerpt, fetchImpl = fetch, timeoutMs = 30000 }) {
+export async function makeCaption({ config, videoTitle, clipTitle, excerpt, fetchImpl = fetch, timeoutMs = 30000, onUsage = null }) {
   if (!config?.aiEnabled || !config.apiKey) return templateCaption(clipTitle);
   try {
     const prompt =
@@ -117,6 +117,11 @@ export async function makeCaption({ config, videoTitle, clipTitle, excerpt, fetc
     );
     if (!res.ok) return templateCaption(clipTitle);
     const data = await res.json();
+    try {
+      onUsage?.(data, config.aiModel);
+    } catch {
+      // pencatatan tidak boleh menggagalkan caption
+    }
     const text = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").replace(/\*/g, "").trim();
     return text ? text.slice(0, 2200) : templateCaption(clipTitle);
   } catch {
@@ -223,6 +228,11 @@ export function createAutomation({ dir, publicBase, listVideos, produceClips, ca
     const clipsPerVideo = Number(input.clipsPerVideo);
     if (!Number.isInteger(clipsPerVideo) || clipsPerVideo < 1 || clipsPerVideo > 5) throw fail("Jumlah klip per video harus 1-5.");
     const focusTopics = String(input.focusTopics ?? "").trim().slice(0, 200);
+    const rawDuration = input.targetDuration === undefined || input.targetDuration === null || input.targetDuration === ""
+      ? (existing?.targetDuration || 60)
+      : Number(input.targetDuration);
+    if (!Number.isInteger(rawDuration) || rawDuration < 10 || rawDuration > 300) throw fail("Durasi klip harus 10-300 detik.");
+    const targetDuration = rawDuration;
     const channel = (await channels()).find((c) => c.id === String(input.channelId || ""));
     if (!channel) throw fail("Pilih channel tujuan dari daftar ManyPage.");
 
@@ -239,6 +249,7 @@ export function createAutomation({ dir, publicBase, listVideos, produceClips, ca
       times,
       clipsPerVideo,
       focusTopics,
+      targetDuration,
       updatedAt: iso(),
     });
     // Ganti sumber/tujuan selalu mematikan aturan: harus diaktifkan lagi secara sadar.
@@ -341,7 +352,12 @@ export function createAutomation({ dir, publicBase, listVideos, produceClips, ca
   const stillActive = (rule, item) => rule.enabled && findRule(rule.id) === rule && item.status === "pending";
 
   async function prepareClips(rule, item) {
-    const out = await produceClips({ url: item.videoUrl, focusTopics: rule.focusTopics, count: rule.clipsPerVideo });
+    const out = await produceClips({
+      url: item.videoUrl,
+      focusTopics: rule.focusTopics,
+      count: rule.clipsPerVideo,
+      targetDuration: rule.targetDuration || 60,
+    });
     if (!out?.clips?.length) throw new Error("Tidak ada klip yang dihasilkan dari video ini.");
     fs.mkdirSync(mediaDir, { recursive: true });
     const clips = out.clips.slice(0, rule.clipsPerVideo).map((c) => {
@@ -558,6 +574,7 @@ export function createAutomation({ dir, publicBase, listVideos, produceClips, ca
       times: r.times,
       clipsPerVideo: r.clipsPerVideo,
       focusTopics: r.focusTopics,
+      targetDuration: r.targetDuration || 60,
       enabled: r.enabled === true,
       lastCheckedAt: r.lastCheckedAt || null,
     };
