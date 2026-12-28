@@ -145,3 +145,14 @@ pm run build 0 error, render preview nyata 720x1280 terverifikasi visual, worker
 - Deploy production sidiq-grup Ready, alias https://urus-klip.vercel.app. Worker 3891 di-restart 07:49 WIB saat 0 job aktif (PID 9640), health lokal dan publik 200.
 - Playwright live 360/390/1280: HTTP 200, overflow 0, error halaman 0, ikon PWA 200. Bundle live memuat teks baru konfirmasi jadwal.
 - Kondisi penyimpanan saat dicek 07:3x WIB: 0 MB, 0 file aktif, 0 riwayat, worker/jobs kosong. Penyebab kosongnya tidak ditelusuri; fitur ini tidak menghapus file lama.
+
+## 28 Des 2026 12:16 WIB - Token Gemini di chat mengambang + arahkan auto-posting lewat konfirmasi (6239a07) LIVE
+
+- Permintaan bro 12:00 WIB: chat Gemini mengambang menampilkan pemakaian token di atas, bisa ditanya status, dan bisa mengarahkan auto-posting.
+- Chat menampilkan token terpakai, biaya perkiraan, sejak kapan dicatat, hari ini, dan rincian per sumber (chat / analisis / auto-posting). Sisa kredit tidak ditampilkan karena penyedia tidak memberikannya. Pemakaian sebelum 28 Des 2026 12:11 WIB tidak dikarang.
+- Pencatatan dari `usageMetadata` Gemini: chat (`worker/chat.mjs`), analisis dan judul hook (`engine/clipper.py`), caption auto-posting (`worker/automation-service.mjs`). File `worker/gemini-usage.json` tulis atomik, tahan restart, diabaikan git.
+- Endpoint `GET /api/gemini-usage` menolak Origin asing. MCP `/mcp` wajib Bearer; tool read-only `urus_klip_gemini_usage`. Token di `secrets/mcp.env` (tidak di-commit).
+- Chat bisa mengusulkan simpan/ubah aturan auto-posting (sumber YouTube, klip per video, fokus topik, durasi, channel ManyPage, jam WIB) dan jeda/aktifkan. Semua tetap lewat ConfirmModal. Aturan baru tetap nonaktif. Tidak ada aturan produksi yang diubah, tidak ada draft/jadwal ManyPage.
+- Tes: worker 65/65, engine 36/36, app 33/33, tsc lolos, `npm run build` Turbopack lolos. Commit `6239a07` di origin/main. Deploy production sidiq-grup Ready, alias https://urus-klip.vercel.app. Worker 3891 di-restart saat 0 job aktif (PID 18276).
+- Live: usage 200 dengan Origin situs, Origin asing 403, MCP tanpa token 401, MCP dengan Bearer 200. Chat live menjawab token 0 dan tidak ada aturan auto-posting; setelah itu tercatat 1.193 token chat, biaya perkiraan Rp7,30. Playwright 360/390/1280: overflow 0, teks tidak terpotong, 0 error konsol, ikon PWA 200. Screenshot `ac90-live/chat-hp390.png` dan `ac90-live/chat-desk1280.png`.
+- Berikutnya: daftarkan Bearer MCP Urus Klip di Urus Brankas/dashboard (saat ini masih `auth: none`, jadi klien lama akan dapat 401). Jangan aktifkan auto-posting kecuali bro minta.

@@ -97,3 +97,15 @@ Tanggal: 24 Desember 2026 (WIB)
 - Deploy production sidiq-grup Ready, alias https://urus-klip.vercel.app. Worker 3891 di-restart 07:49 WIB saat 0 job aktif (PID 9640), health lokal dan publik 200.
 - Playwright live 360/390/1280: HTTP 200, overflow 0, error halaman 0, ikon PWA 200. Bundle live memuat teks baru konfirmasi jadwal.
 - Kondisi penyimpanan saat dicek 07:3x WIB: 0 MB, 0 file aktif, 0 riwayat, worker/jobs kosong. Penyebab kosongnya tidak ditelusuri; fitur ini tidak menghapus file lama.
+
+## 28 Des 2026 12:16 WIB - Token Gemini di chat mengambang + arahkan auto-posting lewat konfirmasi (6239a07) LIVE
+
+- Status: LIVE di https://urus-klip.vercel.app. Worker https://klip-api.sabaksentral.com. Commit `6239a073b4d580d2ca21c5acef899172f9ba8a30` sudah di origin/main. Deploy Vercel sidiq-grup `dpl_31f4ZZroM2SKZxBsX9WFFa6aJRLS`, alias produksi https://urus-klip.vercel.app.
+- Chat mengambang (kanan bawah) menampilkan di atas panel: token terpakai, biaya perkiraan, tercatat sejak, token hari ini, dan rincian sumber. Label biaya selalu "perkiraan". Sisa kredit tidak ditampilkan.
+- Pencatatan mulai 28 Des 2026 12:11 WIB. Sumber: chat asisten, analisis klip, caption auto-posting. Angka dari usageMetadata Gemini, disimpan di `worker/gemini-usage.json`.
+- MCP privat sekarang wajib Bearer. Tanpa token: 401. Tool baru read-only: `urus_klip_gemini_usage`. Token ada di `secrets/mcp.env` di CPU Box, tidak masuk git dan tidak ditulis di dokumen ini.
+- Chat menjawab status job, klip, auto-posting, dan token. Usulan ubah aturan atau jeda/aktifkan auto-posting hanya jalan setelah ConfirmModal dan login pemilik. Aturan baru tetap nonaktif.
+- Tidak mengaktifkan auto-posting. `worker/automation/state.json` tetap rules kosong. Tidak ada draft atau jadwal ManyPage dari pekerjaan ini.
+- Tes ulang 12:16 WIB: worker 65/65, engine 36/36, app 33/33, `npx tsc --noEmit` 0. Build Turbopack sebelumnya lolos. Worker PID 18276, health lokal dan publik 200, 0 job.
+- Live: GET `/api/gemini-usage` 200, Origin asing 403, chat tanpa Origin 403. Setelah satu pertanyaan chat: 1.193 token, perkiraan Rp7,30. Screenshot chat terbuka: `C:\kerja\urus-klip\ac90-live\chat-hp390.png` dan `chat-desk1280.png`.
+- Berikutnya: Urus Brankas/dashboard masih mencatat MCP urus-klip sebagai `auth: none`. Klien itu perlu dikasih Bearer yang sama, jika tidak panggilan MCP akan 401. Pencatatan analisis dan caption auto-posting baru terisi saat Gemini benar-benar dipanggil lagi.
