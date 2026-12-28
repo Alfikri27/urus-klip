@@ -121,3 +121,17 @@ Tanggal: 24 Desember 2026 (WIB)
 - Playwright live 360/390/1280: HTTP 200, tab Urus Potong ada, Worker Potong Online, token 1.193 perkiraan Rp7,30, menu titik tiga berisi Integrasi ManyPage · Urus Jadwal, overflow 0, error konsol 0, teks tidak terpotong.
 - Saat cek, worker Potong melaporkan 0 job karena hapus otomatis 60 detik, jadi buka ulang riwayat lama tidak bisa ditunjukkan. Pengaturan browser lama di domain uruspotong.online tidak ikut pindah karena origin berbeda.
 - Tidak ada draft/jadwal ManyPage sungguhan dan tidak ada potongan baru saat uji.
+
+
+## [28 Des 2026 13:56 WIB] Urus Klip terhubung ke Urus Streaming: versi lengkap + link di atas caption klip — LIVE
+
+- Permintaan bro 13.27–13.34 WIB: klip otomatis dari YouTube juga menyimpan versi lengkap ke Urus Streaming; setiap video sumber punya link streaming sendiri dan semua klip dari video itu memakai link yang sama; banyak referensi YouTube tersimpan dicek berkala; caption tiap klip ditulis Gemini dan berbeda, dengan link streaming saja di baris pertama lalu judul singkat di bawahnya ("link aja sama judul").
+- Dikerjakan dengan Grok Build CLI (akun sabaksentrals) di C:\kerja\urus-klip. Commit 36b7ac7, push ke Alfikri27/urus-klip main. Deploy production Vercel sidiq-grup: https://urus-klip.vercel.app (urus-klip-nothocghq-sidiq-grup). Worker Clip 3891 di-restart saat 0 job (PID baru 684, 13.54 WIB).
+- Alur: setelah analisis, file sumber lokal diunggah ke Urus Streaming lewat API worker privat (Bearer token di secrets/streaming.env, tidak masuk git) dengan originRef yt:<id YouTube>; video yang sudah ada dipakai ulang. Link diverifikasi terbuka sebelum dianggap tersimpan.
+- Caption: baris 1 https://urusstreaming.online/v/<kode>, baris 2 judul singkat Gemini (cadangan: judul klip). Link disisipkan aplikasi. Berlaku untuk otomatisasi, ManyPage manual, handoff Urus Jadwal, dan tab Urus Potong bila sumbernya YouTube.
+- Penahanan: posting/jadwal/handoff ditahan bila link belum ada atau tidak terverifikasi; sumber lokal tidak dihapus sebelum versi lengkap tersimpan (render otomatis, hapus setelah jadwal, retensi, auto-expire).
+- Otomatisasi lama dipertahankan: aturan baru nonaktif, baseline video lama, anti duplikat, maksimal 20 referensi. State otomatisasi saat ini masih kosong (belum ada referensi tersimpan).
+- Endpoint baru /api/streaming/ensure dan /api/clip-caption dibatasi Origin seperti /api/manypage/*.
+- Tes: worker 84/84, app 41/41, tsc, build lulus. Live: bundle produksi memuat clip-caption dan streaming/ensure; endpoint tanpa Origin 403, dengan Origin urus-klip 404 untuk job tidak ada (aktif). Playwright 360/390/1280: HTTP 200, overflow 0, error konsol 0, tab Urus Potong ada.
+- Tidak ada unggahan video uji ke Urus Streaming, tidak ada draft/jadwal ManyPage sungguhan, tidak ada video dihapus. Repo Urus Streaming dan Urus Jadwal tidak diubah.
+- Keterbatasan: video yang dulu diimpor ke Urus Streaming tanpa originRef yt:<id> tidak dikenali sebagai sama, jadi bisa terunggah lagi. Urus Jadwal meneruskan caption dari handoff apa adanya; bila caption diedit di Urus Jadwal dan link dihapus, Urus Jadwal sendiri belum menahannya (repo sedang dipakai worker lain). Daftar pemilik Urus Streaming kosong, jadi cadangan impor URL tidak dipakai; cadangan mengunduh ulang dengan yt-dlp.
