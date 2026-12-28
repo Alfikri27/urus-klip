@@ -10,8 +10,12 @@ import {
   clampMusicVolume,
   clampRange,
   formatBytes,
+  convertRetentionInputToMinutes,
+  formatRetentionDuration,
   formatRetentionRule,
   formatStorageSize,
+  resolveSummaryRetentionMinutes,
+  retentionMinutesToCustomFields,
   formatTime,
   isDriveUrl,
   isJobFilesExpired,
@@ -326,9 +330,37 @@ test("storage formatting, retention rules, expired job detection, and unique job
   assert.equal(formatStorageSize(2.5 * 1024 * 1024 * 1024), "2.50 GB");
   assert.equal(formatBytes(2.5 * 1024 * 1024 * 1024), "2.50 GB");
 
-  assert.match(formatRetentionRule(7), /7 hari.*catatan riwayat tetap disimpan/i);
-  assert.match(formatRetentionRule(14), /14 hari/i);
+  assert.equal(formatRetentionDuration(10), "10 menit");
+  assert.equal(formatRetentionDuration(30), "30 menit");
+  assert.equal(formatRetentionDuration(60), "1 jam");
+  assert.equal(formatRetentionDuration(1440), "24 jam");
+  assert.equal(formatRetentionDuration(4320), "3 hari");
+  assert.equal(formatRetentionDuration(10080), "7 hari");
+  assert.equal(formatRetentionDuration(45), "45 menit");
+  assert.equal(formatRetentionDuration(0), "Nonaktif");
+
+  assert.match(formatRetentionRule(10), /10 menit.*catatan riwayat tetap disimpan/i);
+  assert.match(formatRetentionRule(60), /1 jam/i);
+  assert.match(formatRetentionRule(10080), /7 hari/i);
   assert.match(formatRetentionRule(0), /nonaktif/i);
+
+  assert.equal(convertRetentionInputToMinutes("10", "minutes"), 10);
+  assert.equal(convertRetentionInputToMinutes("2", "hours"), 120);
+  assert.equal(convertRetentionInputToMinutes("3", "days"), 4320);
+  assert.throws(() => convertRetentionInputToMinutes("", "minutes"), /isi durasi/i);
+  assert.throws(() => convertRetentionInputToMinutes("0", "minutes"), /lebih dari 0/i);
+  assert.throws(() => convertRetentionInputToMinutes("-5", "minutes"), /bilangan bulat positif/i);
+  assert.throws(() => convertRetentionInputToMinutes("1.5", "hours"), /bilangan bulat positif/i);
+
+  assert.deepEqual(retentionMinutesToCustomFields(10), { amount: "10", unit: "minutes" });
+  assert.deepEqual(retentionMinutesToCustomFields(60), { amount: "1", unit: "hours" });
+  assert.deepEqual(retentionMinutesToCustomFields(1440), { amount: "24", unit: "hours" });
+  assert.deepEqual(retentionMinutesToCustomFields(10080), { amount: "7", unit: "days" });
+  assert.deepEqual(retentionMinutesToCustomFields(45), { amount: "45", unit: "minutes" });
+
+  assert.equal(resolveSummaryRetentionMinutes({ retentionMinutes: 45, retentionDays: 7 }), 45);
+  assert.equal(resolveSummaryRetentionMinutes({ retentionDays: 7 }), 10);
+  assert.equal(resolveSummaryRetentionMinutes({ retentionDays: 0 }), 0);
 
   assert.equal(isJobFilesExpired({ fileStatus: "expired" }), true);
   assert.equal(isJobFilesExpired({ fileStatus: "active" }), false);

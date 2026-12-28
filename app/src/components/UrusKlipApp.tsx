@@ -96,7 +96,9 @@ import {
   cloneBuiltInNiches,
   formatBytes,
   formatDateTime,
+  formatRetentionDuration,
   formatRetentionRule,
+  resolveSummaryRetentionMinutes,
   formatStorageSize,
   formatTime,
   isDriveUrl,
@@ -140,7 +142,7 @@ import type {
   Quality,
   RenderClipPayload,
   RenderedClip,
-  RetentionDays,
+  RetentionMinutes,
   SourceTab,
   StorageSummary,
 } from "@/lib/types";
@@ -740,8 +742,8 @@ export function UrusKlipApp() {
     });
   };
 
-  const askSaveRetention = (days: RetentionDays) => {
-    const ruleDesc = formatRetentionRule(days);
+  const askSaveRetention = (minutes: RetentionMinutes) => {
+    const ruleDesc = formatRetentionRule(minutes);
     setConfirm({
       title: "Simpan pengaturan retensi?",
       message: `Apakah Anda yakin ingin menyimpan pengaturan retensi? ${ruleDesc}.`,
@@ -752,11 +754,12 @@ export function UrusKlipApp() {
         setStorageBusy(true);
         setStorageNotice(null);
         try {
-          const updated = await updateStorageRetention(days);
+          const updated = await updateStorageRetention(minutes);
           setStorageSummary(updated);
+          const saved = resolveSummaryRetentionMinutes(updated);
           const msg =
-            updated.retentionDays > 0
-              ? `Pengaturan retensi disimpan: auto-hapus file video setelah ${updated.retentionDays} hari.`
+            saved > 0
+              ? `Pengaturan retensi disimpan: auto-hapus file video setelah ${formatRetentionDuration(saved)}.`
               : "Pengaturan retensi disimpan: auto-hapus dinonaktifkan.";
           setStorageNotice({ tone: "ok", text: msg });
           setNotice(msg);
@@ -772,14 +775,17 @@ export function UrusKlipApp() {
   };
 
   const askCleanupStorageNow = () => {
-    const daysHint =
-      storageSummary && storageSummary.retentionDays > 0
-        ? storageSummary.retentionDays
-        : storageSummary?.lastActiveRetentionDays || 7;
+    const savedMinutes = resolveSummaryRetentionMinutes(storageSummary);
+    const lastActive =
+      storageSummary?.lastActiveRetentionMinutes && storageSummary.lastActiveRetentionMinutes > 0
+        ? storageSummary.lastActiveRetentionMinutes
+        : 10;
+    const minutesHint = savedMinutes > 0 ? savedMinutes : lastActive;
+    const durationHint = formatRetentionDuration(minutesHint);
     const extraInfo =
-      storageSummary && storageSummary.retentionDays === 0
-        ? `Auto-hapus sedang nonaktif, pembersihan manual akan memakai batas ${daysHint} hari. Catatan riwayat teks tetap disimpan.`
-        : `File video yang lebih lama dari ${daysHint} hari akan dihapus, sedangkan catatan riwayat teks tetap disimpan.`;
+      storageSummary && savedMinutes === 0
+        ? `Auto-hapus sedang nonaktif, pembersihan manual akan memakai batas ${durationHint}. Catatan riwayat teks tetap disimpan.`
+        : `File video yang lebih lama dari ${durationHint} akan dihapus, sedangkan catatan riwayat teks tetap disimpan.`;
     setConfirm({
       title: "Bersihkan file video lama sekarang?",
       message: `Apakah Anda yakin ingin menghapus file video lama? ${extraInfo}`,
@@ -808,7 +814,7 @@ export function UrusKlipApp() {
           const summaryMsg =
             res.deletedFiles > 0
               ? `Pembersihan selesai: ${res.deletedFiles} file dihapus, hemat ${formatStorageSize(res.freedBytes)} (${res.cleanedJobs} job dibersihkan).`
-              : `Tidak ada file video lama yang melewati batas ${res.retentionDaysUsed ?? daysHint} hari.`;
+              : `Tidak ada file video lama yang melewati batas ${formatRetentionDuration(res.retentionMinutesUsed ?? minutesHint)}.`;
           setStorageNotice({ tone: "ok", text: summaryMsg });
           setNotice(summaryMsg);
         } catch (e) {

@@ -10,7 +10,7 @@ import type {
   MusicItem,
   MusicLibraryResponse,
   RenderClipPayload,
-  RetentionDays,
+  RetentionMinutes,
   SourceTab,
   StorageCleanupResult,
   StorageSummary,
@@ -212,11 +212,11 @@ export async function fetchStorageSummary(): Promise<StorageSummary> {
   return parseJson<StorageSummary>(res);
 }
 
-export async function updateStorageRetention(retentionDays: RetentionDays): Promise<StorageSummary> {
+export async function updateStorageRetention(retentionMinutes: RetentionMinutes): Promise<StorageSummary> {
   const res = await fetch(`${getWorkerUrl()}/api/storage/retention`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ retentionDays }),
+    body: JSON.stringify({ retentionMinutes }),
   });
   return parseJson<StorageSummary>(res);
 }

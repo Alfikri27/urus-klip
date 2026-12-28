@@ -2,15 +2,25 @@ import fs from "node:fs";
 import path from "node:path";
 import { mustHoldSource } from "./streaming.mjs";
 
+export const MINUTES_PER_HOUR = 60;
+export const MINUTES_PER_DAY = 24 * 60;
+export const DEFAULT_RETENTION_MINUTES = 10;
+export const DEFAULT_RETENTION_DAYS = 7; // nilai lama, hanya untuk baca file pra-migrasi
+export const MAX_RETENTION_MINUTES = 36500 * MINUTES_PER_DAY; // 100 tahun
 export const VALID_RETENTION_DAYS = Object.freeze([0, 3, 7, 14]);
 export const VALID_RETENTION_SET = new Set(VALID_RETENTION_DAYS);
-export const DEFAULT_RETENTION_DAYS = 7;
-export const CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 jam
+export const CLEANUP_INTERVAL_MS = 2 * 60 * 1000; // 2 menit
 export const STARTUP_CLEANUP_DELAY_MS = 8 * 1000; // 8 detik setelah startup
 
 export const JOB_ID_RE = /^[a-zA-Z0-9_-]+$/;
-export const ACTIVE_JOB_STATUSES = new Set(["analyzing", "rendering"]);
-
+export const ACTIVE_JOB_STATUSES = new Set([
+  "queued",
+  "downloading",
+  "transcribing",
+  "analyzing",
+  "rendering",
+  "uploading",
+]);
 // Ekstensi file video fisik & arsip zip yang dibersihkan saat melewati batas retensi
 export const VIDEO_FILE_EXTENSIONS = new Set([
   ".mp4",
@@ -42,28 +52,117 @@ export function roundMB(bytes) {
   return Math.round((b / (1024 * 1024)) * 100) / 100;
 }
 
-export function validateRetentionDays(raw) {
-  if (typeof raw === "boolean" || raw === null || raw === undefined) {
-    throw new Error("Nilai retentionDays tidak valid. Pilihan yang diizinkan: 3, 7, 14 hari, atau 0 (nonaktif).");
+export function minutesFromUnit(amount, unit) {
+  const n = Number(amount);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new Error("Durasi harus bilangan bulat positif.");
   }
-  let parsed;
+  const u = String(unit || "").trim().toLowerCase();
+  if (u === "minutes" || u === "minute" || u === "menit") return n;
+  if (u === "hours" || u === "hour" || u === "jam") return n * MINUTES_PER_HOUR;
+  if (u === "days" || u === "day" || u === "hari") return n * MINUTES_PER_DAY;
+  throw new Error("Satuan durasi tidak valid. Pilih Menit, Jam, atau Hari.");
+}
+
+export function formatRetentionDuration(minutes) {
+  const m = Number(minutes);
+  if (!Number.isFinite(m) || m <= 0) return "Nonaktif";
+  if (m === MINUTES_PER_DAY) return "24 jam";
+  if (m % MINUTES_PER_DAY === 0 && m >= 2 * MINUTES_PER_DAY) return `${m / MINUTES_PER_DAY} hari`;
+  if (m % MINUTES_PER_HOUR === 0 && m >= MINUTES_PER_HOUR) return `${m / MINUTES_PER_HOUR} jam`;
+  return `${m} menit`;
+}
+
+function parseInteger(raw) {
+  if (typeof raw === "boolean" || raw === null || raw === undefined) return null;
   if (typeof raw === "number") {
-    parsed = raw;
-  } else if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
-    parsed = Number(raw.trim());
-  } else {
-    throw new Error("Nilai retentionDays tidak valid. Pilihan yang diizinkan: 3, 7, 14 hari, atau 0 (nonaktif).");
+    return Number.isInteger(raw) ? raw : null;
   }
-  if (!Number.isInteger(parsed) || !VALID_RETENTION_SET.has(parsed)) {
-    throw new Error("Nilai retentionDays tidak valid. Pilihan yang diizinkan: 3, 7, 14 hari, atau 0 (nonaktif).");
+  if (typeof raw === "string" && /^-?\d+$/.test(raw.trim())) {
+    return Number(raw.trim());
+  }
+  return null;
+}
+
+export function validateRetentionMinutes(raw, { allowZero = true } = {}) {
+  const parsed = parseInteger(raw);
+  if (parsed === null) {
+    throw new Error("Nilai retentionMinutes tidak valid. Isi bilangan bulat positif dalam menit, atau 0 untuk nonaktif.");
+  }
+  if (parsed === 0) {
+    if (!allowZero) {
+      throw new Error("Durasi retensi harus lebih dari 0. Untuk menonaktifkan, pilih Nonaktif.");
+    }
+    return 0;
+  }
+  if (parsed < 0) {
+    throw new Error("Durasi retensi tidak boleh negatif.");
+  }
+  if (parsed > MAX_RETENTION_MINUTES) {
+    throw new Error("Durasi retensi terlalu besar.");
   }
   return parsed;
 }
 
+export function validateRetentionDays(raw) {
+  if (typeof raw === "boolean" || raw === null || raw === undefined) {
+    throw new Error("Nilai retentionDays tidak valid. Isi bilangan bulat 0 atau lebih.");
+  }
+  const parsed = parseInteger(raw);
+  if (parsed === null || parsed < 0) {
+    throw new Error("Nilai retentionDays tidak valid. Isi bilangan bulat 0 atau lebih.");
+  }
+  if (parsed > 36500) {
+    throw new Error("Nilai retentionDays terlalu besar.");
+  }
+  return parsed;
+}
+
+export function daysToMinutes(days) {
+  const d = validateRetentionDays(days);
+  return d === 0 ? 0 : d * MINUTES_PER_DAY;
+}
+
+export function minutesToDaysField(minutes) {
+  const m = Number(minutes) || 0;
+  if (m <= 0) return 0;
+  return m / MINUTES_PER_DAY;
+}
+
+export function resolveRetentionMinutesFromPayload(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new Error("Payload pengaturan retensi tidak valid.");
+  }
+  if (body.retentionMinutes !== undefined) {
+    return validateRetentionMinutes(body.retentionMinutes);
+  }
+  if (body.retentionDays !== undefined) {
+    return daysToMinutes(body.retentionDays);
+  }
+  throw new Error("Isi retentionMinutes (bilangan bulat menit) untuk menyimpan durasi retensi.");
+}
+
+function hasExplicitMinutes(raw) {
+  return Boolean(raw && typeof raw === "object" && !Array.isArray(raw) && raw.retentionMinutes !== undefined);
+}
+
+function readLegacyDays(raw, fallback) {
+  if (!raw || typeof raw !== "object") return fallback;
+  if (raw.retentionDays === undefined) return fallback;
+  try {
+    return validateRetentionDays(raw.retentionDays);
+  } catch {
+    return fallback;
+  }
+}
+
 export function defaultRetentionSettings() {
   return {
-    retentionDays: DEFAULT_RETENTION_DAYS,
-    lastActiveRetentionDays: DEFAULT_RETENTION_DAYS,
+    retentionMinutes: DEFAULT_RETENTION_MINUTES,
+    lastActiveRetentionMinutes: DEFAULT_RETENTION_MINUTES,
+    retentionDays: minutesToDaysField(DEFAULT_RETENTION_MINUTES),
+    lastActiveRetentionDays: minutesToDaysField(DEFAULT_RETENTION_MINUTES),
+    retentionUnit: "minutes",
     lastCleanupAt: null,
     lastCleanupResult: null,
     updatedAt: null,
@@ -72,27 +171,46 @@ export function defaultRetentionSettings() {
 
 export function normalizeRetentionSettings(raw) {
   const base = defaultRetentionSettings();
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return base;
-
-  let retentionDays = base.retentionDays;
-  try {
-    if (raw.retentionDays !== undefined) {
-      retentionDays = validateRetentionDays(raw.retentionDays);
-    }
-  } catch {
-    retentionDays = base.retentionDays;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { settings: base, migrated: false };
   }
 
-  let lastActiveRetentionDays = base.lastActiveRetentionDays;
-  try {
-    if (raw.lastActiveRetentionDays !== undefined) {
-      const candidate = validateRetentionDays(raw.lastActiveRetentionDays);
-      if (candidate > 0) lastActiveRetentionDays = candidate;
-    } else if (retentionDays > 0) {
-      lastActiveRetentionDays = retentionDays;
+  let retentionMinutes = base.retentionMinutes;
+  let migrated = false;
+
+  if (hasExplicitMinutes(raw)) {
+    try {
+      retentionMinutes = validateRetentionMinutes(raw.retentionMinutes);
+    } catch {
+      retentionMinutes = base.retentionMinutes;
     }
-  } catch {
-    lastActiveRetentionDays = retentionDays > 0 ? retentionDays : base.lastActiveRetentionDays;
+  } else {
+    // File lama hanya punya retentionDays. Migrasi satu kali ke default 10 menit,
+    // kecuali pengguna sudah menonaktifkan retensi (0).
+    const legacyDays = readLegacyDays(raw, DEFAULT_RETENTION_DAYS);
+    retentionMinutes = legacyDays === 0 ? 0 : DEFAULT_RETENTION_MINUTES;
+    migrated = true;
+  }
+
+  let lastActiveRetentionMinutes = base.lastActiveRetentionMinutes;
+  if (raw.lastActiveRetentionMinutes !== undefined) {
+    try {
+      const candidate = validateRetentionMinutes(raw.lastActiveRetentionMinutes, { allowZero: false });
+      lastActiveRetentionMinutes = candidate;
+    } catch {
+      lastActiveRetentionMinutes = retentionMinutes > 0 ? retentionMinutes : base.lastActiveRetentionMinutes;
+    }
+  } else if (migrated) {
+    lastActiveRetentionMinutes = retentionMinutes > 0 ? retentionMinutes : DEFAULT_RETENTION_MINUTES;
+  } else if (raw.lastActiveRetentionDays !== undefined) {
+    try {
+      const legacyLast = validateRetentionDays(raw.lastActiveRetentionDays);
+      lastActiveRetentionMinutes = legacyLast > 0 ? daysToMinutes(legacyLast) : base.lastActiveRetentionMinutes;
+    } catch {
+      lastActiveRetentionMinutes = retentionMinutes > 0 ? retentionMinutes : base.lastActiveRetentionMinutes;
+    }
+  } else if (retentionMinutes > 0) {
+    lastActiveRetentionMinutes = retentionMinutes;
   }
 
   const lastCleanupAt =
@@ -105,13 +223,23 @@ export function normalizeRetentionSettings(raw) {
 
   const updatedAt = typeof raw.updatedAt === "string" && raw.updatedAt.trim() ? raw.updatedAt.trim() : null;
 
-  return {
-    retentionDays,
-    lastActiveRetentionDays,
+  const settings = {
+    retentionMinutes,
+    lastActiveRetentionMinutes,
+    retentionDays: minutesToDaysField(retentionMinutes),
+    lastActiveRetentionDays: minutesToDaysField(lastActiveRetentionMinutes),
+    retentionUnit: "minutes",
     lastCleanupAt,
     lastCleanupResult,
     updatedAt,
   };
+
+  return { settings, migrated };
+}
+
+function writeSettingsFile(settingsPath, settings) {
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n", "utf-8");
 }
 
 export function loadRetentionSettings(settingsPath) {
@@ -120,7 +248,13 @@ export function loadRetentionSettings(settingsPath) {
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
-    return normalizeRetentionSettings(parsed);
+    const { settings, migrated } = normalizeRetentionSettings(parsed);
+    if (migrated) {
+      const persisted = { ...settings, updatedAt: settings.updatedAt || new Date().toISOString() };
+      writeSettingsFile(settingsPath, persisted);
+      return persisted;
+    }
+    return settings;
   } catch {
     return defaultRetentionSettings();
   }
@@ -129,26 +263,33 @@ export function loadRetentionSettings(settingsPath) {
 export function saveRetentionSettings(settingsPath, patch = {}) {
   const current = loadRetentionSettings(settingsPath);
   const next = { ...current };
+  const incoming = typeof patch === "number" ? { retentionDays: patch } : patch || {};
 
-  if (patch.retentionDays !== undefined) {
-    const valid = validateRetentionDays(patch.retentionDays);
-    next.retentionDays = valid;
-    if (valid > 0) {
-      next.lastActiveRetentionDays = valid;
-    }
+  if (incoming.retentionMinutes !== undefined) {
+    const valid = validateRetentionMinutes(incoming.retentionMinutes);
+    next.retentionMinutes = valid;
+    if (valid > 0) next.lastActiveRetentionMinutes = valid;
+  } else if (incoming.retentionDays !== undefined) {
+    const validDays = validateRetentionDays(incoming.retentionDays);
+    const valid = daysToMinutes(validDays);
+    next.retentionMinutes = valid;
+    if (valid > 0) next.lastActiveRetentionMinutes = valid;
   }
 
-  if (patch.lastCleanupAt !== undefined) {
-    next.lastCleanupAt = patch.lastCleanupAt ? String(patch.lastCleanupAt) : null;
+  next.retentionDays = minutesToDaysField(next.retentionMinutes);
+  next.lastActiveRetentionDays = minutesToDaysField(next.lastActiveRetentionMinutes);
+  next.retentionUnit = "minutes";
+
+  if (incoming.lastCleanupAt !== undefined) {
+    next.lastCleanupAt = incoming.lastCleanupAt ? String(incoming.lastCleanupAt) : null;
   }
-  if (patch.lastCleanupResult !== undefined) {
-    next.lastCleanupResult = patch.lastCleanupResult || null;
+  if (incoming.lastCleanupResult !== undefined) {
+    next.lastCleanupResult = incoming.lastCleanupResult || null;
   }
   next.updatedAt = new Date().toISOString();
 
   if (settingsPath) {
-    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    fs.writeFileSync(settingsPath, JSON.stringify(next, null, 2) + "\n", "utf-8");
+    writeSettingsFile(settingsPath, next);
   }
   return next;
 }
@@ -261,6 +402,15 @@ export function listDeletableJobFiles(jobsDir, jobId) {
   return found;
 }
 
+export function isProtectedActiveJob(job, { isTransferActive } = {}) {
+  if (!job || typeof job !== "object") return false;
+  if (ACTIVE_JOB_STATUSES.has(job.status)) return true;
+  // Hanya transfer yang benar-benar sedang berjalan di memori. Flag persisten
+  // seperti filesHeld atau downloadState lama tidak menahan retensi.
+  if (typeof isTransferActive === "function" && job.id && isTransferActive(job.id)) return true;
+  return false;
+}
+
 function readJobFromDisk(jobDir) {
   const jp = path.join(jobDir, "job.json");
   if (!fs.existsSync(jp)) return null;
@@ -329,12 +479,14 @@ export function getStorageSummary({ jobsDir, settingsPath, jobsMap = null, nextC
     activeBytes,
     activeMB: roundMB(activeBytes),
     historyCount,
+    retentionMinutes: settings.retentionMinutes,
     retentionDays: settings.retentionDays,
-    retentionEnabled: settings.retentionDays > 0,
+    retentionEnabled: settings.retentionMinutes > 0,
+    lastActiveRetentionMinutes: settings.lastActiveRetentionMinutes,
     lastActiveRetentionDays: settings.lastActiveRetentionDays,
     lastCleanupAt: settings.lastCleanupAt,
     lastCleanupResult: settings.lastCleanupResult,
-    nextCleanupAt: settings.retentionDays > 0 ? nextCleanupAt || null : null,
+    nextCleanupAt: settings.retentionMinutes > 0 ? nextCleanupAt || null : null,
     cleanedJobsCount,
   };
 }
@@ -345,15 +497,19 @@ export function runRetentionCleanup({
   jobsMap = null,
   manual = false,
   nowMs = Date.now(),
+  retentionMinutesOverride = undefined,
   retentionDaysOverride = undefined,
+  isTransferActive = undefined,
 } = {}) {
   const settings = loadRetentionSettings(settingsPath);
 
-  let effectiveDays;
-  if (retentionDaysOverride !== undefined) {
-    effectiveDays = validateRetentionDays(retentionDaysOverride);
+  let effectiveMinutes;
+  if (retentionMinutesOverride !== undefined) {
+    effectiveMinutes = validateRetentionMinutes(retentionMinutesOverride);
+  } else if (retentionDaysOverride !== undefined) {
+    effectiveMinutes = daysToMinutes(retentionDaysOverride);
   } else if (!manual) {
-    if (settings.retentionDays === 0) {
+    if (settings.retentionMinutes === 0) {
       return {
         ok: true,
         skipped: true,
@@ -362,24 +518,25 @@ export function runRetentionCleanup({
         freedBytes: 0,
         freedMB: 0,
         cleanedJobs: 0,
+        retentionMinutesUsed: 0,
         retentionDaysUsed: 0,
         manual: false,
         note: "Auto-hapus sedang nonaktif; tidak ada file yang dihapus.",
         ranAt: new Date(nowMs).toISOString(),
       };
     }
-    effectiveDays = settings.retentionDays;
+    effectiveMinutes = settings.retentionMinutes;
   } else {
-    // Manual cleanup: gunakan retensi aktif; bila nonaktif (0), gunakan nilai terakhir yang aktif atau 7 hari
-    effectiveDays =
-      settings.retentionDays > 0
-        ? settings.retentionDays
-        : settings.lastActiveRetentionDays > 0
-          ? settings.lastActiveRetentionDays
-          : DEFAULT_RETENTION_DAYS;
+    // Manual cleanup: gunakan retensi aktif; bila nonaktif (0), gunakan nilai terakhir yang aktif atau 10 menit
+    effectiveMinutes =
+      settings.retentionMinutes > 0
+        ? settings.retentionMinutes
+        : settings.lastActiveRetentionMinutes > 0
+          ? settings.lastActiveRetentionMinutes
+          : DEFAULT_RETENTION_MINUTES;
   }
 
-  if (effectiveDays === 0) {
+  if (effectiveMinutes === 0) {
     return {
       ok: true,
       skipped: true,
@@ -388,6 +545,7 @@ export function runRetentionCleanup({
       freedBytes: 0,
       freedMB: 0,
       cleanedJobs: 0,
+      retentionMinutesUsed: 0,
       retentionDaysUsed: 0,
       manual: Boolean(manual),
       note: "Auto-hapus sedang nonaktif; tidak ada file yang dihapus.",
@@ -395,7 +553,8 @@ export function runRetentionCleanup({
     };
   }
 
-  const cutoffMs = effectiveDays * 24 * 60 * 60 * 1000;
+  const cutoffMs = effectiveMinutes * 60 * 1000;
+  const durationLabel = formatRetentionDuration(effectiveMinutes);
   const nowIso = new Date(nowMs).toISOString();
   const jobIds = collectJobIds(jobsDir, jobsMap);
 
@@ -410,8 +569,8 @@ export function runRetentionCleanup({
     const job = (jobsMap && jobsMap.get(jobId)) || readJobFromDisk(jobDir);
     if (!job) continue;
 
-    // Lewati job yang sedang berjalan (analyzing / rendering)
-    if (ACTIVE_JOB_STATUSES.has(job.status)) continue;
+    // Jangan hapus file job aktif atau transfer unduhan yang sedang berjalan di memori.
+    if (isProtectedActiveJob(job, { isTransferActive })) continue;
 
     const candidateFiles = listDeletableJobFiles(jobsDir, jobId);
     if (candidateFiles.length === 0) continue;
@@ -471,9 +630,9 @@ export function runRetentionCleanup({
   }
 
   const note =
-    manual && settings.retentionDays === 0
-      ? `Auto-hapus sedang nonaktif, pembersihan manual memakai batas ${effectiveDays} hari.`
-      : `Pembersihan memakai batas retensi ${effectiveDays} hari.`;
+    manual && settings.retentionMinutes === 0
+      ? `Auto-hapus sedang nonaktif, pembersihan manual memakai batas ${durationLabel}.`
+      : `Pembersihan memakai batas retensi ${durationLabel}.`;
 
   const result = {
     ok: true,
@@ -481,7 +640,8 @@ export function runRetentionCleanup({
     freedBytes,
     freedMB: roundMB(freedBytes),
     cleanedJobs,
-    retentionDaysUsed: effectiveDays,
+    retentionMinutesUsed: effectiveMinutes,
+    retentionDaysUsed: minutesToDaysField(effectiveMinutes),
     manual: Boolean(manual),
     note,
     ranAt: nowIso,

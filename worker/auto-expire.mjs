@@ -251,5 +251,23 @@ export function createAutoExpire({
     return timers.size;
   }
 
-  return { hold, markRenderDone, restore, downloadIntent, beginTransfer, info, deleteJob, fire, pendingTimers, isFlagged, ttlMs };
+  /** Transfer unduh/preview yang sedang berjalan di memori; hilang setelah proses selesai atau worker restart. */
+  function hasActiveTransfer(id) {
+    return (inflight.get(id) || 0) > 0;
+  }
+
+  return {
+    hold,
+    markRenderDone,
+    restore,
+    downloadIntent,
+    beginTransfer,
+    info,
+    deleteJob,
+    fire,
+    pendingTimers,
+    isFlagged,
+    hasActiveTransfer,
+    ttlMs,
+  };
 }

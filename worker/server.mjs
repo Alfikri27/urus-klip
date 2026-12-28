@@ -62,9 +62,9 @@ import {
   STARTUP_CLEANUP_DELAY_MS,
   getStorageSummary,
   loadRetentionSettings,
+  resolveRetentionMinutesFromPayload,
   runRetentionCleanup,
   saveRetentionSettings,
-  validateRetentionDays,
 } from "./retention.mjs";
 import { createAutoExpire, resolveDownloadTtlMs } from "./auto-expire.mjs";
 import { paginateJobsList } from "./jobs-pagination.mjs";
@@ -331,19 +331,20 @@ let nextCleanupAt = null;
 function runScheduledRetentionCleanup() {
   try {
     const settings = loadRetentionSettings(RETENTION_SETTINGS_PATH);
-    if (settings.retentionDays > 0) {
+    if (settings.retentionMinutes > 0) {
       runRetentionCleanup({
         jobsDir: JOBS_DIR,
         settingsPath: RETENTION_SETTINGS_PATH,
         jobsMap: jobs,
         manual: false,
+        isTransferActive: (id) => autoExpire.hasActiveTransfer(id),
       });
     }
   } catch {
     // Jangan ganggu worker bila terjadi error IO saat cleanup terjadwal
   } finally {
     const cur = loadRetentionSettings(RETENTION_SETTINGS_PATH);
-    nextCleanupAt = cur.retentionDays > 0 ? new Date(Date.now() + CLEANUP_INTERVAL_MS).toISOString() : null;
+    nextCleanupAt = cur.retentionMinutes > 0 ? new Date(Date.now() + CLEANUP_INTERVAL_MS).toISOString() : null;
   }
 }
 
@@ -354,10 +355,10 @@ const DOWNLOAD_TTL_MS = resolveDownloadTtlMs();
 const autoExpire = createAutoExpire({ jobs, jobsDir: JOBS_DIR, saveJob, ttlMs: DOWNLOAD_TTL_MS });
 autoExpire.restore();
 
-// Jalankan pembersihan retensi sekali setelah startup (ditunda agar tidak mengganggu startup), lalu berkala setiap 6 jam
+// Jalankan pembersihan retensi sekali setelah startup (ditunda agar tidak mengganggu startup), lalu berkala setiap 2 menit
 const initialRetention = loadRetentionSettings(RETENTION_SETTINGS_PATH);
 nextCleanupAt =
-  initialRetention.retentionDays > 0 ? new Date(Date.now() + STARTUP_CLEANUP_DELAY_MS).toISOString() : null;
+  initialRetention.retentionMinutes > 0 ? new Date(Date.now() + STARTUP_CLEANUP_DELAY_MS).toISOString() : null;
 setTimeout(runScheduledRetentionCleanup, STARTUP_CLEANUP_DELAY_MS).unref();
 setInterval(runScheduledRetentionCleanup, CLEANUP_INTERVAL_MS).unref();
 
@@ -2191,9 +2192,9 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { ok: false, error: "Payload pengaturan retensi tidak valid." });
       }
       try {
-        const validDays = validateRetentionDays(body.retentionDays);
-        saveRetentionSettings(RETENTION_SETTINGS_PATH, { retentionDays: validDays });
-        nextCleanupAt = validDays > 0 ? new Date(Date.now() + CLEANUP_INTERVAL_MS).toISOString() : null;
+        const validMinutes = resolveRetentionMinutesFromPayload(body);
+        saveRetentionSettings(RETENTION_SETTINGS_PATH, { retentionMinutes: validMinutes });
+        nextCleanupAt = validMinutes > 0 ? new Date(Date.now() + CLEANUP_INTERVAL_MS).toISOString() : null;
         const summary = getStorageSummary({
           jobsDir: JOBS_DIR,
           settingsPath: RETENTION_SETTINGS_PATH,
@@ -2202,7 +2203,7 @@ const server = http.createServer(async (req, res) => {
         });
         return sendJson(res, 200, summary);
       } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message || "Nilai retentionDays tidak valid." });
+        return sendJson(res, 400, { ok: false, error: err.message || "Nilai retentionMinutes tidak valid." });
       }
     }
 
@@ -2213,6 +2214,7 @@ const server = http.createServer(async (req, res) => {
           settingsPath: RETENTION_SETTINGS_PATH,
           jobsMap: jobs,
           manual: true,
+          isTransferActive: (id) => autoExpire.hasActiveTransfer(id),
         });
         const summary = getStorageSummary({
           jobsDir: JOBS_DIR,

@@ -4,19 +4,24 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  DEFAULT_RETENTION_DAYS,
+  CLEANUP_INTERVAL_MS,
+  DEFAULT_RETENTION_MINUTES,
+  formatRetentionDuration,
   getStorageSummary,
   isDeletableJobFile,
+  isProtectedActiveJob,
   isSafeChildPath,
   loadRetentionSettings,
+  minutesFromUnit,
+  resolveRetentionMinutesFromPayload,
   resolveSafeJobDir,
   runRetentionCleanup,
   saveRetentionSettings,
-  validateRetentionDays,
+  validateRetentionMinutes,
 } from "./retention.mjs";
 
+const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
-
 function makeTempEnv() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "urus-klip-ret-test-"));
   const jobsDir = path.join(root, "jobs");
@@ -42,13 +47,19 @@ function writeSizedFile(filePath, sizeBytes, mtimeMs) {
   fs.utimesSync(filePath, dt, dt);
 }
 
+function fileAgeMs(file, nowMs) {
+  if (file.ageMinutes !== undefined) return nowMs - file.ageMinutes * MINUTE_MS;
+  if (file.ageDays !== undefined) return nowMs - file.ageDays * DAY_MS;
+  return nowMs;
+}
+
 function createFixtureJob(jobsDir, jobData, files, nowMs) {
   const jobDir = path.join(jobsDir, jobData.id);
   fs.mkdirSync(jobDir, { recursive: true });
   fs.writeFileSync(path.join(jobDir, "job.json"), JSON.stringify(jobData, null, 2), "utf-8");
   for (const f of files) {
     const abs = path.join(jobDir, f.relPath);
-    const mtime = f.ageDays !== undefined ? nowMs - f.ageDays * DAY_MS : nowMs;
+    const mtime = fileAgeMs(f, nowMs);
     if (f.text !== undefined) {
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, f.text, "utf-8");
@@ -61,55 +72,119 @@ function createFixtureJob(jobsDir, jobData, files, nowMs) {
   return jobDir;
 }
 
-test("default retention is 7 days and invalid values are rejected", () => {
+test("default retention is 10 minutes, cleanup interval is 2 minutes, and custom minutes are accepted", () => {
   const env = makeTempEnv();
   try {
+    assert.equal(DEFAULT_RETENTION_MINUTES, 10);
+    assert.equal(CLEANUP_INTERVAL_MS, 2 * 60 * 1000);
+
     const initial = loadRetentionSettings(env.settingsPath);
-    assert.equal(initial.retentionDays, DEFAULT_RETENTION_DAYS);
-    assert.equal(initial.retentionDays, 7);
-    assert.equal(initial.lastActiveRetentionDays, 7);
+    assert.equal(initial.retentionMinutes, 10);
+    assert.equal(initial.lastActiveRetentionMinutes, 10);
 
-    // Valid values
-    for (const valid of [3, 7, 14, 0]) {
-      assert.equal(validateRetentionDays(valid), valid);
-    }
+    assert.equal(validateRetentionMinutes(10), 10);
+    assert.equal(validateRetentionMinutes(45), 45);
+    assert.equal(validateRetentionMinutes(0), 0);
+    assert.equal(validateRetentionMinutes("120"), 120);
 
-    // Persist 14 -> 0 (remembers lastActiveRetentionDays = 14)
-    const saved14 = saveRetentionSettings(env.settingsPath, { retentionDays: 14 });
-    assert.equal(saved14.retentionDays, 14);
-    assert.equal(saved14.lastActiveRetentionDays, 14);
+    const savedCustom = saveRetentionSettings(env.settingsPath, { retentionMinutes: 45 });
+    assert.equal(savedCustom.retentionMinutes, 45);
+    assert.equal(savedCustom.lastActiveRetentionMinutes, 45);
 
-    const saved0 = saveRetentionSettings(env.settingsPath, { retentionDays: 0 });
-    assert.equal(saved0.retentionDays, 0);
-    assert.equal(saved0.lastActiveRetentionDays, 14);
+    const saved0 = saveRetentionSettings(env.settingsPath, { retentionMinutes: 0 });
+    assert.equal(saved0.retentionMinutes, 0);
+    assert.equal(saved0.lastActiveRetentionMinutes, 45);
 
     const reloaded = loadRetentionSettings(env.settingsPath);
-    assert.equal(reloaded.retentionDays, 0);
-    assert.equal(reloaded.lastActiveRetentionDays, 14);
+    assert.equal(reloaded.retentionMinutes, 0);
+    assert.equal(reloaded.lastActiveRetentionMinutes, 45);
 
-    // Invalid values rejected
-    for (const bad of [-1, 1, 2, 5, 10, 30, 7.5, NaN, null, undefined, "", "abc", true, false, {}, []]) {
-      assert.throws(() => validateRetentionDays(bad), /tidak valid/i);
+    for (const bad of [-1, 7.5, NaN, null, undefined, "", "abc", true, false, {}, []]) {
+      assert.throws(() => validateRetentionMinutes(bad), /tidak valid|negatif|nonaktif/i);
     }
+    assert.throws(() => validateRetentionMinutes(-3), /negatif/i);
+
+    assert.equal(resolveRetentionMinutesFromPayload({ retentionMinutes: 90 }), 90);
+    assert.equal(resolveRetentionMinutesFromPayload({ retentionDays: 7 }), 10080);
+    assert.throws(() => resolveRetentionMinutesFromPayload({}), /retentionMinutes/i);
   } finally {
     env.cleanup();
   }
 });
 
-test("deletes old video/zip files while preserving newer files, active jobs, and all text/subtitle/thumbnail history", () => {
+test("legacy 7-day settings migrate once to 10 minutes, then 7 days can be saved again", () => {
+  const env = makeTempEnv();
+  try {
+    fs.writeFileSync(
+      env.settingsPath,
+      JSON.stringify(
+        {
+          retentionDays: 7,
+          lastActiveRetentionDays: 7,
+          lastCleanupAt: null,
+          lastCleanupResult: null,
+          updatedAt: "2026-12-28T07:13:14.226Z",
+        },
+        null,
+        2,
+      ),
+      "utf-8",
+    );
+
+    const migrated = loadRetentionSettings(env.settingsPath);
+    assert.equal(migrated.retentionMinutes, 10);
+    assert.equal(migrated.lastActiveRetentionMinutes, 10);
+    assert.equal(migrated.retentionUnit, "minutes");
+
+    const persisted = JSON.parse(fs.readFileSync(env.settingsPath, "utf-8"));
+    assert.equal(persisted.retentionMinutes, 10);
+
+    const savedWeek = saveRetentionSettings(env.settingsPath, { retentionMinutes: 7 * 24 * 60 });
+    assert.equal(savedWeek.retentionMinutes, 10080);
+
+    const reloaded = loadRetentionSettings(env.settingsPath);
+    assert.equal(reloaded.retentionMinutes, 10080);
+    assert.equal(formatRetentionDuration(reloaded.retentionMinutes), "7 hari");
+
+    const again = loadRetentionSettings(env.settingsPath);
+    assert.equal(again.retentionMinutes, 10080);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("minute hour day conversion and natural duration labels", () => {
+  assert.equal(minutesFromUnit(10, "minutes"), 10);
+  assert.equal(minutesFromUnit(1, "hours"), 60);
+  assert.equal(minutesFromUnit(24, "jam"), 1440);
+  assert.equal(minutesFromUnit(3, "days"), 4320);
+  assert.equal(minutesFromUnit(7, "hari"), 10080);
+  assert.throws(() => minutesFromUnit(0, "minutes"), /positif/i);
+  assert.throws(() => minutesFromUnit(2, "weeks"), /satuan/i);
+
+  assert.equal(formatRetentionDuration(10), "10 menit");
+  assert.equal(formatRetentionDuration(30), "30 menit");
+  assert.equal(formatRetentionDuration(60), "1 jam");
+  assert.equal(formatRetentionDuration(1440), "24 jam");
+  assert.equal(formatRetentionDuration(4320), "3 hari");
+  assert.equal(formatRetentionDuration(10080), "7 hari");
+  assert.equal(formatRetentionDuration(45), "45 menit");
+  assert.equal(formatRetentionDuration(0), "Nonaktif");
+});
+
+test("deletes videos aged >= 10 minutes while preserving newer files, history, and active jobs", () => {
   const env = makeTempEnv();
   try {
     const nowMs = Date.UTC(2026, 11, 25, 12, 0, 0);
     const jobsMap = new Map();
 
-    // Job 1: old completed job (10 days old) -> videos & zip deleted, history/meta/subtitles/thumbnails kept
     const oldJob = {
       id: "klip-old-done",
       status: "done",
       sourceType: "youtube",
       streamingSaved: true,
       sourceUrl: "https://youtu.be/demo1",
-      createdAt: new Date(nowMs - 10 * DAY_MS).toISOString(),
+      createdAt: new Date(nowMs - 20 * MINUTE_MS).toISOString(),
       meta: { title: "Video Lama Selesai", duration: 600 },
       highlights: [{ id: "clip-1", title: "Hook Penting" }],
       renderedClips: [
@@ -120,27 +195,26 @@ test("deletes old video/zip files while preserving newer files, active jobs, and
       env.jobsDir,
       oldJob,
       [
-        { relPath: "source.mp4", sizeBytes: 500_000, ageDays: 10 },
-        { relPath: "upload_raw.mov", sizeBytes: 250_000, ageDays: 10 },
-        { relPath: "urus-klip-old.zip", sizeBytes: 100_000, ageDays: 10 },
-        { relPath: "clips/clip-1_9x16_720p.mp4", sizeBytes: 300_000, ageDays: 10 },
-        { relPath: "clips/clip-1.ass", text: "[Script Info]", ageDays: 10 },
-        { relPath: "clips/clip-1_overlay.png", sizeBytes: 4096, ageDays: 10 },
-        { relPath: "clips/clip-1_thumb.jpg", sizeBytes: 8192, ageDays: 10 },
-        { relPath: "analysis.json", text: "{}", ageDays: 10 },
-        { relPath: "transcript.json", text: "[]", ageDays: 10 },
-        { relPath: "subs/sub.id.json3", text: "{}", ageDays: 10 },
+        { relPath: "source.mp4", sizeBytes: 500_000, ageMinutes: 20 },
+        { relPath: "upload_raw.mov", sizeBytes: 250_000, ageMinutes: 20 },
+        { relPath: "urus-klip-old.zip", sizeBytes: 100_000, ageMinutes: 20 },
+        { relPath: "clips/clip-1_9x16_720p.mp4", sizeBytes: 300_000, ageMinutes: 20 },
+        { relPath: "clips/clip-1.ass", text: "[Script Info]", ageMinutes: 20 },
+        { relPath: "clips/clip-1_overlay.png", sizeBytes: 4096, ageMinutes: 20 },
+        { relPath: "clips/clip-1_thumb.jpg", sizeBytes: 8192, ageMinutes: 20 },
+        { relPath: "analysis.json", text: "{}", ageMinutes: 20 },
+        { relPath: "transcript.json", text: "[]", ageMinutes: 20 },
+        { relPath: "subs/sub.id.json3", text: "{}", ageMinutes: 20 },
       ],
       nowMs,
     );
     jobsMap.set(oldJob.id, oldJob);
 
-    // Job 2: recent job (2 days old) -> all files kept
     const freshJob = {
       id: "klip-fresh-done",
       status: "done",
       sourceType: "youtube",
-      createdAt: new Date(nowMs - 2 * DAY_MS).toISOString(),
+      createdAt: new Date(nowMs - 5 * MINUTE_MS).toISOString(),
       meta: { title: "Video Baru" },
       renderedClips: [{ id: "clip-1", fileName: "clip-1.mp4", title: "Baru" }],
     };
@@ -148,48 +222,44 @@ test("deletes old video/zip files while preserving newer files, active jobs, and
       env.jobsDir,
       freshJob,
       [
-        { relPath: "source.mp4", sizeBytes: 400_000, ageDays: 2 },
-        { relPath: "clips/clip-1.mp4", sizeBytes: 200_000, ageDays: 2 },
+        { relPath: "source.mp4", sizeBytes: 400_000, ageMinutes: 5 },
+        { relPath: "clips/clip-1.mp4", sizeBytes: 200_000, ageMinutes: 5 },
       ],
       nowMs,
     );
     jobsMap.set(freshJob.id, freshJob);
 
-    // Job 3: analyzing job with old file -> MUST BE SKIPPED
     const analyzingJob = {
       id: "klip-active-analyzing",
       status: "analyzing",
       sourceType: "youtube",
-      createdAt: new Date(nowMs - 15 * DAY_MS).toISOString(),
+      createdAt: new Date(nowMs - 40 * MINUTE_MS).toISOString(),
     };
     const analyzingDir = createFixtureJob(
       env.jobsDir,
       analyzingJob,
-      [{ relPath: "source.mp4", sizeBytes: 150_000, ageDays: 15 }],
+      [{ relPath: "source.mp4", sizeBytes: 150_000, ageMinutes: 40 }],
       nowMs,
     );
     jobsMap.set(analyzingJob.id, analyzingJob);
 
-    // Job 4: rendering job with old file -> MUST BE SKIPPED
     const renderingJob = {
       id: "klip-active-rendering",
       status: "rendering",
       sourceType: "youtube",
-      createdAt: new Date(nowMs - 15 * DAY_MS).toISOString(),
+      createdAt: new Date(nowMs - 40 * MINUTE_MS).toISOString(),
     };
     const renderingDir = createFixtureJob(
       env.jobsDir,
       renderingJob,
-      [{ relPath: "clips/clip-1.mp4", sizeBytes: 120_000, ageDays: 15 }],
+      [{ relPath: "clips/clip-1.mp4", sizeBytes: 120_000, ageMinutes: 40 }],
       nowMs,
     );
     jobsMap.set(renderingJob.id, renderingJob);
 
-    // Unrelated music file outside jobsDir -> MUST NEVER BE TOUCHED
     const musicFile = path.join(env.musicDir, "bg-track.mp4");
     writeSizedFile(musicFile, 50_000, nowMs - 30 * DAY_MS);
 
-    // Summary BEFORE cleanup
     const beforeSummary = getStorageSummary({
       jobsDir: env.jobsDir,
       settingsPath: env.settingsPath,
@@ -202,10 +272,9 @@ test("deletes old video/zip files while preserving newer files, active jobs, and
       500_000 + 250_000 + 100_000 + 300_000 + 400_000 + 200_000 + 150_000 + 120_000,
     );
     assert.equal(beforeSummary.cleanedJobsCount, 0);
-    assert.equal(beforeSummary.retentionDays, 7);
+    assert.equal(beforeSummary.retentionMinutes, 10);
     assert.equal(beforeSummary.retentionEnabled, true);
 
-    // Run cleanup (default 7 days)
     const result = runRetentionCleanup({
       jobsDir: env.jobsDir,
       settingsPath: env.settingsPath,
@@ -219,14 +288,13 @@ test("deletes old video/zip files while preserving newer files, active jobs, and
     assert.equal(result.freedBytes, 500_000 + 250_000 + 100_000 + 300_000);
     assert.equal(result.freedMB, Math.round((result.freedBytes / (1024 * 1024)) * 100) / 100);
     assert.equal(result.cleanedJobs, 1);
+    assert.equal(result.retentionMinutesUsed, 10);
 
-    // Verify old video/zip files deleted
     assert.equal(fs.existsSync(path.join(oldDir, "source.mp4")), false);
     assert.equal(fs.existsSync(path.join(oldDir, "upload_raw.mov")), false);
     assert.equal(fs.existsSync(path.join(oldDir, "urus-klip-old.zip")), false);
     assert.equal(fs.existsSync(path.join(oldDir, "clips", "clip-1_9x16_720p.mp4")), false);
 
-    // Verify history/text/subtitle/overlay/thumbnail files PRESERVED
     assert.equal(fs.existsSync(path.join(oldDir, "job.json")), true);
     assert.equal(fs.existsSync(path.join(oldDir, "analysis.json")), true);
     assert.equal(fs.existsSync(path.join(oldDir, "transcript.json")), true);
@@ -235,7 +303,6 @@ test("deletes old video/zip files while preserving newer files, active jobs, and
     assert.equal(fs.existsSync(path.join(oldDir, "clips", "clip-1_overlay.png")), true);
     assert.equal(fs.existsSync(path.join(oldDir, "clips", "clip-1_thumb.jpg")), true);
 
-    // Verify job.json & in-memory map updated with fileStatus=expired & filesCleanedAt, job.status untouched
     const diskJob = JSON.parse(fs.readFileSync(path.join(oldDir, "job.json"), "utf-8"));
     assert.equal(diskJob.status, "done");
     assert.equal(diskJob.fileStatus, "expired");
@@ -244,7 +311,6 @@ test("deletes old video/zip files while preserving newer files, active jobs, and
     assert.equal(jobsMap.get("klip-old-done").fileStatus, "expired");
     assert.equal(jobsMap.get("klip-old-done").filesCleanedAt, new Date(nowMs).toISOString());
 
-    // Verify fresh & active jobs untouched
     assert.equal(fs.existsSync(path.join(freshDir, "source.mp4")), true);
     assert.equal(fs.existsSync(path.join(freshDir, "clips", "clip-1.mp4")), true);
     assert.equal(jobsMap.get("klip-fresh-done").fileStatus, undefined);
@@ -252,7 +318,6 @@ test("deletes old video/zip files while preserving newer files, active jobs, and
     assert.equal(fs.existsSync(path.join(renderingDir, "clips", "clip-1.mp4")), true);
     assert.equal(fs.existsSync(musicFile), true);
 
-    // Summary AFTER cleanup
     const afterSummary = getStorageSummary({
       jobsDir: env.jobsDir,
       settingsPath: env.settingsPath,
@@ -269,30 +334,182 @@ test("deletes old video/zip files while preserving newer files, active jobs, and
   }
 });
 
-test("retention 0 (disabled) skips auto cleanup, while manual cleanup uses last active retention days", () => {
+test("never deletes files from queued, downloading, transcribing, analyzing, rendering, or uploading jobs", () => {
+  const env = makeTempEnv();
+  try {
+    const nowMs = Date.UTC(2026, 11, 25, 12, 0, 0);
+    const jobsMap = new Map();
+    const protectedJobs = [
+      { id: "klip-queued", status: "queued" },
+      { id: "klip-downloading", status: "downloading" },
+      { id: "klip-transcribing", status: "transcribing" },
+      { id: "klip-analyzing", status: "analyzing" },
+      { id: "klip-rendering", status: "rendering" },
+      { id: "klip-uploading", status: "uploading" },
+    ];
+
+    for (const job of protectedJobs) {
+      createFixtureJob(
+        env.jobsDir,
+        job,
+        [{ relPath: "source.mp4", sizeBytes: 10_000, ageMinutes: 40 }],
+        nowMs,
+      );
+      jobsMap.set(job.id, job);
+      assert.equal(isProtectedActiveJob(job), true);
+    }
+
+    const doneJob = { id: "klip-done-old", status: "done" };
+    const doneDir = createFixtureJob(
+      env.jobsDir,
+      doneJob,
+      [{ relPath: "source.mp4", sizeBytes: 11_000, ageMinutes: 40 }],
+      nowMs,
+    );
+    jobsMap.set(doneJob.id, doneJob);
+    assert.equal(isProtectedActiveJob(doneJob), false);
+
+    const autoRes = runRetentionCleanup({
+      jobsDir: env.jobsDir,
+      settingsPath: env.settingsPath,
+      jobsMap,
+      manual: false,
+      nowMs,
+    });
+    assert.equal(autoRes.deletedFiles, 1);
+    assert.equal(fs.existsSync(path.join(doneDir, "source.mp4")), false);
+
+    for (const job of protectedJobs) {
+      assert.equal(fs.existsSync(path.join(env.jobsDir, job.id, "source.mp4")), true, job.id);
+    }
+
+    const manualRes = runRetentionCleanup({
+      jobsDir: env.jobsDir,
+      settingsPath: env.settingsPath,
+      jobsMap,
+      manual: true,
+      nowMs,
+    });
+    assert.equal(manualRes.deletedFiles, 0);
+    for (const job of protectedJobs) {
+      assert.equal(fs.existsSync(path.join(env.jobsDir, job.id, "source.mp4")), true, `manual ${job.id}`);
+    }
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("completed job with filesHeld=true is still cleaned after 10 minutes", () => {
+  const env = makeTempEnv();
+  try {
+    const nowMs = Date.UTC(2026, 11, 25, 12, 0, 0);
+    const heldJob = {
+      id: "klip-held-done",
+      status: "done",
+      filesHeld: true,
+      downloadState: "pending",
+    };
+    const heldDir = createFixtureJob(
+      env.jobsDir,
+      heldJob,
+      [{ relPath: "source.mp4", sizeBytes: 12_000, ageMinutes: 10 }],
+      nowMs,
+    );
+    const staleDownloadJob = {
+      id: "klip-stale-download-state",
+      status: "done",
+      downloadState: "downloading",
+    };
+    const staleDir = createFixtureJob(
+      env.jobsDir,
+      staleDownloadJob,
+      [{ relPath: "clips/clip-1.mp4", sizeBytes: 8_000, ageMinutes: 15 }],
+      nowMs,
+    );
+
+    assert.equal(isProtectedActiveJob(heldJob), false);
+    assert.equal(isProtectedActiveJob(staleDownloadJob), false);
+
+    const result = runRetentionCleanup({
+      jobsDir: env.jobsDir,
+      settingsPath: env.settingsPath,
+      jobsMap: new Map([
+        [heldJob.id, heldJob],
+        [staleDownloadJob.id, staleDownloadJob],
+      ]),
+      manual: false,
+      nowMs,
+    });
+
+    assert.equal(result.deletedFiles, 2);
+    assert.equal(fs.existsSync(path.join(heldDir, "source.mp4")), false);
+    assert.equal(fs.existsSync(path.join(staleDir, "clips", "clip-1.mp4")), false);
+    assert.equal(fs.existsSync(path.join(heldDir, "job.json")), true);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("in-memory active transfer is skipped, leftover downloadState is not", () => {
+  const env = makeTempEnv();
+  try {
+    const nowMs = Date.UTC(2026, 11, 25, 12, 0, 0);
+    const liveJob = { id: "klip-live-transfer", status: "done" };
+    const liveDir = createFixtureJob(
+      env.jobsDir,
+      liveJob,
+      [{ relPath: "source.mp4", sizeBytes: 9_000, ageMinutes: 20 }],
+      nowMs,
+    );
+
+    const skipped = runRetentionCleanup({
+      jobsDir: env.jobsDir,
+      settingsPath: env.settingsPath,
+      jobsMap: new Map([[liveJob.id, liveJob]]),
+      manual: false,
+      nowMs,
+      isTransferActive: (id) => id === "klip-live-transfer",
+    });
+    assert.equal(skipped.deletedFiles, 0);
+    assert.equal(fs.existsSync(path.join(liveDir, "source.mp4")), true);
+
+    const cleaned = runRetentionCleanup({
+      jobsDir: env.jobsDir,
+      settingsPath: env.settingsPath,
+      jobsMap: new Map([[liveJob.id, liveJob]]),
+      manual: true,
+      nowMs,
+      isTransferActive: () => false,
+    });
+    assert.equal(cleaned.deletedFiles, 1);
+    assert.equal(fs.existsSync(path.join(liveDir, "source.mp4")), false);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("retention 0 (disabled) skips auto cleanup, while manual cleanup uses last active retention minutes", () => {
   const env = makeTempEnv();
   try {
     const nowMs = Date.UTC(2026, 11, 25, 12, 0, 0);
     const jobsMap = new Map();
 
-    // Set retention to 3 then disable (0) -> lastActiveRetentionDays = 3
-    saveRetentionSettings(env.settingsPath, { retentionDays: 3 });
-    saveRetentionSettings(env.settingsPath, { retentionDays: 0 });
+    saveRetentionSettings(env.settingsPath, { retentionMinutes: 30 });
+    saveRetentionSettings(env.settingsPath, { retentionMinutes: 0 });
 
-    const job5d = {
-      id: "klip-5-days",
+    const jobOld = {
+      id: "klip-40-min",
       status: "done",
-      createdAt: new Date(nowMs - 5 * DAY_MS).toISOString(),
+      createdAt: new Date(nowMs - 40 * MINUTE_MS).toISOString(),
     };
     const jobDir = createFixtureJob(
       env.jobsDir,
-      job5d,
-      [{ relPath: "source.mp4", sizeBytes: 123_456, ageDays: 5 }],
+      jobOld,
+      [{ relPath: "source.mp4", sizeBytes: 123_456, ageMinutes: 40 }],
       nowMs,
     );
-    jobsMap.set(job5d.id, job5d);
+    jobsMap.set(jobOld.id, jobOld);
 
-    // Auto cleanup must NOT delete anything when disabled
     const autoRes = runRetentionCleanup({
       jobsDir: env.jobsDir,
       settingsPath: env.settingsPath,
@@ -304,7 +521,6 @@ test("retention 0 (disabled) skips auto cleanup, while manual cleanup uses last 
     assert.equal(autoRes.deletedFiles, 0);
     assert.equal(fs.existsSync(path.join(jobDir, "source.mp4")), true);
 
-    // Manual cleanup uses lastActiveRetentionDays (3) and explains it
     const manualRes = runRetentionCleanup({
       jobsDir: env.jobsDir,
       settingsPath: env.settingsPath,
@@ -313,13 +529,53 @@ test("retention 0 (disabled) skips auto cleanup, while manual cleanup uses last 
       nowMs,
     });
     assert.equal(manualRes.ok, true);
-    assert.equal(manualRes.retentionDaysUsed, 3);
-    assert.match(manualRes.note, /nonaktif.*3 hari/i);
+    assert.equal(manualRes.retentionMinutesUsed, 30);
+    assert.match(manualRes.note, /nonaktif.*30 menit/i);
     assert.equal(manualRes.deletedFiles, 1);
     assert.equal(manualRes.freedBytes, 123_456);
     assert.equal(manualRes.cleanedJobs, 1);
     assert.equal(fs.existsSync(path.join(jobDir, "source.mp4")), false);
-    assert.equal(jobsMap.get("klip-5-days").fileStatus, "expired");
+    assert.equal(jobsMap.get("klip-40-min").fileStatus, "expired");
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("custom retention of 45 minutes deletes older files and keeps newer ones", () => {
+  const env = makeTempEnv();
+  try {
+    const nowMs = Date.UTC(2026, 11, 25, 12, 0, 0);
+    saveRetentionSettings(env.settingsPath, { retentionMinutes: 45 });
+
+    const oldJob = { id: "klip-custom-old", status: "done" };
+    const oldDir = createFixtureJob(
+      env.jobsDir,
+      oldJob,
+      [{ relPath: "source.mp4", sizeBytes: 2000, ageMinutes: 45 }],
+      nowMs,
+    );
+    const freshJob = { id: "klip-custom-fresh", status: "done" };
+    const freshDir = createFixtureJob(
+      env.jobsDir,
+      freshJob,
+      [{ relPath: "source.mp4", sizeBytes: 2000, ageMinutes: 20 }],
+      nowMs,
+    );
+
+    const result = runRetentionCleanup({
+      jobsDir: env.jobsDir,
+      settingsPath: env.settingsPath,
+      jobsMap: new Map([
+        [oldJob.id, oldJob],
+        [freshJob.id, freshJob],
+      ]),
+      manual: false,
+      nowMs,
+    });
+    assert.equal(result.retentionMinutesUsed, 45);
+    assert.equal(result.deletedFiles, 1);
+    assert.equal(fs.existsSync(path.join(oldDir, "source.mp4")), false);
+    assert.equal(fs.existsSync(path.join(freshDir, "source.mp4")), true);
   } finally {
     env.cleanup();
   }
@@ -334,7 +590,6 @@ test("path security blocks traversal and protects preserved metadata files", () 
     assert.equal(isSafeChildPath(env.jobsDir, env.musicDir), false);
     assert.equal(isSafeChildPath(env.jobsDir, path.join(env.jobsDir, "klip-abc")), true);
 
-    // Never deletable
     assert.equal(isDeletableJobFile("", "job.json"), false);
     assert.equal(isDeletableJobFile("", "analysis.json"), false);
     assert.equal(isDeletableJobFile("", "transcript.json"), false);
@@ -343,7 +598,6 @@ test("path security blocks traversal and protects preserved metadata files", () 
     assert.equal(isDeletableJobFile("clips", "clip-1_thumb.jpg"), false);
     assert.equal(isDeletableJobFile("", "source.json"), false);
 
-    // Deletable physical video/zip files
     assert.equal(isDeletableJobFile("", "source.mp4"), true);
     assert.equal(isDeletableJobFile("", "upload_raw.mkv"), true);
     assert.equal(isDeletableJobFile("", "source.part"), true);

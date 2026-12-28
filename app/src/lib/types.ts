@@ -12,7 +12,9 @@ export type MusicMode = "auto_niche" | "manual";
 export type JobStatus = "analyzing" | "ready" | "rendering" | "done" | "error" | string;
 export type FileStatus = "active" | "expired" | string;
 export type DownloadState = "pending" | "downloading" | "partial" | "downloaded";
-export type RetentionDays = 0 | 3 | 7 | 14;
+export type RetentionDays = number;
+export type RetentionMinutes = number;
+export type RetentionUnit = "minutes" | "hours" | "days";
 
 export interface AiSettingsStatus {
   ok?: boolean;
@@ -248,6 +250,7 @@ export interface StorageCleanupResult {
   freedMB: number;
   cleanedJobs: number;
   retentionDaysUsed?: number;
+  retentionMinutesUsed?: number;
   manual?: boolean;
   note?: string;
   ranAt?: string;
@@ -259,8 +262,10 @@ export interface StorageSummary {
   activeBytes: number;
   activeMB: number;
   historyCount: number;
+  retentionMinutes: RetentionMinutes;
   retentionDays: RetentionDays;
   retentionEnabled: boolean;
+  lastActiveRetentionMinutes?: number;
   lastActiveRetentionDays?: number;
   lastCleanupAt: string | null;
   lastCleanupResult: StorageCleanupResult | null;

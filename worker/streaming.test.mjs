@@ -169,7 +169,7 @@ test("retensi: sumber YouTube belum tersimpan tidak dihapus", () => {
   const job = { id: "klip-hold", status: "done", sourceType: "youtube", streamingSaved: false };
   fs.writeFileSync(path.join(jobDir, "job.json"), JSON.stringify(job));
   const settingsPath = path.join(root, "retention-settings.json");
-  saveRetentionSettings(settingsPath, 7);
+  saveRetentionSettings(settingsPath, { retentionMinutes: 10 });
   runRetentionCleanup({ jobsDir, settingsPath, jobsMap: new Map([[job.id, job]]), nowMs: Date.now() });
   assert.equal(fs.existsSync(path.join(jobDir, "source.mp4")), true);
   fs.rmSync(root, { recursive: true, force: true });

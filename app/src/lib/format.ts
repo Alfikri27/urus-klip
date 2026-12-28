@@ -7,7 +7,8 @@ import type {
   MusicItem,
   MusicMode,
   MusicNicheConfig,
-  RetentionDays,
+  RetentionMinutes,
+  RetentionUnit,
   SubtitleLine,
   TitleFormat,
   TitleSize,
@@ -517,11 +518,24 @@ export function formatBytes(bytes: number | undefined | null): string {
   return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-export const RETENTION_OPTIONS: readonly { value: RetentionDays; label: string; shortLabel: string }[] = [
-  { value: 3, label: "3 hari", shortLabel: "3 hari" },
-  { value: 7, label: "7 hari", shortLabel: "7 hari" },
-  { value: 14, label: "14 hari", shortLabel: "14 hari" },
+export const DEFAULT_RETENTION_MINUTES = 10;
+export const MINUTES_PER_HOUR = 60;
+export const MINUTES_PER_DAY = 24 * 60;
+
+export const RETENTION_OPTIONS: readonly { value: RetentionMinutes; label: string; shortLabel: string }[] = [
+  { value: 10, label: "10 menit", shortLabel: "10 menit" },
+  { value: 30, label: "30 menit", shortLabel: "30 menit" },
+  { value: 60, label: "1 jam", shortLabel: "1 jam" },
+  { value: 1440, label: "24 jam", shortLabel: "24 jam" },
+  { value: 4320, label: "3 hari", shortLabel: "3 hari" },
+  { value: 10080, label: "7 hari", shortLabel: "7 hari" },
   { value: 0, label: "Nonaktif", shortLabel: "Nonaktif" },
+];
+
+export const RETENTION_UNIT_OPTIONS: readonly { value: RetentionUnit; label: string }[] = [
+  { value: "minutes", label: "Menit" },
+  { value: "hours", label: "Jam" },
+  { value: "days", label: "Hari" },
 ];
 
 export function formatStorageSize(bytes: number | undefined | null): string {
@@ -535,12 +549,73 @@ export function formatStorageSize(bytes: number | undefined | null): string {
   return `${b} B`;
 }
 
-export function formatRetentionRule(retentionDays: number | undefined | null): string {
-  const d = Number(retentionDays);
-  if (!Number.isFinite(d) || d <= 0) {
+export function formatRetentionDuration(minutes: number | undefined | null): string {
+  const m = Number(minutes);
+  if (!Number.isFinite(m) || m <= 0) return "Nonaktif";
+  if (m === MINUTES_PER_DAY) return "24 jam";
+  if (m % MINUTES_PER_DAY === 0 && m >= 2 * MINUTES_PER_DAY) return `${m / MINUTES_PER_DAY} hari`;
+  if (m % MINUTES_PER_HOUR === 0 && m >= MINUTES_PER_HOUR) return `${m / MINUTES_PER_HOUR} jam`;
+  return `${Math.round(m)} menit`;
+}
+
+export function retentionMinutesToCustomFields(minutes: number | undefined | null): {
+  amount: string;
+  unit: RetentionUnit;
+} {
+  const m = Number(minutes);
+  if (!Number.isFinite(m) || m <= 0) {
+    return { amount: String(DEFAULT_RETENTION_MINUTES), unit: "minutes" };
+  }
+  if (m === MINUTES_PER_DAY) {
+    return { amount: "24", unit: "hours" };
+  }
+  if (m % MINUTES_PER_DAY === 0 && m >= 2 * MINUTES_PER_DAY) {
+    return { amount: String(m / MINUTES_PER_DAY), unit: "days" };
+  }
+  if (m % MINUTES_PER_HOUR === 0 && m >= MINUTES_PER_HOUR) {
+    return { amount: String(m / MINUTES_PER_HOUR), unit: "hours" };
+  }
+  return { amount: String(Math.round(m)), unit: "minutes" };
+}
+
+export function convertRetentionInputToMinutes(amountRaw: string, unit: RetentionUnit): number {
+  const trimmed = String(amountRaw ?? "").trim();
+  if (!trimmed) {
+    throw new Error("Isi durasi retensi terlebih dahulu.");
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error("Durasi harus bilangan bulat positif. Contoh: 10.");
+  }
+  const amount = Number(trimmed);
+  if (!Number.isInteger(amount) || amount <= 0) {
+    throw new Error("Durasi harus lebih dari 0. Untuk menonaktifkan, pilih Nonaktif.");
+  }
+  if (unit === "hours") return amount * MINUTES_PER_HOUR;
+  if (unit === "days") return amount * MINUTES_PER_DAY;
+  if (unit === "minutes") return amount;
+  throw new Error("Satuan durasi tidak valid. Pilih Menit, Jam, atau Hari.");
+}
+
+export function resolveSummaryRetentionMinutes(summary: {
+  retentionMinutes?: number | null;
+  retentionDays?: number | null;
+} | null | undefined): number {
+  if (!summary) return DEFAULT_RETENTION_MINUTES;
+  if (typeof summary.retentionMinutes === "number" && Number.isFinite(summary.retentionMinutes)) {
+    return summary.retentionMinutes;
+  }
+  const days = Number(summary.retentionDays);
+  if (Number.isFinite(days) && days === 0) return 0;
+  if (Number.isFinite(days) && days > 0 && days !== 7) return Math.round(days * MINUTES_PER_DAY);
+  return DEFAULT_RETENTION_MINUTES;
+}
+
+export function formatRetentionRule(retentionMinutes: number | undefined | null): string {
+  const m = Number(retentionMinutes);
+  if (!Number.isFinite(m) || m <= 0) {
     return "Auto-hapus nonaktif; file video disimpan hingga dihapus manual dan catatan riwayat tetap disimpan";
   }
-  return `Auto-hapus file video setelah ${Math.round(d)} hari; catatan riwayat tetap disimpan`;
+  return `Auto-hapus file video setelah ${formatRetentionDuration(m)}; catatan riwayat tetap disimpan`;
 }
 
 export function isJobFilesExpired(job: Pick<JobRecord, "fileStatus"> | null | undefined): boolean {
