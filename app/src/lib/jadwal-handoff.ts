@@ -4,6 +4,7 @@
  * <base64url(JSON)>.<hex HMAC-SHA256(base64url)>
  */
 import { createHmac } from "node:crypto";
+import { hasSession } from "./ownerAuth";
 
 export const HANDOFF_TTL_MS = 180_000;
 const DEFAULT_JADWAL_URL = "https://urus-jadwal.vercel.app";
@@ -46,6 +47,7 @@ const fail = (status: number, error: string) => Response.json({ ok: false, error
 const NOT_CONFIGURED = "URUS_HANDOFF_SECRET belum diisi di server.";
 
 export function handoffRedirect(req: Request, env: Env = process.env): Response {
+  if (!hasSession(req, env)) return fail(401, "Silakan login sebagai pemilik.");
   // Situs lain tidak boleh memicu handoff. Ini bukan autentikasi: klien non-browser tidak mengirim header ini.
   if (req.headers.get("sec-fetch-site") === "cross-site") return fail(403, "Origin tidak diizinkan.");
   const secret = env.URUS_HANDOFF_SECRET;
@@ -55,6 +57,7 @@ export function handoffRedirect(req: Request, env: Env = process.env): Response 
 }
 
 export async function handoffJson(req: Request, env: Env = process.env): Promise<Response> {
+  if (!hasSession(req, env)) return fail(401, "Silakan login sebagai pemilik.");
   const origin = req.headers.get("origin");
   let originHost: string | null = null;
   try {

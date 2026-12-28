@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SESSION_COOKIE, hasSession, login, proxyAutomation, proxyGeminiBilling, resetRateLimit } from "./ownerAuth";
+import { SESSION_COOKIE, hasSession, login, logout, proxyAutomation, proxyGeminiBilling, resetRateLimit } from "./ownerAuth";
 
 const env = {
   URUS_KLIP_OWNER_EMAIL: "pemilik@example.test",
@@ -22,9 +22,19 @@ async function sessionCookie() {
   resetRateLimit();
   const res = await login(req("POST", creds), env);
   assert.equal(res.status, 200);
-  const set = res.headers.get("set-cookie") || "";
-  for (const flag of ["HttpOnly", "Secure", "SameSite=Strict"]) assert.match(set, new RegExp(flag));
-  return set.split(";")[0];
+  const cookies = res.headers.getSetCookie();
+  const fresh = cookies.find((c) => /(?:^|; )Path=\/(?:;|$)/.test(c) && !c.includes("Path=/api/owner"));
+  const legacy = cookies.find((c) => c.includes("Path=/api/owner"));
+  assert.ok(fresh, "cookie Path=/ harus dikirim");
+  assert.ok(legacy, "cookie lama Path=/api/owner harus dikosongkan");
+  for (const flag of ["HttpOnly", "Secure", "SameSite=Strict"]) {
+    assert.match(fresh, new RegExp(flag));
+    assert.match(legacy, new RegExp(flag));
+  }
+  assert.match(fresh, /Path=\//);
+  assert.match(legacy, /Max-Age=0/);
+  assert.equal(legacy.split(";")[0], `${SESSION_COOKIE}=`);
+  return fresh.split(";")[0];
 }
 
 test("env kosong: semua ditolak (fail closed)", async () => {
@@ -43,6 +53,23 @@ test("sesi: tanpa cookie, palsu, atau kedaluwarsa ditolak", async () => {
   assert.equal(hasSession(req("GET", undefined, { cookie: `${SESSION_COOKIE}=9999999999.palsu` }), env), false);
   assert.equal(hasSession(req("GET", undefined, { cookie }), env, Date.now() + 13 * 3600_000), false);
   assert.equal(hasSession(req("GET", undefined, { cookie }), { ...env, URUS_KLIP_OWNER_PASSWORD: "lain" }), false);
+});
+
+test("login dan logout: Path=/ serta hapus cookie lama Path=/api/owner", async () => {
+  resetRateLimit();
+  const loggedIn = await login(req("POST", creds), env);
+  assert.equal(loggedIn.status, 200);
+  const loginCookies = loggedIn.headers.getSetCookie();
+  assert.equal(loginCookies.length, 2);
+  assert.ok(loginCookies.some((c) => c.startsWith(`${SESSION_COOKIE}=`) && /Path=\/(?:;|$)/.test(c) && !c.includes("Path=/api/owner")));
+  assert.ok(loginCookies.some((c) => c.startsWith(`${SESSION_COOKIE}=;`) && c.includes("Path=/api/owner") && c.includes("Max-Age=0")));
+
+  const loggedOut = logout(req("DELETE"));
+  assert.equal(loggedOut.status, 200);
+  const logoutCookies = loggedOut.headers.getSetCookie();
+  assert.equal(logoutCookies.length, 2);
+  assert.ok(logoutCookies.some((c) => c.startsWith(`${SESSION_COOKIE}=;`) && /Path=\/(?:;|$)/.test(c) && c.includes("Max-Age=0") && !c.includes("Path=/api/owner")));
+  assert.ok(logoutCookies.some((c) => c.startsWith(`${SESSION_COOKIE}=;`) && c.includes("Path=/api/owner") && c.includes("Max-Age=0")));
 });
 
 test("login: kredensial salah, origin asing, dan rate limit", async () => {

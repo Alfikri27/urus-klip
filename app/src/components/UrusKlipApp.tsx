@@ -18,6 +18,7 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  LogOut,
   Moon,
   MoreVertical,
   Music2,
@@ -67,6 +68,7 @@ import {
   fetchHealth,
   fetchMusicLibrary,
   fetchOwnerSession,
+  logoutOwner,
   fetchStorageSummary,
   saveAutomationRule,
   setAutomationEnabled,
@@ -1392,8 +1394,8 @@ export function UrusKlipApp() {
           try {
           const session = await fetchOwnerSession();
           if (!session.loggedIn) {
-            setIntegration("automation");
-            throw new Error("Login pemilik dulu di panel Auto-posting, lalu ulangi konfirmasi.");
+            window.location.reload();
+            throw new Error("Sesi pemilik habis. Login lagi di halaman depan, lalu ulangi konfirmasi.");
           }
           const status = await fetchAutomationStatus();
           const channels = (await fetchAutomationChannels()).channels;
@@ -1510,6 +1512,32 @@ export function UrusKlipApp() {
           </button>
           <button
             type="button"
+            data-testid="logout-button"
+            aria-label="Keluar"
+            onClick={() =>
+              setConfirm({
+                title: "Keluar dari Urus Klip?",
+                message: "Sesi pemilik akan diakhiri. Untuk memakai aplikasi lagi, login sekali di halaman depan.",
+                confirmLabel: "Ya, Keluar",
+                tone: "danger",
+                onConfirm: async () => {
+                  try {
+                    await logoutOwner();
+                    window.location.assign("/");
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : "Gagal keluar.");
+                    throw e;
+                  }
+                },
+              })
+            }
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#EADAC9] px-2.5 py-1.5 text-xs font-semibold hover:bg-[#F5ECE3] dark:border-[#533B32] dark:hover:bg-[#3E2723]"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>Keluar</span>
+          </button>
+          <button
+            type="button"
             data-testid="more-menu-button"
             aria-label="Menu lainnya"
             aria-haspopup="menu"
@@ -1557,6 +1585,33 @@ export function UrusKlipApp() {
                     <span className="min-w-0 flex-1">{m.label}</span>
                   </button>
                 ))}
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="menu-logout"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setConfirm({
+                      title: "Keluar dari Urus Klip?",
+                      message: "Sesi pemilik akan diakhiri. Untuk memakai aplikasi lagi, login sekali di halaman depan.",
+                      confirmLabel: "Ya, Keluar",
+                      tone: "danger",
+                      onConfirm: async () => {
+                        try {
+                          await logoutOwner();
+                          window.location.assign("/");
+                        } catch (e) {
+                          setError(e instanceof Error ? e.message : "Gagal keluar.");
+                          throw e;
+                        }
+                      },
+                    });
+                  }}
+                  className={menuItemCls}
+                >
+                  <LogOut className="h-4 w-4 shrink-0 text-[#A66E43]" />
+                  <span className="min-w-0 flex-1">Keluar</span>
+                </button>
               </div>
             </>
           )}

@@ -384,6 +384,9 @@ async function ownerCall<T>(path: string, method = "GET", body?: unknown): Promi
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => null);
+  if (res.status === 401 && path !== "session") {
+    if (typeof window !== "undefined") window.location.reload();
+  }
   if (!res.ok || !data || data.ok === false) {
     throw new Error(data?.error || `Permintaan gagal (HTTP ${res.status}).`);
   }
@@ -392,6 +395,10 @@ async function ownerCall<T>(path: string, method = "GET", body?: unknown): Promi
 
 export function fetchOwnerSession(): Promise<{ loggedIn: boolean; configured: boolean }> {
   return ownerCall("session");
+}
+
+export async function logoutOwner(): Promise<void> {
+  await ownerCall("session", "DELETE");
 }
 
 export function fetchAutomationStatus(): Promise<{

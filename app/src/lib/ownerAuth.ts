@@ -43,15 +43,22 @@ export function hasSession(req: Request, env: Env = process.env, now = Date.now(
   return safeEqual(sig, sign(cfg, exp));
 }
 
-function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers },
-  });
+function json(status: number, body: unknown, cookies: string[] = []): Response {
+  const headers = new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store" });
+  for (const value of cookies) headers.append("Set-Cookie", value);
+  return new Response(JSON.stringify(body), { status, headers });
 }
 
+const COOKIE_FLAGS = "HttpOnly; Secure; SameSite=Strict";
+
+/** Cookie sesi untuk seluruh aplikasi (Path=/). */
 const cookie = (value: string, maxAge: number) =>
-  `${SESSION_COOKIE}=${value}; Path=/api/owner; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Strict`;
+  `${SESSION_COOKIE}=${value}; Path=/; Max-Age=${maxAge}; ${COOKIE_FLAGS}`;
+
+/** Cookie lama Path=/api/owner dikosongkan agar tidak ada dua cookie bernama sama. */
+const clearLegacyCookie = () => `${SESSION_COOKIE}=; Path=/api/owner; Max-Age=0; ${COOKIE_FLAGS}`;
+
+const sessionCookies = (value: string, maxAge: number) => [cookie(value, maxAge), clearLegacyCookie()];
 
 /** Request yang mengubah data wajib berasal dari halaman yang sama. */
 function sameOrigin(req: Request): boolean {
@@ -105,12 +112,12 @@ export async function login(req: Request, env: Env = process.env, now = Date.now
   if (!emailOk || !passwordOk) return json(401, { ok: false, error: "Email atau password salah." });
   attempts.delete(`ip:${ip}`);
   const exp = Math.floor(now / 1000) + SESSION_TTL_SEC;
-  return json(200, { ok: true }, { "Set-Cookie": cookie(`${exp}.${sign(cfg, exp)}`, SESSION_TTL_SEC) });
+  return json(200, { ok: true }, sessionCookies(`${exp}.${sign(cfg, exp)}`, SESSION_TTL_SEC));
 }
 
 export function logout(req: Request): Response {
   if (!sameOrigin(req)) return json(403, { ok: false, error: "Origin tidak diizinkan." });
-  return json(200, { ok: true }, { "Set-Cookie": cookie("", 0) });
+  return json(200, { ok: true }, sessionCookies("", 0));
 }
 
 const ROUTES: Record<string, RegExp> = {

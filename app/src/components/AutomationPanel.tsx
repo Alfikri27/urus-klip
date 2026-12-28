@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Bot, Loader2, LogOut, Pencil, Play, Plus, Power, RefreshCw, Trash2, X } from "lucide-react";
+import { Bot, Pencil, Play, Plus, Power, RefreshCw, Trash2, X } from "lucide-react";
 import type { ConfirmDialogConfig, ManyPageChannel } from "@/lib/types";
 import { GeminiUsageStrip } from "./GeminiUsageStrip";
 
@@ -84,6 +84,9 @@ async function call<T>(url: string, method = "GET", body?: unknown): Promise<T> 
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => null);
+  if (res.status === 401) {
+    window.location.reload();
+  }
   if (!res.ok || !data || data.ok === false) {
     throw new HttpError(data?.error || `Permintaan gagal (HTTP ${res.status}).`, res.status);
   }
@@ -91,9 +94,6 @@ async function call<T>(url: string, method = "GET", body?: unknown): Promise<T> 
 }
 
 export function AutomationPanel({ requestConfirm }: { requestConfirm: (c: ConfirmDialogConfig) => void }) {
-  const [session, setSession] = useState<{ loggedIn: boolean; configured: boolean } | null>(null);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [status, setStatus] = useState<AutomationStatus | null>(null);
   const [channels, setChannels] = useState<ManyPageChannel[]>([]);
   const [form, setForm] = useState<typeof emptyForm | null>(null);
@@ -102,9 +102,8 @@ export function AutomationPanel({ requestConfirm }: { requestConfirm: (c: Confir
 
   const fail = useCallback((e: unknown) => {
     if (e instanceof HttpError && e.status === 401) {
-      setSession({ loggedIn: false, configured: true });
-      setStatus(null);
-      setForm(null);
+      window.location.reload();
+      return;
     }
     setMsg({ tone: "err", text: e instanceof Error ? e.message : "Permintaan gagal." });
   }, []);
@@ -123,41 +122,8 @@ export function AutomationPanel({ requestConfirm }: { requestConfirm: (c: Confir
   }, [fail]);
 
   useEffect(() => {
-    call<{ loggedIn: boolean; configured: boolean }>("session")
-      .then(setSession)
-      .catch(() => setSession({ loggedIn: false, configured: false }));
-  }, []);
-
-  useEffect(() => {
-    if (session?.loggedIn) load();
-  }, [session?.loggedIn, load]);
-
-  const login = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setMsg(null);
-    try {
-      await call("session", "POST", { email, password });
-      setPassword("");
-      setSession({ loggedIn: true, configured: true });
-    } catch (err) {
-      setMsg({ tone: "err", text: err instanceof Error ? err.message : "Login gagal." });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const logout = async () => {
-    try {
-      await call("session", "DELETE");
-      setSession({ loggedIn: false, configured: true });
-      setStatus(null);
-      setForm(null);
-      setMsg(null);
-    } catch (e) {
-      fail(e);
-    }
-  };
+    void load();
+  }, [load]);
 
   /** Semua aksi yang mengubah data lewat modal konfirmasi. */
   const confirmAction = (
@@ -249,42 +215,24 @@ export function AutomationPanel({ requestConfirm }: { requestConfirm: (c: Confir
         <h3 className="flex min-w-0 items-center gap-2 text-base font-bold">
           <Bot className="h-4 w-4 shrink-0 text-[#A66E43]" /> Auto-posting ManyPage
         </h3>
-        {session?.loggedIn && (
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              data-testid="automation-state"
-              className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${
-                activeCount
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
-                  : "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
-              }`}
-            >
-              {activeCount ? `Aktif · ${activeCount} aturan` : "Nonaktif"}
-            </span>
-            <button type="button" onClick={load} disabled={busy} className={btn}>
-              <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} /> Muat ulang
-            </button>
-            <button type="button" onClick={logout} className={btn}>
-              <LogOut className="h-3.5 w-3.5" /> Logout
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            data-testid="automation-state"
+            className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${
+              activeCount
+                ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                : "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
+            }`}
+          >
+            {activeCount ? `Aktif · ${activeCount} aturan` : "Nonaktif"}
+          </span>
+          <button type="button" onClick={load} disabled={busy} className={btn}>
+            <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} /> Muat ulang
+          </button>
+        </div>
       </div>
 
-      {!session && <p className={`mt-3 ${muted}`}>Mengecek sesi...</p>}
-
-      {session && !session.loggedIn && (
-        <form onSubmit={login} className="mt-3 max-w-sm space-y-2">
-          <p className={muted}>
-            {session.configured ? "Khusus pemilik. Login untuk mengatur auto-posting." : "Login pemilik belum dikonfigurasi di server."}
-          </p>
-          <input type="email" required autoComplete="username" aria-label="Email pemilik" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} className={field} />
-          <input type="password" required autoComplete="current-password" aria-label="Password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} className={field} />
-          <button type="submit" disabled={busy || !session.configured} className={`${btnPrimary} w-full`}>
-            {busy && <Loader2 className="h-4 w-4 animate-spin" />} Login
-          </button>
-        </form>
-      )}
+      {!status && !msg && <p className={`mt-3 ${muted}`}>Memuat auto-posting...</p>}
 
       {msg && (
         <p role="status" className={`mt-3 break-words text-xs ${msg.tone === "ok" ? "text-emerald-700 dark:text-emerald-300" : "text-red-700 dark:text-red-300"}`}>
@@ -292,7 +240,7 @@ export function AutomationPanel({ requestConfirm }: { requestConfirm: (c: Confir
         </p>
       )}
 
-      {session?.loggedIn && status && (
+      {status && (
         <div className="mt-3 space-y-4">
           {status.error && <p className="break-words text-xs text-red-700 dark:text-red-300">{status.error}</p>}
           {status.dryRun && <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">Mode uji coba: tidak ada yang dikirim ke ManyPage.</p>}
