@@ -28,6 +28,10 @@ interface SourceLink {
   sourceUrl: string;
 }
 
+type CutMode = "ai" | "sequential";
+
+const DEFAULT_FOOTER = "Tonton versi lengkapnya di https://urusstreaming.online";
+
 interface WatchList {
   id: string;
   name: string;
@@ -40,6 +44,11 @@ interface WatchList {
   checkTime: string;
   clipsPerVideo: number;
   focusTopics: string;
+  targetDuration?: number;
+  cutMode?: CutMode;
+  segmentSeconds?: number;
+  skipEvenParts?: boolean;
+  captionFooter?: string;
   enabled: boolean;
   lastCheckedAt: string | null;
   sourceCount: number;
@@ -119,7 +128,16 @@ const emptyForm = {
   checkTime: "08:00",
   clipsPerVideo: 2,
   focusTopics: "",
+  targetDuration: 60,
+  cutMode: "ai" as CutMode,
+  skipEvenParts: false,
+  captionFooter: DEFAULT_FOOTER,
 };
+
+const cutSummary = (mode: CutMode | undefined, skipEven: boolean | undefined, clips: number, duration: number | undefined) =>
+  mode === "sequential"
+    ? `Berurutan 3 menit · ${skipEven ? "hanya part ganjil" : "semua part"}`
+    : `AI · ${clips} klip × ${duration || 60} dtk`;
 
 const wib = (iso: string) =>
   new Date(iso).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", dateStyle: "short", timeStyle: "short" }) + " WIB";
@@ -220,7 +238,7 @@ export function ChannelWatchPanel({ requestConfirm }: { requestConfirm: (c: Conf
     const channel = channels.find((c) => c.id === form.channelId);
     confirmAction(
       form.id ? "Simpan perubahan daftar?" : "Buat daftar baru?",
-      `${form.name}${form.topic ? ` · ${form.topic}` : ""}\nTujuan: ${channel?.name || "-"}\nJendela: ${form.lookbackDays} hari · interval ${form.intervalMin} menit · cek ${form.checkTime} WIB\n${form.clipsPerVideo} klip per video\n\n${
+      `${form.name}${form.topic ? ` · ${form.topic}` : ""}\nTujuan: ${channel?.name || "-"}\nJendela: ${form.lookbackDays} hari · interval ${form.intervalMin} menit · cek ${form.checkTime} WIB\n${cutSummary(form.cutMode, form.skipEvenParts, form.clipsPerVideo, form.targetDuration)}\nPenutup caption: ${form.captionFooter.trim() || DEFAULT_FOOTER}\n\n${
         form.id ? "Perubahan tidak langsung menjadwalkan posting." : "Daftar baru tersimpan NONAKTIF. Aktifkan secara sadar setelah menambah channel."
       }`,
       "Ya, Simpan",
@@ -429,9 +447,13 @@ export function ChannelWatchPanel({ requestConfirm }: { requestConfirm: (c: Conf
                       ke {list.channelName} ({list.platform}) · {list.sourceCount} channel · antre {list.queueCount}
                     </span>
                     <span className={`block break-words ${muted}`}>
-                      {list.lookbackDays} hari · {list.intervalMin} menit · cek {list.checkTime} WIB · {list.clipsPerVideo} klip
+                      {list.lookbackDays} hari · {list.intervalMin} menit · cek {list.checkTime} WIB
                       {list.focusTopics ? ` · fokus: ${list.focusTopics}` : ""}
                     </span>
+                    <span data-testid="channel-watch-cut-summary" className={`block break-words ${muted}`}>
+                      {cutSummary(list.cutMode, list.skipEvenParts, list.clipsPerVideo, list.targetDuration)}
+                    </span>
+                    <span className={`block break-all ${muted}`}>Penutup: {list.captionFooter || DEFAULT_FOOTER}</span>
                     <span className={`block break-words ${muted}`}>
                       Akun: {list.health.label}
                       {list.lastCheckedAt ? ` · terakhir dicek ${wib(list.lastCheckedAt)}` : " · belum dicek"}
@@ -457,6 +479,10 @@ export function ChannelWatchPanel({ requestConfirm }: { requestConfirm: (c: Conf
                           checkTime: list.checkTime,
                           clipsPerVideo: list.clipsPerVideo,
                           focusTopics: list.focusTopics,
+                          targetDuration: list.targetDuration || 60,
+                          cutMode: list.cutMode || "ai",
+                          skipEvenParts: list.skipEvenParts === true,
+                          captionFooter: list.captionFooter || DEFAULT_FOOTER,
                         })
                       }
                       className={btn}
@@ -588,6 +614,21 @@ export function ChannelWatchPanel({ requestConfirm }: { requestConfirm: (c: Conf
                   Jadwal &amp; Pengaturan Klip
                 </p>
                 <div className="grid min-w-0 grid-cols-2 gap-3">
+                  <label className={`${fieldLabel} col-span-2`}>
+                    Mode potong
+                    <select
+                      aria-label="Mode pemotongan"
+                      value={form.cutMode}
+                      onChange={(e) => {
+                        const cutMode = e.target.value as CutMode;
+                        set({ cutMode, skipEvenParts: cutMode === "sequential" });
+                      }}
+                      className={field}
+                    >
+                      <option value="ai">AI (pilih momen terbaik)</option>
+                      <option value="sequential">Potong berurutan per 3 menit (180 detik)</option>
+                    </select>
+                  </label>
                   <label className={fieldLabel}>
                     Jendela hari (1-14)
                     <input type="number" min={1} max={14} value={form.lookbackDays} onChange={(e) => set({ lookbackDays: Number(e.target.value) })} className={field} />
@@ -596,23 +637,53 @@ export function ChannelWatchPanel({ requestConfirm }: { requestConfirm: (c: Conf
                     Interval menit (15-1440)
                     <input type="number" min={15} max={1440} value={form.intervalMin} onChange={(e) => set({ intervalMin: Number(e.target.value) })} className={field} />
                   </label>
-                  <label className={fieldLabel}>
+                  <label className={`${fieldLabel} col-span-2`}>
                     Jam cek (WIB)
                     <input type="time" required value={form.checkTime} onChange={(e) => set({ checkTime: e.target.value })} className={field} />
                   </label>
-                  <label className={fieldLabel}>
-                    Klip per video
-                    <select value={form.clipsPerVideo} onChange={(e) => set({ clipsPerVideo: Number(e.target.value) })} className={field}>
-                      {[1, 2, 3, 4, 5].map((n) => (
-                        <option key={n} value={n}>
-                          {n}
-                        </option>
-                      ))}
-                    </select>
+                  {form.cutMode === "ai" && (
+                    <>
+                      <label className={fieldLabel}>
+                        Klip per video
+                        <select value={form.clipsPerVideo} onChange={(e) => set({ clipsPerVideo: Number(e.target.value) })} className={field}>
+                          {[1, 2, 3, 4, 5].map((n) => (
+                            <option key={n} value={n}>
+                              {n}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className={fieldLabel}>
+                        Durasi klip (detik)
+                        <input type="number" min={10} max={300} value={form.targetDuration} onChange={(e) => set({ targetDuration: Number(e.target.value) })} className={field} />
+                      </label>
+                    </>
+                  )}
+                  <label className="col-span-2 flex min-w-0 items-start gap-2 rounded-xl bg-[#F5ECE3]/60 p-3 text-xs font-semibold dark:bg-[#3E2723]/40">
+                    <input
+                      type="checkbox"
+                      checked={form.cutMode === "sequential" && form.skipEvenParts}
+                      disabled={form.cutMode !== "sequential"}
+                      onChange={(e) => set({ skipEvenParts: e.target.checked })}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-[#6D4C41]"
+                    />
+                    <span className="min-w-0 break-words">
+                      Hilangkan part genap (hanya jadwalkan part ganjil: Part 1, 3, 5, ...)
+                      <span className={`mt-1 block font-normal ${muted}`}>
+                        {form.cutMode === "sequential"
+                          ? "Video dipotong per 3 menit, maksimal 60 part, diproses bertahap. Nomor part tetap sesuai urutan asli."
+                          : "Hanya berlaku untuk mode potong berurutan per 3 menit."}
+                      </span>
+                    </span>
                   </label>
                   <label className={`${fieldLabel} col-span-2`}>
                     Fokus topik (opsional)
-                    <input maxLength={200} aria-label="Fokus topik" value={form.focusTopics} onChange={(e) => set({ focusTopics: e.target.value })} className={field} />
+                    <input maxLength={200} aria-label="Fokus topik" disabled={form.cutMode === "sequential"} value={form.focusTopics} onChange={(e) => set({ focusTopics: e.target.value })} className={`${field} disabled:opacity-50`} />
+                  </label>
+                  <label className={`${fieldLabel} col-span-2`}>
+                    Tautan / teks penutup caption
+                    <textarea maxLength={200} rows={2} aria-label="Tautan / teks penutup caption" value={form.captionFooter} onChange={(e) => set({ captionFooter: e.target.value })} className={`${field} resize-y`} />
+                    <span className={`font-normal ${muted}`}>Ditambahkan setelah link versi lengkap dan judul.</span>
                   </label>
                 </div>
               </fieldset>

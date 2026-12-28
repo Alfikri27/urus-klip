@@ -80,6 +80,7 @@ import { createPotongMediaStore } from "./potong-media.mjs";
 import { removeScheduledClip, sameContent } from "./scheduled-cleanup.mjs";
 import { isOriginBlocked } from "./origin.mjs";
 import { createAutomation, makeCaption } from "./automation-service.mjs";
+import { createSegmentStore } from "./segment-cut.mjs";
 import {
   channelIdFromHtml,
   channelIdFromYtDlpJson,
@@ -1582,6 +1583,38 @@ async function produceAutomationClips({ url, focusTopics, count, targetDuration 
   };
 }
 
+// Auto-Clipper mode berurutan: sumber + transkrip lewat alur analisis (tanpa AI), render per part.
+async function renderSegmentParts(workDir, sourcePath, parts) {
+  const defaults = loadMusicDefaults();
+  const items = loadMusicIndex();
+  const highlights = parts.map((p) => ({ id: p.clipId, startSec: p.startSec, endSec: p.endSec, title: p.title }));
+  const clips = buildDefaultClips({ highlights }, parts.map((p) => p.clipId)).map((clip) => ({
+    ...normalizeRenderClip({ ...clip, customTitle: clip.title }),
+    ...resolveClipMusicConfig(clip, {}, defaults, items),
+  }));
+  const res = await runPythonClipper("render", { jobDir: workDir, sourcePath, clips, deleteSourceAfter: false });
+  return (res.clips || []).map((c) => ({ clipId: c.id, filePath: path.join(workDir, "clips", path.basename(c.fileName)) }));
+}
+
+const segmentStore = createSegmentStore({
+  dir: path.join(AUTOMATION_DIR, "segments"),
+  analyze: async (url) => {
+    const job = await startAnalyzeJob({ sourceType: "youtube", url, aiEnabled: false, automation: true }, true);
+    if (job.status !== "ready") throw new Error(job.error || "Unduh/analisis video gagal.");
+    return job;
+  },
+  ensureStreaming: ensureJobStreaming,
+  render: renderSegmentParts,
+  discardSource: (job) => {
+    if (mustHoldSource(job)) return;
+    try {
+      fs.rmSync(job.sourcePath, { force: true });
+    } catch {
+      // terkunci: biar retensi yang membersihkan
+    }
+  },
+});
+
 const automation = createAutomation({
   dir: AUTOMATION_DIR,
   publicBase: PUBLIC_BASE,
@@ -1628,6 +1661,7 @@ const channelWatch = createChannelWatch({
   mediaDir: path.join(AUTOMATION_DIR, "media"),
   publicBase: PUBLIC_BASE,
   produceClips: produceAutomationClips,
+  segments: segmentStore,
   caption: (input) =>
     makeCaption({
       ...input,

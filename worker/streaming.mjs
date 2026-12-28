@@ -121,6 +121,41 @@ export function captionHasStreamingLink(caption, link) {
   return lines[0] === href && Boolean(String(lines[1] || "").trim()) && lines.length === 2;
 }
 
+export const DEFAULT_CAPTION_FOOTER = `Tonton versi lengkapnya di ${STREAMING_PUBLIC_BASE}`;
+export const CAPTION_FOOTER_MAX = 200;
+
+/** Teks penutup Auto-Clipper. Link versi lengkap dibuang dari penutup agar tidak dobel. */
+function captionFooterBlock(link, titleLine, footer) {
+  const clean = (text) =>
+    String(text || "")
+      .split(/\r?\n/)
+      .map((s) => s.split(link).join("").trim())
+      .filter(Boolean)
+      .join("\n")
+      .slice(0, CAPTION_FOOTER_MAX)
+      .trim();
+  const block = clean(footer) || DEFAULT_CAPTION_FOOTER;
+  return titleLine.includes(block) ? "" : block;
+}
+
+/** Caption Auto-Clipper: link versi lengkap, judul, lalu teks penutup. */
+export function composeWatchCaption(link, title, footer) {
+  const base = composeClipCaption(link, title);
+  const [href, titleLine] = base.split("\n");
+  const block = captionFooterBlock(href, titleLine, footer);
+  return block ? `${base}\n${block}` : base;
+}
+
+export function captionHasWatchLinks(caption, link, footer) {
+  const href = String(link || "").trim();
+  if (!isValidStreamingLink(href)) return false;
+  const text = String(caption || "");
+  const [first, titleLine = ""] = text.split("\n");
+  if (first !== href || !titleLine.trim()) return false;
+  const block = captionFooterBlock(href, titleLine, footer);
+  return text === [href, titleLine, block].filter(Boolean).join("\n");
+}
+
 /** Paksa format dua baris: link di atas, judul di bawah. */
 export function enforceStreamingCaption(link, caption, fallbackTitle) {
   const href = String(link || "").trim();

@@ -20,10 +20,21 @@ import {
   scrubAutomationText,
 } from "./automation-service.mjs";
 import {
-  captionHasStreamingLink,
-  composeClipCaption,
+  CAPTION_FOOTER_MAX,
+  DEFAULT_CAPTION_FOOTER,
+  captionHasWatchLinks,
+  composeWatchCaption,
   isValidStreamingLink,
 } from "./streaming.mjs";
+import {
+  MAX_SEGMENTS_PER_VIDEO,
+  MIN_SEGMENT_SECONDS,
+  SEGMENT_BATCH,
+  SEGMENT_SECONDS,
+  isEvenPart,
+  partTitle,
+  splitSegments,
+} from "./segment-cut.mjs";
 
 export const MAX_SOURCES_PER_LIST = 1000;
 export const MAX_LISTS = 200;
@@ -399,6 +410,7 @@ export function createChannelWatch({
   mediaDir,
   publicBase,
   produceClips,
+  segments,
   caption,
   client,
   removeClipFiles,
@@ -473,7 +485,12 @@ export function createChannelWatch({
       item.status = "cancelled";
       item.error = reason;
       item.updatedAt = iso();
+      dropSegmentSource(item);
     }
+  }
+
+  function dropSegmentSource(item) {
+    if (item.cutMode === "sequential") segments?.cleanup(item.id);
   }
 
   async function fetchText(url, timeoutMs = 20000) {
@@ -639,7 +656,28 @@ export function createChannelWatch({
         ? existing?.targetDuration || 60
         : Number(input.targetDuration);
     if (!Number.isInteger(rawDuration) || rawDuration < 10 || rawDuration > 300) throw fail("Durasi klip harus 10-300 detik.");
-    return { name, topic, lookbackDays, intervalMin, checkTime, clipsPerVideo, focusTopics, targetDuration: rawDuration };
+    const cutMode = String(input?.cutMode ?? existing?.cutMode ?? "ai");
+    if (!["ai", "sequential"].includes(cutMode)) throw fail("Mode pemotongan tidak dikenal.");
+    // Aktif otomatis saat mode berurutan baru dipilih; hanya berlaku untuk mode berurutan.
+    const evenDefault = existing?.cutMode === "sequential" ? existing.skipEvenParts === true : true;
+    const skipRaw = input?.skipEvenParts ?? evenDefault;
+    if (typeof skipRaw !== "boolean") throw fail("Nilai skipEvenParts harus true/false.");
+    const captionFooter = String(input?.captionFooter ?? existing?.captionFooter ?? "").trim() || DEFAULT_CAPTION_FOOTER;
+    if (captionFooter.length > CAPTION_FOOTER_MAX) throw fail(`Teks penutup caption maksimal ${CAPTION_FOOTER_MAX} karakter.`);
+    return {
+      name,
+      topic,
+      lookbackDays,
+      intervalMin,
+      checkTime,
+      clipsPerVideo,
+      focusTopics,
+      targetDuration: rawDuration,
+      cutMode,
+      segmentSeconds: SEGMENT_SECONDS,
+      skipEvenParts: cutMode === "sequential" && skipRaw,
+      captionFooter,
+    };
   }
 
   async function resolveTargetChannel(channelId) {
@@ -865,6 +903,80 @@ export function createChannelWatch({
     save();
   }
 
+  /** Susun semua part dulu; render menyusul bertahap. */
+  async function planSegments(list, item) {
+    if (!segments) throw new Error("Pemotong berurutan belum dipasang.");
+    const meta = await segments.prepare({ url: item.videoUrl, itemId: item.id });
+    const parts = splitSegments(meta.duration, list.segmentSeconds || SEGMENT_SECONDS);
+    item.cutMode = "sequential";
+    if (!parts.length) throw new Error("Durasi video tidak cukup untuk dipotong per part.");
+    item.jobId = meta.jobId;
+    if (meta.videoTitle) item.videoTitle = meta.videoTitle;
+    item.streamingLink = meta.streamingLink;
+    item.streamingCode = meta.streamingCode;
+    if (parts.length === MAX_SEGMENTS_PER_VIDEO && meta.duration - parts[parts.length - 1].endSec >= MIN_SEGMENT_SECONDS) {
+      addError(list, `${item.videoTitle}: video terlalu panjang, hanya ${parts.length} part pertama yang diproses.`);
+    }
+    item.clips = parts.map((p) => ({
+      clipId: `part-${String(p.partNumber).padStart(3, "0")}`,
+      partNumber: p.partNumber,
+      startSec: p.startSec,
+      endSec: p.endSec,
+      title: partTitle(item.videoTitle, p.partNumber),
+      excerpt: "",
+      mediaName: null,
+      status: "planned",
+      caption: null,
+      draftId: null,
+      postTime: null,
+    }));
+    save();
+  }
+
+  async function renderSegmentClips(item, wanted) {
+    await segments.prepare({ url: item.videoUrl, itemId: item.id });
+    const out = await segments.render({
+      itemId: item.id,
+      parts: wanted.map(({ clipId, startSec, endSec, title }) => ({ clipId, startSec, endSec, title })),
+    });
+    fs.mkdirSync(clipDir, { recursive: true });
+    const byId = new Map((out || []).map((c) => [c.clipId, c]));
+    for (const clip of wanted) {
+      const made = byId.get(clip.clipId);
+      if (!made) throw new Error(`Part ${clip.partNumber} gagal dirender.`);
+      const mediaName = `${crypto.randomBytes(16).toString("hex")}.mp4`;
+      fs.copyFileSync(made.filePath, path.join(clipDir, mediaName));
+      fs.rmSync(made.filePath, { force: true });
+      clip.mediaName = mediaName;
+      if (clip.status === "planned") clip.status = "ready";
+    }
+    save();
+  }
+
+  /** Satu tahap mode berurutan. true = masih ada part untuk putaran berikutnya. */
+  async function runSegmentBatch(list, item) {
+    if (list.skipEvenParts) {
+      for (const clip of item.clips) {
+        if (isEvenPart(clip.partNumber) && ["planned", "ready", "drafted"].includes(clip.status)) clip.status = "skipped";
+      }
+      save();
+    }
+    const open = item.clips.filter((c) => !["scheduled", "needs_check", "dry_run", "skipped"].includes(c.status));
+    const batch = open.slice(0, SEGMENT_BATCH);
+    await requireStreamingLink(item);
+    const toRender = batch.filter(
+      (c) => c.status === "planned" || (["ready", "drafted"].includes(c.status) && !(c.mediaName && mediaPath(c.mediaName))),
+    );
+    if (toRender.length) {
+      if (!stillActive(list, item)) return true;
+      await renderSegmentClips(item, toRender);
+    }
+    for (const clip of batch) {
+      if (!stillActive(list, item) || !(await publishClip(list, item, clip))) return true;
+    }
+    return open.length > batch.length;
+  }
+
   async function prepareClips(list, item) {
     const out = await produceClips({
       url: item.videoUrl,
@@ -932,12 +1044,16 @@ export function createChannelWatch({
       return true;
     }
     const streamingLink = await requireStreamingLink(item);
-    if (!clip.caption || !captionHasStreamingLink(clip.caption, streamingLink)) {
-      const shortTitle = await caption({ videoTitle: item.videoTitle, clipTitle: clip.title, excerpt: clip.excerpt });
-      clip.caption = composeClipCaption(streamingLink, shortTitle || clip.title);
+    const footer = list.captionFooter || DEFAULT_CAPTION_FOOTER;
+    if (!clip.caption || !captionHasWatchLinks(clip.caption, streamingLink, footer)) {
+      // Part berurutan memakai judulnya sendiri supaya "Part N" tidak hilang.
+      const shortTitle = clip.partNumber
+        ? clip.title
+        : await caption({ videoTitle: item.videoTitle, clipTitle: clip.title, excerpt: clip.excerpt });
+      clip.caption = composeWatchCaption(streamingLink, shortTitle || clip.title, footer);
       save();
     }
-    if (!captionHasStreamingLink(clip.caption, streamingLink)) {
+    if (!captionHasWatchLinks(clip.caption, streamingLink, footer)) {
       throw new Error("Caption tanpa link versi lengkap tidak dikirim.");
     }
     if (!stillActive(list, item)) return false;
@@ -1043,11 +1159,26 @@ export function createChannelWatch({
     item.updatedAt = iso();
     save();
     try {
-      if (!item.clips) await prepareClips(list, item);
-      await requireStreamingLink(item);
-      for (const clip of item.clips) {
-        if (["scheduled", "needs_check", "dry_run"].includes(clip.status)) continue;
-        if (!stillActive(list, item) || !(await publishClip(list, item, clip))) return;
+      if (!item.clips) {
+        if (list.cutMode === "sequential") await planSegments(list, item);
+        else await prepareClips(list, item);
+      }
+      if (item.cutMode === "sequential") {
+        const more = await runSegmentBatch(list, item);
+        if (!["pending", "held"].includes(item.status)) return;
+        if (more) {
+          // Tahap berhasil: hitungan percobaan diulang dari nol.
+          item.attempts = 0;
+          item.error = null;
+          item.nextAttemptAt = null;
+          return;
+        }
+      } else {
+        await requireStreamingLink(item);
+        for (const clip of item.clips) {
+          if (["scheduled", "needs_check", "dry_run"].includes(clip.status)) continue;
+          if (!stillActive(list, item) || !(await publishClip(list, item, clip))) return;
+        }
       }
       if (!["pending", "held"].includes(item.status)) return;
       item.status = item.clips.some((c) => c.status === "needs_check") ? "needs_check" : dryRun ? "dry_run" : "done";
@@ -1061,6 +1192,7 @@ export function createChannelWatch({
       else item.nextAttemptAt = new Date(now() + backoffMs(item.attempts)).toISOString();
     } finally {
       item.updatedAt = iso();
+      if (!["pending", "held"].includes(item.status)) dropSegmentSource(item);
       save();
     }
   }
@@ -1084,6 +1216,8 @@ export function createChannelWatch({
         }
       }
       let processed = 0;
+      // Akun yang part videonya belum habis: video lain menunggu agar urutan slot tidak tercampur.
+      const busyChannels = new Set();
       const queue = state.items.filter(
         (i) =>
           ["pending", "held"].includes(i.status) &&
@@ -1093,9 +1227,10 @@ export function createChannelWatch({
       for (const item of queue) {
         if (processed >= MAX_VIDEOS_PER_TICK) break;
         const list = findList(item.listId);
-        if (!list?.enabled) continue;
+        if (!list?.enabled || busyChannels.has(item.channelId)) continue;
         await processItem(list, item);
         processed += 1;
+        if (item.cutMode === "sequential" && item.status === "pending") busyChannels.add(item.channelId);
       }
       save();
       return { skipped: false, processed };
@@ -1119,6 +1254,10 @@ export function createChannelWatch({
       clipsPerVideo: list.clipsPerVideo,
       focusTopics: list.focusTopics,
       targetDuration: list.targetDuration || 60,
+      cutMode: list.cutMode === "sequential" ? "sequential" : "ai",
+      segmentSeconds: list.segmentSeconds || SEGMENT_SECONDS,
+      skipEvenParts: list.cutMode === "sequential" && list.skipEvenParts === true,
+      captionFooter: list.captionFooter || DEFAULT_CAPTION_FOOTER,
       enabled: list.enabled === true,
       lastCheckedAt: list.lastCheckedAt || null,
       sourceCount: (list.sources || []).length,
@@ -1140,13 +1279,13 @@ export function createChannelWatch({
         streamingLink: isValidStreamingLink(item.streamingLink) ? item.streamingLink : null,
         publishedAt: item.publishedAt || null,
       };
-      const clips = item.clips || [null];
+      const clips = item.clips ? item.clips.filter((c) => c.status !== "skipped") : [null];
       for (const c of clips) {
         rows.push({
           ...base,
           clip: c?.title || null,
           postTime: c?.postTime || null,
-          status: item.status === "held" ? "held" : !c || ["ready", "drafted"].includes(c.status) ? item.status : c.status,
+          status: item.status === "held" ? "held" : !c || ["planned", "ready", "drafted"].includes(c.status) ? item.status : c.status,
           error: c?.error || item.error || item.holdReason || null,
         });
         if (rows.length >= limit) return rows;
