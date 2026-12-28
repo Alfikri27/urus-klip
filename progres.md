@@ -205,3 +205,18 @@ pm run build 0 error, render preview nyata 720x1280 terverifikasi visual, worker
 - Pembersihan manual produksi: 0 file, 0 MB, karena worker/jobs sudah kosong. Video referensi uji lama di C:\kerja\urus-klip\uji-ref (3 file, sekitar 50,8 MB) berada di luar folder job dan tidak dihapus.
 - Tes berurutan: tsc lulus, worker 93/93, app 42/42, npm run build lulus. Playwright lokal dan live 360/390/1280: HTTP 200, overflow 0, teks tidak terpotong, 0 error konsol. Lokal menguji simpan durasi kustom menit/jam/hari, Nonaktif, dan pembersihan dengan data terpisah. Server uji lokal sudah dihentikan.
 
+
+## [28 Des 2026 20:46 WIB] Urus Klip: Auto-Clipper daftar channel YouTube fleksibel — UI LIVE, worker menunggu restart
+
+- Spesifikasi bro (diperbarui 28 Des 2026 19:57 WIB): daftar link channel YouTube bebas jumlah per akun SSC/topik, cek harian + filter video 2 hari terakhir, cek kesehatan akun sebelum menjadwalkan, 1 klip per 1 jam per akun.
+- Dikerjakan dengan Grok Build CLI di C:\kerja\urus-klip. Commit kode 6375f64 (Alfikri27 <ashidiqifikrial@gmail.com>) di-push ke Alfikri27/urus-klip main. Deploy production Vercel sidiq-grup dpl_5Qtj1XPb8TWJVj3fYMryCMroTgXY (https://urus-klip-cqeou9799-sidiq-grup.vercel.app), alias https://urus-klip.vercel.app.
+- Fitur: menu titik tiga > "Auto-Clipper Daftar YouTube" (login pemilik). Daftar = nama + topik + akun tujuan ManyPage + kumpulan link channel. Tempel massal (baris/koma/spasi), ubah, hapus per link, pencarian link; laporan ditambah/duplikat/tidak valid per baris. Batas teknis 1000 link per daftar, 200 daftar.
+- Cek harian pada jam WIB per daftar (default 08:00) + tombol "Cek Sekarang". Tanggal tayang dari RSS channel YouTube (yt-dlp flat-playlist tidak memberi tanggal). Jendela default 2 hari (1-14). Anti-dobel per akun tujuan, termasuk video auto-posting lama.
+- Kesehatan akun sebelum menjadwalkan: ManyPage isConnected, field pembatasan bila ada, dan posting posted-error 3 hari terakhir di kalender ManyPage. Tidak sehat/tidak diketahui = klip ditahan (status Ditahan) + peringatan, dicoba lagi putaran berikutnya.
+- Jadwal: 1 klip per interval per akun tujuan, default 60 menit (15-1440), lintas daftar dan slot auto-posting lama.
+- ConfirmModal untuk simpan daftar, tempel massal, ubah link, hapus link, hapus daftar, aktif/nonaktif, Cek Sekarang, cek ulang kesehatan. Tidak ada window.confirm. Endpoint tulis wajib confirmed: true. Daftar baru tersimpan NONAKTIF.
+- Dokumentasi: docs/AUTO-CLIPPER-DAFTAR-YOUTUBE.md (referensi OpusClip, Vizard, Repurpose.io).
+- Tes: worker 103/103, app 42/42, tsc lulus, npm run build lulus.
+- Playwright lokal (next start 3025 + worker uji terisolasi 3899 mode dry-run, data terpisah): login pemilik, buat daftar ke Clip SSC3 (default 2 hari, 60 menit, 08:00), ConfirmModal "Buat daftar baru?", tempel massal 212 baris = 210 ditambah, 1 duplikat dilewati, 1 tidak valid (baris 212), ConfirmModal "Hapus link ini?", 0 dialog bawaan browser. 360/390/1280 overflow 0. Error konsol hanya CORS dari origin localhost ke klip-api (gemini-usage, manypage/channels), tidak terjadi di domain live.
+- Playwright live 360/390/1280: HTTP 200, overflow 0, menu dan panel tampil, tetapi setelah login panel menampilkan "Endpoint tidak ditemukan." + 1 error konsol 404 karena worker produksi 3891 (PID 19360) masih menjalankan kode lama.
+- Worker 3891 TIDAK di-restart (dilarang dimatikan pada tugas ini), walau jobsCount 0. Backend Auto-Clipper baru aktif setelah worker di-restart saat diizinkan. Server uji lokal 3025 dan 3899 sudah dihentikan.
