@@ -54,3 +54,18 @@ test("rencana aksi: usulan auto-posting hanya masuk daftar konfirmasi", () => {
   assert.match(plan.lines.join(" "), /Jeda/);
   assert.equal(plan.renderIds, null);
 });
+
+test("rencana aksi: pemotongan hanya masuk daftar konfirmasi", () => {
+  const plan = planChatActions(snap, [
+    { type: "potong_analyze", url: "https://youtu.be/dQw4w9WgXcQ" },
+    { type: "potong_select_parts", parts: [1, 2] },
+    { type: "potong_split", minutesPerPart: 2, resolution: "720" },
+    { type: "potong_set_settings", minutesPerPart: 1.5, resolution: "best" },
+    { type: "potong_prepare_manypage", parts: [1] },
+  ]);
+  assert.equal(plan.potong.length, 5);
+  assert.match(plan.lines.join(" "), /Potong video/);
+  assert.match(plan.lines.join(" "), /1.5 menit/);
+  assert.match(plan.lines.join(" "), /belum membuat draft/);
+  assert.equal(plan.renderIds, null);
+});

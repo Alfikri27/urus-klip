@@ -28,6 +28,28 @@ test("parser: aksi valid lolos, aksi asing & nilai ngawur dibuang", () => {
   ]);
 });
 
+test("parser: aksi potong divalidasi", () => {
+  const r = parseChatReply(
+    JSON.stringify({
+      reply: "Siap potong",
+      actions: [
+        { type: "potong_analyze", url: "https://youtu.be/dQw4w9WgXcQ" },
+        { type: "potong_select_parts", parts: [1, 2, 0, "x"] },
+        { type: "potong_split", minutesPerPart: 2, resolution: "720p" },
+        { type: "potong_set_settings", resolution: "999" },
+        { type: "potong_prepare_manypage", parts: [1], caption: "Halo" },
+        { type: "delete_job", jobId: "x" },
+      ],
+    }),
+  );
+  assert.deepEqual(r.actions, [
+    { type: "potong_analyze", url: "https://youtu.be/dQw4w9WgXcQ" },
+    { type: "potong_select_parts", parts: [1, 2] },
+    { type: "potong_split", minutesPerPart: 2, resolution: "720" },
+    { type: "potong_prepare_manypage", parts: [1], caption: "Halo" },
+  ]);
+});
+
 test("parser: JSON rusak melempar pesan jelas", () => {
   assert.throws(() => parseChatReply("maaf, bukan json"), /JSON/);
 });

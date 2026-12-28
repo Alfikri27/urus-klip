@@ -9,6 +9,7 @@ worker/gemini-usage.json
 worker/gemini-usage.json.lock
 worker/gemini-usage.json.*.tmp
 worker/manypage-drafts.json
+worker/potong-media/
 worker/*.log
 publik/*.log
 publik/*.txt

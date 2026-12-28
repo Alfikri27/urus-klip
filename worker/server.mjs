@@ -72,6 +72,7 @@ import { defaultUsagePath, ensureUsageStarted, recordGeminiUsage, summarizeGemin
 import { bearerToken, isMcpAuthorized, loadMcpToken } from "./mcp-auth.mjs";
 import { createManyPageClient, loadBrankasConfig } from "./manypage.mjs";
 import { createManyPageService } from "./manypage-service.mjs";
+import { createPotongMediaStore } from "./potong-media.mjs";
 import { removeScheduledClip, sameContent } from "./scheduled-cleanup.mjs";
 import { isOriginBlocked } from "./origin.mjs";
 import { createAutomation, makeCaption } from "./automation-service.mjs";
@@ -1290,6 +1291,8 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
 
 // --- ManyPage (lewat Brankas MCP) ---
 const BRANKAS_ENV_PATH = path.join(ROOT_DIR, "secrets", "brankas.env");
+const POTONG_MEDIA_DIR = process.env.URUS_KLIP_POTONG_MEDIA_DIR || path.join(ROOT_DIR, "worker", "potong-media");
+const potongMedia = createPotongMediaStore({ dir: POTONG_MEDIA_DIR, publicBase: PUBLIC_BASE });
 const manyPage = createManyPageService({
   client: createManyPageClient({ getConfig: () => loadBrankasConfig({ envPath: BRANKAS_ENV_PATH }) }),
   jobs,
@@ -1298,6 +1301,7 @@ const manyPage = createManyPageService({
   draftsPath: path.join(ROOT_DIR, "worker", "manypage-drafts.json"),
   holdJobFiles: (jobId) => autoExpire.hold(jobId),
   saveJob,
+  potongMedia,
 });
 
 function buildDefaultClips(job, wanted, args = {}) {
@@ -1654,6 +1658,10 @@ const server = http.createServer(async (req, res) => {
   const mediaMatch = pathname.match(/^\/media\/automation\/([^/]+)$/);
   if (mediaMatch && (req.method === "GET" || req.method === "HEAD")) {
     return serveMedia(req, res, automation.mediaPath(mediaMatch[1]));
+  }
+  const potongMediaMatch = pathname.match(/^\/media\/potong\/([^/]+)$/);
+  if (potongMediaMatch && (req.method === "GET" || req.method === "HEAD")) {
+    return serveMedia(req, res, potongMedia.mediaPath(potongMediaMatch[1]));
   }
 
   // /api/chat & /api/manypage/* hanya untuk Origin yang dikenal

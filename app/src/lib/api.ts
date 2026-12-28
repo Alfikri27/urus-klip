@@ -426,12 +426,15 @@ export function prepareManyPage(p: {
   caption: string;
   channelIds: string[];
   postTime?: string;
+  source?: "potong";
+  filename?: string;
+  title?: string;
 }): Promise<ManyPagePrepared> {
   return postJson("/api/manypage/prepare", p);
 }
 
 /** Panggil hanya dari onConfirm ConfirmModal. */
-export function createManyPageDraft(p: { jobId: string; clipId: string; caption: string }): Promise<{ draftId: string }> {
+export function createManyPageDraft(p: { jobId: string; clipId: string; caption: string; source?: "potong"; filename?: string; title?: string }): Promise<{ draftId: string }> {
   return postJson("/api/manypage/draft", { ...p, confirmed: true });
 }
 

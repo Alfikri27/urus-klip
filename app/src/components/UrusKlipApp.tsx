@@ -35,6 +35,7 @@ import {
   X,
   Youtube,
 } from "lucide-react";
+import { PotongSection, potongPartPublicUrl, type PotongHandle } from "./potong/PotongSection";
 import { ConfirmModal } from "./ConfirmModal";
 import { CookiesPanel } from "./CookiesPanel";
 import { StoragePanel } from "./StoragePanel";
@@ -208,6 +209,9 @@ export function UrusKlipApp() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [integration, setIntegration] = useState<"automation" | "manypage" | null>(null);
+  const [section, setSection] = useState<"klip" | "potong">("klip");
+  const potongRef = useRef<PotongHandle>(null);
+  const [potongManyJob, setPotongManyJob] = useState<import("@/lib/potong-types").PotongJob | null>(null);
   const [handoffClipId, setHandoffClipId] = useState<string | null>(null);
 
   const [tab, setTab] = useState<SourceTab>("youtube");
@@ -1306,6 +1310,8 @@ export function UrusKlipApp() {
     renderedClips: rendered.map((c) => ({ id: c.id, title: c.title })),
     renderSettings: renderStyle,
     music: musicItems.map((m) => ({ id: m.id, name: m.name })),
+    section,
+    potong: potongRef.current?.getChatState() || null,
   });
 
   const handleChatActions = (actions: ChatAction[]): string | null => {
@@ -1346,10 +1352,21 @@ export function UrusKlipApp() {
           else void startAnalyze(f);
         }
         if (plan.renderIds) void doRender(plan.renderIds, plan.drafts, plan.renderStyle);
+        if (plan.potong.length) {
+          setSection("potong");
+          try {
+            await potongRef.current?.applyChatActions(plan.potong);
+            setPotongManyJob(potongRef.current?.getActiveJob() || null);
+          } catch (e) {
+            setError(e instanceof Error ? e.message : "Aksi potong dari chat gagal.");
+            throw e;
+          }
+        }
         if (plan.manypage) {
           // Bila sekalian render, klip baru belum ada: panel cukup terisi setelah render selesai.
           if (plan.renderIds) setNotice("Setelah render selesai, buka menu ⋮ → Kirim manual ke ManyPage, lalu \"Siapkan pengiriman\" (dalam 60 detik).");
           else {
+            setPotongManyJob(null);
             setIntegration("manypage");
             setManyPageRequest(plan.manypage);
           }
@@ -1511,6 +1528,9 @@ export function UrusKlipApp() {
                     role="menuitem"
                     onClick={() => {
                       setMenuOpen(false);
+                      if (m.id === "manypage") {
+                        setPotongManyJob(section === "potong" ? potongRef.current?.getActiveJob() || null : null);
+                      }
                       setIntegration(m.id);
                     }}
                     className={menuItemCls}
@@ -1525,6 +1545,83 @@ export function UrusKlipApp() {
         </div>
       </header>
 
+      <div role="tablist" aria-label="Bagian aplikasi" className="mt-4 grid grid-cols-2 gap-2 rounded-2xl bg-[#F5ECE3] p-1.5 dark:bg-[#1B120E]">
+        <button type="button" role="tab" data-testid="section-klip" aria-selected={section === "klip"} onClick={() => setSection("klip")} className={`rounded-xl px-3 py-2.5 text-sm font-bold ${section === "klip" ? "bg-[#3E2723] text-white dark:bg-[#A66E43]" : "text-[#6D4C41] dark:text-[#D7B48C]"}`}>
+          Urus Klip
+        </button>
+        <button type="button" role="tab" data-testid="section-potong" aria-selected={section === "potong"} onClick={() => setSection("potong")} className={`rounded-xl px-3 py-2.5 text-sm font-bold ${section === "potong" ? "bg-[#3E2723] text-white dark:bg-[#A66E43]" : "text-[#6D4C41] dark:text-[#D7B48C]"}`}>
+          Urus Potong
+        </button>
+      </div>
+
+      {(error || notice) && section === "potong" && (
+        <div role="status" className={`mt-4 flex items-start gap-2 rounded-xl border px-3 py-2.5 text-sm ${error ? "border-red-200 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
+          <span className="min-w-0 flex-1 break-words">{error || notice}</span>
+          <button type="button" aria-label="Tutup pesan" onClick={() => { setError(null); setNotice(null); }} className="text-xs underline">Tutup</button>
+        </div>
+      )}
+
+      <div className={section === "potong" ? "" : "hidden"}>
+        <PotongSection
+          ref={potongRef}
+          cookies={cookies}
+          requestConfirm={setConfirm}
+          onOpenCookies={() => setCookiesOpen(true)}
+          onOpenManyPage={(prefill) => {
+            setPotongManyJob(potongRef.current?.getActiveJob() || null);
+            setManyPageRequest(prefill || {});
+            setIntegration("manypage");
+          }}
+          onSchedulePart={async (potongJob, partIndex) => {
+            const part = potongPartPublicUrl(potongJob, partIndex);
+            if (!part) throw new Error("Part tidak ditemukan.");
+            const tab = window.open("", "_blank");
+            if (tab) tab.opener = null;
+            try {
+              let videoUrl = part.streamUrl;
+              try {
+                const held = await prepareManyPage({
+                  jobId: potongJob.id,
+                  clipId: part.filename,
+                  filename: part.filename,
+                  source: "potong",
+                  caption: part.title,
+                  title: part.title,
+                  channelIds: [],
+                });
+                if (held.summary?.videoUrl) videoUrl = held.summary.videoUrl;
+              } catch {
+                // Worker Clip lama belum menyalin part: pakai URL publik worker Potong.
+              }
+              const res = await fetch("/api/jadwal/handoff", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "compose",
+                  clip: {
+                    jobId: potongJob.id,
+                    file: part.filename,
+                    title: part.title,
+                    caption: part.title,
+                    videoUrl,
+                    thumbnailUrl: potongJob.thumbnail,
+                    aspectRatio: "16:9",
+                  },
+                }),
+              });
+              const data = (await res.json().catch(() => null)) as { ok?: boolean; url?: string; error?: string } | null;
+              if (!data?.ok || !data.url) throw new Error(data?.error || "Gagal membuka Urus Jadwal.");
+              if (tab) tab.location.href = data.url;
+              else window.location.assign(data.url);
+            } catch (e) {
+              tab?.close();
+              setError(e instanceof Error ? e.message : "Gagal membuka Urus Jadwal.");
+            }
+          }}
+        />
+      </div>
+
+      <div className={section === "klip" ? "" : "hidden"}>
       {/* Hero */}
       <section className="mt-5 px-1">
         <div className="inline-flex items-center gap-1.5 rounded-full bg-[#F5ECE3] px-3 py-1 text-xs font-semibold text-[#6D4C41] dark:bg-[#3E2723] dark:text-[#D7B48C]">
@@ -2629,6 +2726,7 @@ export function UrusKlipApp() {
         )}
       </section>
       )}
+      </div>
 
       <footer className="mt-8 text-center text-xs text-[#6D4C41] dark:text-[#D7B48C]">Urus Klip · AI Video Clipper oleh Sabak Sentral</footer>
 
@@ -2652,7 +2750,8 @@ export function UrusKlipApp() {
           </div>
           <div className={integration === "manypage" ? "" : "hidden"}>
           <ManyPagePanel
-            job={job}
+            job={section === "potong" ? null : job}
+            potongJob={section === "potong" ? potongManyJob : null}
             request={manyPageRequest}
             requestConfirm={setConfirm}
             onFilesHeld={(id) =>

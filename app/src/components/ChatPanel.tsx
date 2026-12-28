@@ -151,7 +151,7 @@ export function ChatPanel({
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-sm" aria-live="polite">
             {messages.length === 0 && (
               <p className="text-xs leading-snug text-[#6D4C41] dark:text-[#D7B48C]">
-                Tanya status job, klip, auto-posting, atau token. Contoh: “pilih klip 1 dan 2 lalu render rasio 1:1”. Semua aksi menunggu konfirmasimu.
+                Tanya status job, klip, pemotongan, auto-posting, atau token. Contoh: “pilih klip 1 dan 2 lalu render rasio 1:1” atau “potong video ini per 2 menit”. Semua aksi menunggu konfirmasimu.
               </p>
             )}
             {messages.map((m, i) => (

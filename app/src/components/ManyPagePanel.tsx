@@ -5,6 +5,7 @@ import { Loader2, RefreshCw, Send } from "lucide-react";
 import { createManyPageDraft, fetchManyPageChannels, fetchManyPageStatus, prepareManyPage, scheduleManyPage } from "@/lib/api";
 import type { ManyPagePrefill } from "@/lib/chat";
 import type { ConfirmDialogConfig, JobRecord, ManyPageChannel, ManyPagePrepared, ManyPageStatus } from "@/lib/types";
+import type { PotongJob } from "@/lib/potong-types";
 
 const field =
   "w-full min-w-0 rounded-xl border border-[#EADAC9] bg-[#FBF8F4] px-3 py-2 text-sm outline-none focus:border-[#A66E43] dark:border-[#533B32] dark:bg-[#180F0C]";
@@ -13,12 +14,14 @@ const btn =
 
 export function ManyPagePanel({
   job,
+  potongJob = null,
   request,
   requestConfirm,
   onFilesHeld,
   onFileRemoved,
 }: {
   job: JobRecord | null;
+  potongJob?: PotongJob | null;
   /** Isian dari chat; objek baru = permintaan baru. */
   request: ManyPagePrefill | null;
   requestConfirm: (c: ConfirmDialogConfig) => void;
@@ -38,8 +41,15 @@ export function ManyPagePanel({
   const [msg, setMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
 
-  const clips = (job?.renderedClips || []).filter((c) => c.fileAvailable !== false);
+  const clips = potongJob
+    ? (potongJob.status === "done" ? potongJob.parts : []).map((p) => ({
+        id: p.filename,
+        title: `${p.fullLabel || `Part ${p.index}`} · ${p.rangeFormatted}`,
+        fileAvailable: true,
+      }))
+    : (job?.renderedClips || []).filter((c) => c.fileAvailable !== false);
   const activeClipId = clips.some((c) => c.id === clipId) ? clipId : clips[0]?.id || "";
+  const sourceJobId = potongJob?.id || job?.id || "";
 
   const fail = (e: unknown) => setMsg({ tone: "err", text: e instanceof Error ? e.message : "ManyPage gagal." });
   // Isian berubah: ringkasan & draft lama tidak lagi mewakili form.
@@ -70,19 +80,24 @@ export function ManyPagePanel({
     setPrepared(null);
     setDraftId("");
     setMsg(null);
-  }, [job?.id]);
+  }, [job?.id, potongJob?.id]);
 
   const prepare = async (input: { clipId: string; caption: string; channelIds: string[]; postTime: string }) => {
-    if (!job || !input.clipId) {
-      setMsg({ tone: "err", text: "Render klip dulu sebelum menyiapkan pengiriman." });
+    if (!sourceJobId || !input.clipId) {
+      setMsg({ tone: "err", text: potongJob ? "Selesaikan pemotongan dulu sebelum menyiapkan pengiriman." : "Render klip dulu sebelum menyiapkan pengiriman." });
       return;
     }
     setBusy(true);
     resetPlan();
     try {
-      const res = await prepareManyPage({ jobId: job.id, ...input, postTime: input.postTime || undefined });
+      const res = await prepareManyPage({
+        jobId: sourceJobId,
+        ...input,
+        postTime: input.postTime || undefined,
+        ...(potongJob ? { source: "potong" as const, filename: input.clipId, title: clips.find((c) => c.id === input.clipId)?.title } : {}),
+      });
       setPrepared(res);
-      if (res.filesHeld) onFilesHeld(job.id);
+      if (res.filesHeld) onFilesHeld(sourceJobId);
       setMsg({
         tone: "ok",
         text: `Payload valid. Belum ada draft atau jadwal.${res.filesHeld ? " Hapus otomatis 60 detik untuk job ini dibatalkan agar videonya tetap ada." : ""}`,
@@ -113,7 +128,7 @@ export function ManyPagePanel({
   }, [request]);
 
   const askDraft = () => {
-    if (!job || !prepared) return;
+    if ((!job && !potongJob) || !prepared) return;
     const s = prepared.summary;
     requestConfirm({
       title: "Buat draft di ManyPage?",
@@ -122,7 +137,12 @@ export function ManyPagePanel({
       onConfirm: async () => {
         setBusy(true);
         try {
-          const res = await createManyPageDraft({ jobId: s.jobId, clipId: s.clipId, caption: s.caption });
+          const res = await createManyPageDraft({
+            jobId: s.jobId,
+            clipId: s.clipId,
+            caption: s.caption,
+            ...(potongJob ? { source: "potong" as const, filename: s.clipId, title: s.title } : {}),
+          });
           setDraftId(res.draftId);
           setMsg({ tone: "ok", text: "Draft dibuat. Belum dijadwalkan." });
         } catch (e) {
@@ -192,10 +212,10 @@ export function ManyPagePanel({
       {status?.connected && (
         <div className="mt-3 space-y-3">
           {clips.length === 0 ? (
-            <p className="text-sm text-[#6D4C41] dark:text-[#D7B48C]">Belum ada klip hasil render untuk dikirim.</p>
+            <p className="text-sm text-[#6D4C41] dark:text-[#D7B48C]">{potongJob ? "Belum ada part hasil potong untuk dikirim." : "Belum ada klip hasil render untuk dikirim."}</p>
           ) : (
             <select
-              aria-label="Klip yang dikirim"
+              aria-label={potongJob ? "Part yang dikirim" : "Klip yang dikirim"}
               value={activeClipId}
               onChange={(e) => {
                 setClipId(e.target.value);

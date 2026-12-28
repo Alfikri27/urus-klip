@@ -28,7 +28,7 @@ export function normalizePostTime(value, timezone = DEFAULT_TIMEZONE, now = Date
   return local;
 }
 
-export function createManyPageService({ client, jobs, jobsDir, publicBase, draftsPath, holdJobFiles, saveJob }) {
+export function createManyPageService({ client, jobs, jobsDir, publicBase, draftsPath, holdJobFiles, saveJob, potongMedia = null }) {
   function loadDrafts() {
     try {
       const list = JSON.parse(fs.readFileSync(draftsPath, "utf-8"));
@@ -59,8 +59,25 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
     return { ok: true, total: total ?? all.length, channels: all };
   }
 
-  /** Video selalu diambil dari klip hasil render job di worker ini (bukan URL bebas). */
-  function resolveClip(body) {
+  /** Video selalu diambil dari klip hasil render job di worker ini, atau part Urus Potong yang sudah disalin. */
+  async function resolveClip(body) {
+    if (body?.source === "potong") {
+      if (!potongMedia) throw fail("Penyalin part Urus Potong belum siap.", 503);
+      const held = await potongMedia.holdPart({ jobId: body.jobId, filename: body.filename || body.clipId });
+      const caption = String(body?.caption ?? "").trim().slice(0, 2200);
+      const title = String(body?.title || held.title || "Part Urus Potong").replace(/\*/g, "").trim().slice(0, 140);
+      return {
+        job: { id: held.jobId },
+        clip: { id: held.clipId, fileName: held.fileName, title },
+        fileName: held.fileName,
+        title,
+        caption: caption || title,
+        videoUrl: held.videoUrl,
+        potong: true,
+        mediaName: held.mediaName,
+        size: held.size,
+      };
+    }
     const job = jobs.get(String(body?.jobId || ""));
     if (!job) throw fail("Job tidak ditemukan (mungkin sudah terhapus otomatis).", 404);
     const clip = (job.renderedClips || []).find((c) => c.id === body?.clipId);
@@ -99,11 +116,11 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
   }
 
   async function prepare(body) {
-    const post = resolveClip(body);
+    const post = await resolveClip(body);
     const timezone = body.timezone || DEFAULT_TIMEZONE;
     const postTime = body.postTime ? normalizePostTime(body.postTime, timezone) : null;
     // Tahan dulu: hitung mundur 60 detik bisa habis selagi menunggu ManyPage.
-    const filesHeld = holdJobFiles(post.job.id);
+    const filesHeld = post.potong ? true : holdJobFiles(post.job.id);
     const selected = await pickChannels(body.channelIds);
     await validate(post);
     return {
@@ -125,11 +142,13 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
 
   async function draft(body) {
     requireConfirmed(body);
-    const post = resolveClip(body);
-    holdJobFiles(post.job.id);
+    const post = await resolveClip(body);
+    if (!post.potong) holdJobFiles(post.job.id);
     await validate(post);
     // Sidik file yang dikirim: hanya file inilah yang boleh dihapus setelah dijadwalkan.
-    const sent = fs.statSync(path.join(jobsDir, post.job.id, "clips", post.fileName));
+    const sent = post.potong
+      ? { size: post.size, mtimeMs: Date.now() }
+      : fs.statSync(path.join(jobsDir, post.job.id, "clips", post.fileName));
     // imageUrl (bukan video): backend ManyPage mengunduh & menyimpan salinan medianya sendiri.
     const res = await client.callTool("manypage_create_draft", {
       postType: "video",
@@ -141,7 +160,7 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
     });
     const draftId = findDraftId(res);
     if (!draftId) throw fail("ManyPage tidak mengembalikan draftId. Cek daftar draft di ManyPage sebelum mengulang.", 502);
-    const list = [...loadDrafts(), { draftId, jobId: post.job.id, clipId: post.clip.id, fileName: post.fileName, size: sent.size, mtimeMs: sent.mtimeMs, createdAt: new Date().toISOString() }];
+    const list = [...loadDrafts(), { draftId, jobId: post.job.id, clipId: post.clip.id, fileName: post.fileName, size: sent.size, mtimeMs: sent.mtimeMs, createdAt: new Date().toISOString(), potong: Boolean(post.potong), mediaName: post.mediaName || null }];
     fs.writeFileSync(draftsPath, JSON.stringify(list.slice(-200), null, 2), "utf-8");
     return { ok: true, draftId, scheduled: false };
   }
@@ -149,6 +168,9 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
   /** Jadwal sudah berhasil: ManyPage menyimpan salinannya, file lokal langsung dihapus. */
   function removeAfterSchedule(record) {
     const none = { fileRemoved: false, jobExpired: false };
+    if (record?.potong && record.mediaName && potongMedia) {
+      return { fileRemoved: potongMedia.removeMedia(record.mediaName), jobExpired: false };
+    }
     if (!record?.jobId || !record.clipId) return none;
     try {
       holdJobFiles(record.jobId); // hapus otomatis 60 detik akan ikut membuang riwayat

@@ -67,3 +67,42 @@ test("layanan: prepare tidak membuat draft; draft/jadwal wajib confirmed", async
   assert.equal((await svc.schedule({ ...sched, draftId: "d1" })).scheduled, true);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("layanan: part Urus Potong disalin lalu divalidasi tanpa draft", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "urus-mp-potong-"));
+  const calls = [];
+  const client = {
+    callTool: async (name) => {
+      calls.push(name);
+      if (name === "manypage_list_channels") return { data: [{ id: "c1", name: "C", isConnected: true }] };
+      if (name === "manypage_validate_post") return { data: { isValid: true, errors: [] } };
+      return { data: {} };
+    },
+  };
+  const potongMedia = {
+    holdPart: async () => ({
+      jobId: "job-1",
+      clipId: "part-001.mp4",
+      fileName: "part-001.mp4",
+      mediaName: "abcd.mp4",
+      title: "Video — Part 1",
+      videoUrl: "https://klip.example/media/potong/abcd.mp4",
+      size: 12,
+    }),
+    removeMedia: () => true,
+  };
+  const svc = createManyPageService({
+    client,
+    jobs: new Map(),
+    jobsDir: dir,
+    publicBase: "https://klip.example",
+    draftsPath: path.join(dir, "drafts.json"),
+    holdJobFiles: () => false,
+    potongMedia,
+  });
+  const prepared = await svc.prepare({ source: "potong", jobId: "job-1", filename: "part-001.mp4", caption: "Halo", channelIds: [] });
+  assert.equal(prepared.filesHeld, true);
+  assert.equal(prepared.summary.videoUrl, "https://klip.example/media/potong/abcd.mp4");
+  assert.ok(!calls.includes("manypage_create_draft"));
+  fs.rmSync(dir, { recursive: true, force: true });
+});

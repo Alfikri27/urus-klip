@@ -36,7 +36,12 @@ export type ChatAction =
       focusTopics?: string;
       targetDuration?: number;
     }
-  | { type: "set_automation_enabled"; id?: string; name?: string; enabled: boolean };
+  | { type: "set_automation_enabled"; id?: string; name?: string; enabled: boolean }
+  | { type: "potong_analyze"; url: string }
+  | { type: "potong_select_parts"; parts: number[] }
+  | { type: "potong_split"; url?: string; minutesPerPart?: number; resolution?: string }
+  | { type: "potong_set_settings"; minutesPerPart?: number; resolution?: string }
+  | { type: "potong_prepare_manypage"; parts?: number[]; caption?: string };
 
 export interface ChatSnapshot {
   highlights: Highlight[];
@@ -63,6 +68,7 @@ export interface ChatPlan {
   renderIds: string[] | null;
   manypage: ManyPagePrefill | null;
   automation: ChatAction[];
+  potong: ChatAction[];
   lines: string[];
   skipped: string[];
 }
@@ -77,6 +83,7 @@ export function planChatActions(snap: ChatSnapshot, actions: ChatAction[]): Chat
     renderIds: null,
     manypage: null,
     automation: [],
+    potong: [],
     lines: [],
     skipped: [],
   };
@@ -92,6 +99,11 @@ export function planChatActions(snap: ChatSnapshot, actions: ChatAction[]): Chat
     "prepare_manypage",
     "save_automation_rule",
     "set_automation_enabled",
+    "potong_analyze",
+    "potong_set_settings",
+    "potong_select_parts",
+    "potong_split",
+    "potong_prepare_manypage",
   ];
 
   for (const a of [...actions].sort((x, y) => order.indexOf(x.type) - order.indexOf(y.type))) {
@@ -198,6 +210,22 @@ export function planChatActions(snap: ChatSnapshot, actions: ChatAction[]): Chat
     } else if (a.type === "set_automation_enabled") {
       plan.automation.push(a);
       plan.lines.push(`${a.enabled ? "Aktifkan" : "Jeda"} aturan auto-posting ${a.name || a.id || ""}`.trim());
+    } else if (a.type === "potong_analyze") {
+      plan.potong.push(a);
+      plan.lines.push(`Muat video untuk dipotong: ${a.url}`);
+    } else if (a.type === "potong_select_parts") {
+      plan.potong.push(a);
+      plan.lines.push(`Pilih part ${a.parts.join(", ")}`);
+    } else if (a.type === "potong_set_settings") {
+      plan.potong.push(a);
+      const bits = [a.minutesPerPart ? `${a.minutesPerPart} menit per part` : null, a.resolution ? `resolusi ${a.resolution}` : null].filter(Boolean);
+      plan.lines.push(`Ubah pengaturan potong${bits.length ? `: ${bits.join(", ")}` : ""}`);
+    } else if (a.type === "potong_split") {
+      plan.potong.push(a);
+      plan.lines.push(`Potong video${a.url ? ` ${a.url}` : ""}`);
+    } else if (a.type === "potong_prepare_manypage") {
+      plan.potong.push(a);
+      plan.lines.push(a.parts?.length ? `Siapkan kirim ManyPage untuk part ${a.parts.join(", ")} (belum membuat draft / jadwal)` : "Siapkan kirim ManyPage untuk part terpilih (belum membuat draft / jadwal)");
     }
   }
   return plan;
