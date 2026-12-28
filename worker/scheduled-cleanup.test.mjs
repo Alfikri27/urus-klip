@@ -153,8 +153,10 @@ async function auto({ scheduleError } = {}) {
     },
     listVideos: async () => videos,
     caption: async () => "cap",
+    verifyStreaming: async () => true,
     produceClips: async () => ({
       jobId: "klip-a",
+      streamingLink: "https://urusstreaming.online/v/tesLink01",
       clips: made.job.renderedClips.map((c) => ({ clipId: c.id, title: c.title, filePath: path.join(made.dir, "clips", c.fileName) })),
     }),
     removeClipFiles: ({ jobId, clipId, mediaPath }) =>

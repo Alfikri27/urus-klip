@@ -9,6 +9,8 @@ worker/gemini-usage.json
 worker/gemini-usage.json.lock
 worker/gemini-usage.json.*.tmp
 worker/manypage-drafts.json
+worker/streaming-map.json
+worker/streaming-map.json.*.tmp
 worker/potong-media/
 worker/*.log
 publik/*.log

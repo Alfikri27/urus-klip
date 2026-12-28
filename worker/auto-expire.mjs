@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { mustHoldSource } from "./streaming.mjs";
 
 /**
  * Urus Klip — hitung mundur unduh & hapus otomatis.
@@ -105,6 +106,10 @@ export function createAutoExpire({
     if (ACTIVE.has(job.status)) return false; // sedang render ulang
     if ((inflight.get(id) || 0) > 0) {
       schedule(id, BUSY_RETRY_MS); // transfer berjalan: tunda
+      return false;
+    }
+    if (mustHoldSource(job)) {
+      schedule(id, BUSY_RETRY_MS); // sumber YouTube ditahan sampai versi lengkap tersimpan
       return false;
     }
     return deleteJob(id);

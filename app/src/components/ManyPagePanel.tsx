@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, RefreshCw, Send } from "lucide-react";
-import { createManyPageDraft, fetchManyPageChannels, fetchManyPageStatus, prepareManyPage, scheduleManyPage } from "@/lib/api";
+import { createManyPageDraft, fetchClipCaption, fetchManyPageChannels, fetchManyPageStatus, prepareManyPage, scheduleManyPage } from "@/lib/api";
 import type { ManyPagePrefill } from "@/lib/chat";
 import type { ConfirmDialogConfig, JobRecord, ManyPageChannel, ManyPagePrepared, ManyPageStatus } from "@/lib/types";
 import type { PotongJob } from "@/lib/potong-types";
@@ -81,6 +81,25 @@ export function ManyPagePanel({
     setDraftId("");
     setMsg(null);
   }, [job?.id, potongJob?.id]);
+
+  useEffect(() => {
+    if (!sourceJobId || !activeClipId) return;
+    let cancelled = false;
+    fetchClipCaption({
+      jobId: sourceJobId,
+      clipId: activeClipId,
+      ...(potongJob ? { source: "potong" as const, filename: activeClipId } : {}),
+    })
+      .then((packed) => {
+        if (!cancelled && packed.caption) setCaption(packed.caption);
+      })
+      .catch((e) => {
+        if (!cancelled) setMsg({ tone: "err", text: e instanceof Error ? e.message : "Caption belum siap." });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceJobId, activeClipId, potongJob]);
 
   const prepare = async (input: { clipId: string; caption: string; channelIds: string[]; postTime: string }) => {
     if (!sourceJobId || !input.clipId) {

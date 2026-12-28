@@ -29,6 +29,18 @@ export function createPotongMediaStore({ dir, publicBase, potongBase = potongPub
     return fs.existsSync(file) ? file : null;
   }
 
+  async function readJobMeta(jobId) {
+    const id = String(jobId || "");
+    if (!JOB_ID_RE.test(id)) throw fail("Job potong tidak valid.");
+    const jobRes = await fetchImpl(`${potongBase}/api/jobs/${encodeURIComponent(id)}`, { cache: "no-store" });
+    if (jobRes.status === 404) throw fail("Job potong tidak ditemukan (mungkin sudah terhapus otomatis).", 404);
+    if (!jobRes.ok) throw fail("Worker Urus Potong tidak bisa dibaca.", 502);
+    const payload = await jobRes.json();
+    const job = payload?.job;
+    if (!job) throw fail("Job potong tidak ditemukan.", 404);
+    return job;
+  }
+
   async function holdPart({ jobId, filename }) {
     const id = String(jobId || "");
     const file = path.basename(String(filename || ""));
@@ -60,6 +72,11 @@ export function createPotongMediaStore({ dir, publicBase, potongBase = potongPub
       title: `${title} — Part ${part.index}`,
       videoUrl: `${publicBase}/media/potong/${token}`,
       size: buf.length,
+      sourceUrl: job.url || "",
+      videoId: job.videoId || "",
+      sourceType: job.sourceType || "",
+      videoTitle: title,
+      excerpt: "",
     };
   }
 
@@ -74,5 +91,5 @@ export function createPotongMediaStore({ dir, publicBase, potongBase = potongPub
     }
   }
 
-  return { holdPart, mediaPath, removeMedia };
+  return { holdPart, mediaPath, removeMedia, readJobMeta };
 }

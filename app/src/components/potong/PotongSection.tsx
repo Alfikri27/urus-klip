@@ -2,7 +2,7 @@
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { CheckCircle2, Cookie, Scissors, Settings2, UploadCloud, XCircle, Youtube } from "lucide-react";
-import { fetchGeminiUsage } from "@/lib/api";
+import { ensureStreamingLink, fetchGeminiUsage } from "@/lib/api";
 import { costUnknown, formatCount, formatIdr, type GeminiUsage } from "@/lib/gemini-cost";
 import {
   deleteAllPotongJobs,
@@ -85,6 +85,8 @@ export const PotongSection = forwardRef<
   const [notice, setNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [usage, setUsage] = useState<GeminiUsage | null>(null);
   const [schedulingIndex, setSchedulingIndex] = useState<number | null>(null);
+  const [streamingLink, setStreamingLink] = useState<string | null>(null);
+  const [streamingNote, setStreamingNote] = useState<string | null>(null);
   const downloadIntentRef = useRef<Set<string>>(new Set());
   const transferSeenRef = useRef<Set<string>>(new Set());
   const resultsRef = useRef<HTMLDivElement | null>(null);
@@ -135,6 +137,30 @@ export const PotongSection = forwardRef<
     }, 20000);
     return () => clearInterval(t);
   }, [refreshHealth, refreshJobs]);
+
+  useEffect(() => {
+    if (!activeJob || activeJob.status !== "done") {
+      setStreamingLink(null);
+      setStreamingNote(null);
+      return;
+    }
+    let cancelled = false;
+    setStreamingNote("Menyimpan versi lengkap ke Urus Streaming...");
+    ensureStreamingLink({ jobId: activeJob.id, source: "potong" })
+      .then((r) => {
+        if (cancelled) return;
+        setStreamingLink(r.streamingLink);
+        setStreamingNote(r.required && !r.streamingLink ? "Link versi lengkap belum tersedia." : r.required ? null : null);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setStreamingLink(null);
+        setStreamingNote(e instanceof Error ? e.message : "Versi lengkap belum tersimpan. Pengiriman ditahan.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeJob?.id, activeJob?.status]);
 
   useEffect(() => {
     let active = true;
@@ -535,6 +561,8 @@ export const PotongSection = forwardRef<
               const filename = first ? activeJob.parts.find((p) => p.index === first)?.filename : activeJob.parts[0]?.filename;
               onOpenManyPage(filename ? { clipId: filename } : {});
             }}
+            streamingLink={streamingLink}
+            streamingNote={streamingNote}
           />
         )}
         {removedNotice && !activeJob && (

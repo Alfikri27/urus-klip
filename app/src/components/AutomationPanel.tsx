@@ -29,6 +29,7 @@ interface AutomationStatus {
     source: string;
     video: string;
     videoUrl: string;
+    streamingLink?: string | null;
     clip: string | null;
     channel: string;
     postTime: string | null;
@@ -426,6 +427,15 @@ export function AutomationPanel({ requestConfirm }: { requestConfirm: (c: Confir
                     </a>
                     {h.clip ? ` — ${h.clip}` : ""}
                   </p>
+                  {h.streamingLink ? (
+                    <p className="break-all">
+                      <a href={h.streamingLink} target="_blank" rel="noreferrer" className="underline">
+                        {h.streamingLink}
+                      </a>
+                    </p>
+                  ) : h.status === "pending" || h.status === "failed" ? (
+                    <p className={muted}>Link versi lengkap belum tersedia.</p>
+                  ) : null}
                   <p className={muted}>
                     {h.source} → {h.channel} · {wib(h.at)}
                   </p>

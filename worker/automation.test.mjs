@@ -38,9 +38,14 @@ function setup({ dryRun = false, fail = {}, dir = fs.mkdtempSync(path.join(os.tm
       client: ctx.client,
       listVideos: async () => ctx.videos,
       caption: async ({ clipTitle }) => `cap ${clipTitle}`,
+      verifyStreaming: async () => true,
       produceClips: async ({ count }) => {
         ctx.produced++;
-        return { jobId: "klip-x", clips: Array.from({ length: count }, (_, i) => ({ clipId: `clip-${i}`, title: `Klip ${i}`, filePath: source })) };
+        return {
+          jobId: "klip-x",
+          streamingLink: "https://urusstreaming.online/v/tesLink01",
+          clips: Array.from({ length: count }, (_, i) => ({ clipId: `clip-${i}`, title: `Klip ${i}`, filePath: source })),
+        };
       },
     });
   ctx.auto = ctx.make();
@@ -211,11 +216,11 @@ test("ringkasan MCP tanpa ID channel, URL media, atau caption", async () => {
   for (const secret of ["channelId", "draftId", "mediaName", "a".repeat(32), "cap Klip"]) assert.ok(!text.includes(secret), secret);
 });
 
-test("caption: fallback template bila Gemini mati atau gagal", async () => {
+test("caption: fallback judul klip bila Gemini mati atau gagal", async () => {
   const off = await makeCaption({ config: { aiEnabled: false }, clipTitle: "Judul" });
-  assert.match(off, /^Judul\n/);
+  assert.equal(off, "Judul");
   const bad = await makeCaption({ config: { aiEnabled: true, apiKey: "k", aiModel: "m" }, clipTitle: "Judul", fetchImpl: async () => ({ ok: false }) });
-  assert.match(bad, /^Judul\n/);
+  assert.equal(bad, "Judul");
 });
 
 test("caption: usageMetadata diteruskan ke pencatat", async () => {

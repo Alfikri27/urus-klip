@@ -106,3 +106,81 @@ test("layanan: part Urus Potong disalin lalu divalidasi tanpa draft", async () =
   assert.ok(!calls.includes("manypage_create_draft"));
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+const YT_LINK = "https://urusstreaming.online/v/aaa111bbb2";
+
+function youtubeManual({ caption, streamingLink = YT_LINK, youtubeRequired, postCaption } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "urus-mp-yt-"));
+  fs.mkdirSync(path.join(dir, "klip-yt", "clips"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "klip-yt", "clips", "a.mp4"), "x");
+  const calls = [];
+  const job = {
+    id: "klip-yt",
+    sourceType: "youtube",
+    sourceUrl: "https://www.youtube.com/watch?v=abcdefghijk",
+    streamingLink,
+    streamingSaved: true,
+    renderedClips: [{ id: "clip-1", fileName: "a.mp4", title: "Judul", postCaption: postCaption || `${YT_LINK}\nJudul singkat` }],
+  };
+  const svc = createManyPageService({
+    client: {
+      callTool: async (name) => {
+        calls.push(name);
+        if (name === "manypage_list_channels") return { data: [{ id: "c1", name: "C", isConnected: true }] };
+        if (name === "manypage_validate_post") return { data: { isValid: true, errors: [] } };
+        if (name === "manypage_create_draft") return { data: { id: "d-yt" } };
+        return { data: {} };
+      },
+    },
+    jobs: new Map([["klip-yt", job]]),
+    jobsDir: dir,
+    publicBase: "https://example.com",
+    draftsPath: path.join(dir, "drafts.json"),
+    holdJobFiles: () => true,
+    ensureStreaming: async () => ({ link: streamingLink }),
+    verifyStreaming: async () => true,
+    makeClipTitle: async () => "Judul singkat",
+  });
+  return { dir, calls, svc, job, draftsPath: path.join(dir, "drafts.json"), caption };
+}
+
+test("jadwal manual YouTube: draft dengan link di baris pertama boleh dijadwalkan (mock)", async () => {
+  const ctx = youtubeManual();
+  await ctx.svc.draft({ jobId: "klip-yt", clipId: "clip-1", confirmed: true, caption: `${YT_LINK}\nJudul singkat` });
+  const res = await ctx.svc.schedule({ draftId: "d-yt", channelIds: ["c1"], postTime: "2999-01-01T10:00", confirmed: true });
+  assert.equal(res.scheduled, true);
+  assert.ok(ctx.calls.includes("manypage_schedule_post"));
+  fs.rmSync(ctx.dir, { recursive: true, force: true });
+});
+
+test("jadwal manual YouTube: draft lama tanpa link di baris pertama ditahan", async () => {
+  const ctx = youtubeManual({ postCaption: "Judul lama tanpa link" });
+  fs.writeFileSync(ctx.draftsPath, JSON.stringify([{
+    draftId: "d-old",
+    jobId: "klip-yt",
+    clipId: "clip-1",
+    fileName: "a.mp4",
+    createdAt: new Date().toISOString(),
+  }]));
+  await assert.rejects(
+    ctx.svc.schedule({ draftId: "d-old", channelIds: ["c1"], postTime: "2999-01-01T10:00", confirmed: true }),
+    /baris pertama/,
+  );
+  assert.equal(ctx.calls.includes("manypage_prepare_schedule"), false);
+  assert.equal(ctx.calls.includes("manypage_schedule_post"), false);
+  fs.rmSync(ctx.dir, { recursive: true, force: true });
+});
+
+test("jadwal manual YouTube: caption draft yang diubah tanpa link ditahan", async () => {
+  const ctx = youtubeManual();
+  await ctx.svc.draft({ jobId: "klip-yt", clipId: "clip-1", confirmed: true, caption: `${YT_LINK}\nJudul singkat` });
+  const drafts = JSON.parse(fs.readFileSync(ctx.draftsPath, "utf-8"));
+  drafts[0].caption = "Judul diubah tanpa link";
+  fs.writeFileSync(ctx.draftsPath, JSON.stringify(drafts));
+  await assert.rejects(
+    ctx.svc.schedule({ draftId: "d-yt", channelIds: ["c1"], postTime: "2999-01-01T10:00", confirmed: true }),
+    /baris pertama/,
+  );
+  assert.equal(ctx.calls.includes("manypage_schedule_post"), false);
+  fs.rmSync(ctx.dir, { recursive: true, force: true });
+});

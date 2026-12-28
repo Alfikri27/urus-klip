@@ -72,6 +72,7 @@ import {
   sendDownloadIntent,
   importMusicUrl,
   listJobsPage,
+  fetchClipCaption,
   prepareManyPage,
   renderClips,
   runStorageCleanup,
@@ -81,6 +82,7 @@ import {
   uploadMusicFile,
   zipUrlFor,
 } from "@/lib/api";
+import { streamingCaptionHoldReason } from "@/lib/handoff-caption";
 import {
   BUILT_IN_NICHE_IDS,
   DEFAULT_DELETE_SOURCE_AFTER,
@@ -1234,11 +1236,16 @@ export function UrusKlipApp() {
     setError(null);
     const title = c.title.replace(/\*/g, "").trim();
     try {
+      const packed = await fetchClipCaption({ jobId: id, clipId: c.id });
+      const caption = packed.caption;
+      const hold = streamingCaptionHoldReason(packed);
+      if (hold) throw new Error(hold);
       // Tahan file di worker dulu (hapus otomatis 60 detik), tanpa membuat draft ManyPage.
       let held = false;
       try {
-        held = (await prepareManyPage({ jobId: id, clipId: c.id, caption: title, channelIds: [] })).filesHeld;
-      } catch {
+        held = (await prepareManyPage({ jobId: id, clipId: c.id, caption, channelIds: [] })).filesHeld;
+      } catch (err) {
+        if (packed.required) throw err instanceof Error ? err : new Error("Link versi lengkap belum tersedia. Penjadwalan ditahan.");
         // Validasi ManyPage gagal: worker tetap sudah menahan file sebelum memvalidasi.
       }
       const res = await fetch("/api/jadwal/handoff", {
@@ -1250,7 +1257,7 @@ export function UrusKlipApp() {
             jobId: id,
             file: c.fileName,
             title,
-            caption: title,
+            caption,
             videoUrl: c.streamUrl,
             thumbnailUrl: c.thumbnailUrl,
             aspectRatio: c.ratio,
@@ -1579,18 +1586,27 @@ export function UrusKlipApp() {
             if (tab) tab.opener = null;
             try {
               let videoUrl = part.streamUrl;
+              const packed = await fetchClipCaption({
+                jobId: potongJob.id,
+                clipId: part.filename,
+                filename: part.filename,
+                source: "potong",
+              });
+              const hold = streamingCaptionHoldReason(packed);
+              if (hold) throw new Error(hold);
               try {
                 const held = await prepareManyPage({
                   jobId: potongJob.id,
                   clipId: part.filename,
                   filename: part.filename,
                   source: "potong",
-                  caption: part.title,
+                  caption: packed.caption,
                   title: part.title,
                   channelIds: [],
                 });
                 if (held.summary?.videoUrl) videoUrl = held.summary.videoUrl;
-              } catch {
+              } catch (err) {
+                if (packed.required) throw err instanceof Error ? err : new Error("Link versi lengkap belum tersedia. Penjadwalan ditahan.");
                 // Worker Clip lama belum menyalin part: pakai URL publik worker Potong.
               }
               const res = await fetch("/api/jadwal/handoff", {
@@ -1602,7 +1618,7 @@ export function UrusKlipApp() {
                     jobId: potongJob.id,
                     file: part.filename,
                     title: part.title,
-                    caption: part.title,
+                    caption: packed.caption,
                     videoUrl,
                     thumbnailUrl: potongJob.thumbnail,
                     aspectRatio: "16:9",
@@ -1946,6 +1962,18 @@ export function UrusKlipApp() {
               <div className="min-w-0">
                 <p className="text-xs font-semibold uppercase tracking-wide text-[#A66E43]">Job {job.id}</p>
                 <h3 className="break-words text-base font-bold sm:text-lg">{job.meta?.title || job.sourceUrl || "Video upload"}</h3>
+                {job.streamingLink ? (
+                  <p className="mt-1 break-all text-xs">
+                    Versi lengkap:{" "}
+                    <a href={job.streamingLink} target="_blank" rel="noreferrer" className="font-semibold underline">
+                      {job.streamingLink}
+                    </a>
+                  </p>
+                ) : job.sourceType === "youtube" ? (
+                  <p className="mt-1 text-xs text-amber-800 dark:text-amber-200">
+                    {job.streamingError || "Versi lengkap belum tersimpan di Urus Streaming. Pengiriman ditahan."}
+                  </p>
+                ) : null}
                 <p className="text-xs text-[#6D4C41] dark:text-[#D7B48C]">
                   {job.meta?.uploader ? `${job.meta.uploader} · ` : ""}
                   {job.meta?.duration ? `Durasi ${formatTime(job.meta.duration)} · ` : ""}
@@ -2504,6 +2532,13 @@ export function UrusKlipApp() {
                         </div>
                       )}
                       <p className="mt-2 line-clamp-2 text-sm font-semibold">{c.title}</p>
+                      {job.streamingLink ? (
+                        <p className="mt-1 break-all text-[11px]">
+                          <a href={job.streamingLink} target="_blank" rel="noreferrer" className="underline">
+                            {job.streamingLink}
+                          </a>
+                        </p>
+                      ) : null}
                       <div className="mt-1.5 flex flex-wrap gap-1 text-[11px]">
                         <span className="rounded-md bg-[#F5ECE3] px-1.5 py-0.5 dark:bg-[#3E2723]">{c.ratio}</span>
                         <span className="rounded-md bg-[#F5ECE3] px-1.5 py-0.5 dark:bg-[#3E2723]">

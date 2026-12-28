@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { mustHoldSource } from "./streaming.mjs";
 
 export const VALID_RETENTION_DAYS = Object.freeze([0, 3, 7, 14]);
 export const VALID_RETENTION_SET = new Set(VALID_RETENTION_DAYS);
@@ -420,6 +421,7 @@ export function runRetentionCleanup({
       if (!isSafeChildPath(jobsDir, file.filePath)) continue;
       const ageMs = nowMs - file.mtimeMs;
       if (ageMs >= cutoffMs) {
+        if (file.relDir === "" && mustHoldSource(job)) continue;
         try {
           fs.unlinkSync(file.filePath);
           deletedFiles += 1;

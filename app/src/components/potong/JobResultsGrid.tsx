@@ -19,6 +19,8 @@ export function JobResultsGrid({
   onSchedulePart,
   schedulingIndex = null,
   onOpenManyPage,
+  streamingLink = null,
+  streamingNote = null,
 }: {
   job: PotongJob;
   onRequestDeleteJob: (job: PotongJob) => void;
@@ -30,6 +32,8 @@ export function JobResultsGrid({
   onSchedulePart?: (job: PotongJob, partIndex: number) => void;
   schedulingIndex?: number | null;
   onOpenManyPage?: () => void;
+  streamingLink?: string | null;
+  streamingNote?: string | null;
 }) {
   const [previewPartIndex, setPreviewPartIndex] = useState<number | null>(null);
   if (job.status !== "done" || !job.parts?.length) return null;
@@ -51,6 +55,16 @@ export function JobResultsGrid({
               {job.quality && <span className="rounded-full bg-[#F5ECE3] px-2.5 py-0.5 text-[11px] font-semibold">{job.quality === "best" ? "Tertinggi" : `${job.quality}p`}</span>}
             </div>
             <h2 className="mt-1 break-words text-base font-bold sm:text-lg">{job.title}</h2>
+            {streamingLink ? (
+              <p className="mt-1 break-all text-xs">
+                Versi lengkap:{" "}
+                <a href={streamingLink} target="_blank" rel="noreferrer" className="font-semibold underline">
+                  {streamingLink}
+                </a>
+              </p>
+            ) : streamingNote ? (
+              <p className="mt-1 text-xs text-amber-800 dark:text-amber-200">{streamingNote}</p>
+            ) : null}
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#6D4C41] dark:text-[#D7B48C]">
               {job.channel && <span className="break-words">{job.channel}</span>}
               <span className="inline-flex items-center gap-1"><Clock className="h-3.5 w-3.5" />{job.durationFormatted || formatPotongTime(job.durationSec)}</span>

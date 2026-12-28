@@ -349,6 +349,23 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
   return parseJson<T>(res);
 }
 
+export async function fetchClipCaption(p: {
+  jobId: string;
+  clipId: string;
+  source?: "potong";
+  filename?: string;
+}): Promise<{ caption: string; streamingLink: string | null; required: boolean }> {
+  return postJson("/api/clip-caption", p);
+}
+
+export async function ensureStreamingLink(p: { jobId: string; source?: "potong" }): Promise<{
+  streamingLink: string | null;
+  required: boolean;
+  streamingStatus?: string;
+}> {
+  return postJson("/api/streaming/ensure", p);
+}
+
 export async function fetchGeminiUsage(): Promise<import("./gemini-cost").GeminiUsage> {
   const res = await fetch(`${getWorkerUrl()}/api/gemini-usage`, { cache: "no-store" });
   return parseJson(res);

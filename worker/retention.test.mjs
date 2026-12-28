@@ -107,6 +107,7 @@ test("deletes old video/zip files while preserving newer files, active jobs, and
       id: "klip-old-done",
       status: "done",
       sourceType: "youtube",
+      streamingSaved: true,
       sourceUrl: "https://youtu.be/demo1",
       createdAt: new Date(nowMs - 10 * DAY_MS).toISOString(),
       meta: { title: "Video Lama Selesai", duration: 600 },

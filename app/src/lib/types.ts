@@ -120,6 +120,8 @@ export interface RenderedClip {
   streamUrl: string;
   downloadUrl: string;
   fileAvailable?: boolean;
+  postTitle?: string;
+  postCaption?: string;
 }
 
 export interface JobRecord {
@@ -131,6 +133,10 @@ export interface JobRecord {
   filesCleanedAt?: string | null;
   sourceType: string;
   sourceUrl?: string;
+  streamingLink?: string | null;
+  streamingStatus?: string | null;
+  streamingError?: string | null;
+  streamingSaved?: boolean;
   focusTopics?: string;
   targetDuration?: number;
   downloadQuality?: string;

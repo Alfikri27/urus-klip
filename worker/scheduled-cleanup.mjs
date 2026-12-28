@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ACTIVE_JOB_STATUSES, listDeletableJobFiles, resolveSafeJobDir } from "./retention.mjs";
+import { mustHoldSource } from "./streaming.mjs";
 
 function tryUnlink(filePath) {
   try {
@@ -52,8 +53,12 @@ export function removeScheduledClip({ jobsDir, jobs, jobId, clipId, fileName, ma
     // Sumber & zip hanya dibuang bila tidak ada render berjalan dan tidak ada klip tersisa.
     const clipLeft = rendered.some((c) => c?.fileName && fs.existsSync(path.join(clipsDir, path.basename(String(c.fileName)))));
     if (!clipLeft && !ACTIVE_JOB_STATUSES.has(job.status)) {
+      const holdSource = mustHoldSource(job);
       for (const f of listDeletableJobFiles(jobsDir, job.id)) {
-        if (f.relDir === "") tryUnlink(f.filePath);
+        if (f.relDir === "") {
+          if (holdSource) continue;
+          tryUnlink(f.filePath);
+        }
       }
       if (listDeletableJobFiles(jobsDir, job.id).length === 0) {
         job.fileStatus = "expired";

@@ -44,3 +44,13 @@ test("origin: hanya endpoint baru yang dibatasi", () => {
   assert.equal(isOriginBlocked("POST", "/api/render", "https://evil.example"), false);
   assert.equal(isOriginBlocked("GET", "/api/jobs", undefined), false);
 });
+
+test("origin: unggah streaming dan caption Gemini dibatasi seperti ManyPage", () => {
+  for (const path of ["/api/streaming/ensure", "/api/clip-caption"]) {
+    assert.equal(isOriginBlocked("POST", path, undefined), true, `${path} tanpa Origin`);
+    assert.equal(isOriginBlocked("POST", path, "https://evil.example"), true, `${path} Origin asing`);
+    assert.equal(isOriginBlocked("POST", path, "https://urus-klip.vercel.app"), false, `${path} Origin Urus Klip`);
+    assert.equal(isOriginBlocked("POST", path, "http://localhost:3000"), false, `${path} Origin lokal`);
+    assert.equal(isOriginBlocked("POST", path, "https://klip.sabaksentral.com"), false, `${path} Origin produksi`);
+  }
+});

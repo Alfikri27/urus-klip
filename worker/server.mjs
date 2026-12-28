@@ -76,6 +76,18 @@ import { createPotongMediaStore } from "./potong-media.mjs";
 import { removeScheduledClip, sameContent } from "./scheduled-cleanup.mjs";
 import { isOriginBlocked } from "./origin.mjs";
 import { createAutomation, makeCaption } from "./automation-service.mjs";
+import {
+  applyStreamingToJob,
+  composeClipCaption,
+  createStreamingClient,
+  createStreamingMap,
+  isValidStreamingLink,
+  isYoutubeJob,
+  loadStreamingConfig,
+  mustHoldSource,
+  originRefForYoutube,
+  parseYoutubeId,
+} from "./streaming.mjs";
 import { handleAutomation, isAutomationPath, loadAutomationKey, serveMedia } from "./automation-http.mjs";
 import { listChannelVideos } from "./automation-youtube.mjs";
 
@@ -106,6 +118,8 @@ const YTDLP_PATHS = [
   "yt-dlp",
 ];
 const GEMINI_ENV_PATH = path.join(ROOT_DIR, "secrets", "gemini.env");
+const STREAMING_ENV_PATH = path.join(ROOT_DIR, "secrets", "streaming.env");
+const STREAMING_MAP_PATH = process.env.URUS_KLIP_STREAMING_MAP || path.join(ROOT_DIR, "worker", "streaming-map.json");
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const ALLOWED_GEMINI_MODELS = new Set([
   "gemini-3.5-flash-lite",
@@ -125,6 +139,151 @@ if (!fs.existsSync(MUSIC_DEFAULTS_PATH)) {
     JSON.stringify(migrateMusicDefaults(null), null, 2) + "\n",
     "utf-8"
   );
+}
+
+const streamingMap = createStreamingMap(STREAMING_MAP_PATH);
+const streaming = createStreamingClient({
+  getConfig: () => loadStreamingConfig({ envPath: STREAMING_ENV_PATH }),
+  map: streamingMap,
+});
+
+async function ensureJobStreaming(job) {
+  if (!isYoutubeJob(job)) return null;
+  if (job.streamingSaved && isValidStreamingLink(job.streamingLink) && (await streaming.verifyLink(job.streamingLink))) {
+    return { link: job.streamingLink, code: job.streamingCode, originRef: job.streamingOriginRef, saved: true };
+  }
+  const videoId = parseYoutubeId(job.sourceUrl) || parseYoutubeId(job.meta?.id);
+  if (!videoId) throw new Error("ID video YouTube sumber tidak dikenali.");
+  const originRef = originRefForYoutube(videoId);
+  const local = job.sourcePath && fs.existsSync(job.sourcePath) ? job.sourcePath : path.join(JOBS_DIR, job.id, "source.mp4");
+  job.streamingStatus = "saving";
+  job.streamingError = null;
+  saveJob(job);
+  try {
+    const saved = await ensureYoutubeSaved({
+      originRef,
+      filePath: fs.existsSync(local) ? local : "",
+      youtubeUrl: job.sourceUrl || `https://www.youtube.com/watch?v=${videoId}`,
+      title: job.meta?.title || "Video Urus Klip",
+      duration: job.meta?.duration || 0,
+    });
+    applyStreamingToJob(job, saved);
+    saveJob(job);
+    return saved;
+  } catch (err) {
+    job.streamingStatus = "pending";
+    job.streamingError = err.message || String(err);
+    saveJob(job);
+    throw err;
+  }
+}
+
+async function downloadYoutubeTemp(youtubeUrl) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "urus-stream-"));
+  const out = path.join(dir, "source.mp4");
+  const args = ["--no-playlist", "--no-warnings", "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/18", "--merge-output-format", "mp4", "-o", out];
+  if (fs.existsSync(COOKIES_PATH)) args.push("--cookies", COOKIES_PATH);
+  args.push("--", youtubeUrl);
+  const res = await runSpawnCapture(findYtDlpExe(), args, 15 * 60_000);
+  if (res.code !== 0 || !fs.existsSync(out)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw new Error("Gagal mengunduh video sumber untuk disimpan ke Urus Streaming.");
+  }
+  return { filePath: out, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+async function ensureYoutubeSaved({ originRef, filePath, youtubeUrl, title, duration }) {
+  try {
+    return await streaming.ensureFullVideo({ originRef, filePath, youtubeUrl, title, duration });
+  } catch (err) {
+    if (filePath && fs.existsSync(filePath)) throw err;
+    if (!youtubeUrl) throw err;
+    const downloaded = await downloadYoutubeTemp(youtubeUrl);
+    try {
+      return await streaming.ensureFullVideo({
+        originRef,
+        filePath: downloaded.filePath,
+        youtubeUrl,
+        title,
+        duration,
+      });
+    } finally {
+      downloaded.cleanup();
+    }
+  }
+}
+
+async function ensurePotongStreaming(post) {
+  const videoId = parseYoutubeId(post.sourceUrl || post.videoId);
+  if (!videoId) throw Object.assign(new Error("Sumber potong bukan video YouTube yang bisa disimpan."), { status: 409 });
+  return ensureYoutubeSaved({
+    originRef: originRefForYoutube(videoId),
+    youtubeUrl: post.sourceUrl || `https://www.youtube.com/watch?v=${videoId}`,
+    title: post.videoTitle || post.title || "Video Urus Potong",
+  });
+}
+
+async function fillClipCaptions(job) {
+  if (!job || !isYoutubeJob(job) || !isValidStreamingLink(job.streamingLink)) return;
+  const highlights = new Map((job.highlights || []).map((h) => [h.id, h]));
+  for (const clip of job.renderedClips || []) {
+    if (clip.postCaption && clip.postCaption.startsWith(`${job.streamingLink}\n`)) continue;
+    const h = highlights.get(clip.id);
+    const shortTitle = await makeCaption({
+      config: getGeminiConfigInternal(),
+      videoTitle: job.meta?.title,
+      clipTitle: clip.title,
+      excerpt: h?.excerpt || "",
+      onUsage: (data, model) => recordGeminiUsage(GEMINI_USAGE_PATH, data, { source: "auto-posting", model }),
+    });
+    clip.postTitle = shortTitle;
+    clip.postCaption = composeClipCaption(job.streamingLink, shortTitle || clip.title);
+  }
+  saveJob(job);
+}
+
+async function resolveClipCaptionPayload(body) {
+  if (body?.source === "potong") {
+    const job = await potongMedia.readJobMeta(body.jobId);
+    const file = String(body.filename || body.clipId || "");
+    const part = (job.parts || []).find((p) => p.filename === file);
+    const titleBase = String(job.title || "Video").replace(/\*/g, "").trim().slice(0, 120);
+    const clipTitle = part ? `${titleBase} — Part ${part.index}` : titleBase;
+    if (!parseYoutubeId(job.url || job.videoId)) {
+      return { ok: true, caption: clipTitle, streamingLink: null, required: false };
+    }
+    const saved = await ensurePotongStreaming({
+      sourceUrl: job.url,
+      videoId: job.videoId,
+      videoTitle: titleBase,
+      title: clipTitle,
+    });
+    const shortTitle = await makeCaption({
+      config: getGeminiConfigInternal(),
+      videoTitle: titleBase,
+      clipTitle,
+      excerpt: "",
+      onUsage: (data, model) => recordGeminiUsage(GEMINI_USAGE_PATH, data, { source: "auto-posting", model }),
+    });
+    return { ok: true, caption: composeClipCaption(saved.link, shortTitle || clipTitle), streamingLink: saved.link, required: true };
+  }
+  const job = jobs.get(String(body?.jobId || ""));
+  if (!job) throw Object.assign(new Error("Job tidak ditemukan."), { status: 404 });
+  const clip = (job.renderedClips || []).find((c) => c.id === body?.clipId);
+  if (!clip) throw Object.assign(new Error("Klip tidak ditemukan."), { status: 404 });
+  if (!isYoutubeJob(job)) return { ok: true, caption: clip.title, streamingLink: null, required: false };
+  await ensureJobStreaming(job);
+  await fillClipCaptions(job);
+  const fresh = (job.renderedClips || []).find((c) => c.id === clip.id) || clip;
+  if (!isValidStreamingLink(job.streamingLink)) {
+    throw Object.assign(new Error(job.streamingError || "Link versi lengkap belum tersedia."), { status: 409 });
+  }
+  return {
+    ok: true,
+    caption: fresh.postCaption || composeClipCaption(job.streamingLink, fresh.postTitle || fresh.title),
+    streamingLink: job.streamingLink,
+    required: true,
+  };
 }
 
 // In-memory job registry synced to job.json on disk
@@ -1101,6 +1260,10 @@ function enrichJobClipsForResponse(job) {
     renderedClips: clips,
     sourcePath: undefined,
     zipUrl: fileStatus !== "expired" && hasAnyAvailableClip ? `${PUBLIC_BASE}/api/jobs/${job.id}/zip` : null,
+    streamingLink: isValidStreamingLink(job.streamingLink) ? job.streamingLink : null,
+    streamingStatus: job.streamingStatus || (isYoutubeJob(job) ? "pending" : null),
+    streamingError: job.streamingError || null,
+    streamingSaved: job.streamingSaved === true,
   };
 }
 
@@ -1184,6 +1347,13 @@ async function startAnalyzeJob(params, waitSync = false) {
       job.highlights = res.highlights || [];
       job.transcript = res.transcript || [];
       saveJob(job);
+      if (isYoutubeJob(job)) {
+        ensureJobStreaming(job).catch((err) => {
+          job.streamingStatus = "pending";
+          job.streamingError = err.message || String(err);
+          saveJob(job);
+        });
+      }
       return job;
     })
     .catch((err) => {
@@ -1212,6 +1382,20 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
   if (!Array.isArray(clips) || clips.length === 0) {
     throw new Error("Daftar klip yang akan dirender kosong.");
   }
+
+  if (isYoutubeJob(job)) {
+    job.stage = "Menyimpan versi lengkap ke Urus Streaming...";
+    saveJob(job);
+    try {
+      await ensureJobStreaming(job);
+    } catch (err) {
+      job.streamingStatus = "pending";
+      job.streamingError = err.message || String(err);
+      saveJob(job);
+      if (job.automation === true) throw err;
+    }
+  }
+  const dropSource = Boolean(deleteSourceAfter) && !mustHoldSource(job);
 
   job.status = "rendering";
   job.progress = 0;
@@ -1246,7 +1430,7 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
       jobDir: path.join(JOBS_DIR, jobId),
       sourcePath: job.sourcePath,
       clips: normalizedClips,
-      deleteSourceAfter: Boolean(deleteSourceAfter),
+      deleteSourceAfter: dropSource,
     },
     (line) => {
       job.stage = line.replace(/^\[urus-klip\]\s*/, "");
@@ -1272,6 +1456,7 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
       job.progress = 100;
       job.stage = `Selesai merender ${newClips.length} klip!`;
       autoExpire.markRenderDone(job);
+      fillClipCaptions(job).catch(() => {});
       return { job, newClips };
     })
     .catch((err) => {
@@ -1302,6 +1487,14 @@ const manyPage = createManyPageService({
   holdJobFiles: (jobId) => autoExpire.hold(jobId),
   saveJob,
   potongMedia,
+  ensureStreaming: async (post) => (post.potong ? ensurePotongStreaming(post) : ensureJobStreaming(post.job)),
+  makeClipTitle: (input) =>
+    makeCaption({
+      ...input,
+      config: getGeminiConfigInternal(),
+      onUsage: (data, model) => recordGeminiUsage(GEMINI_USAGE_PATH, data, { source: "auto-posting", model }),
+    }),
+  verifyStreaming: (link) => streaming.verifyLink(link),
 });
 
 function buildDefaultClips(job, wanted, args = {}) {
@@ -1352,11 +1545,17 @@ async function produceAutomationClips({ url, focusTopics, count, targetDuration 
     .slice(0, count)
     .map((h) => h.id);
   if (!ids.length) throw new Error("Analisis tidak menemukan momen yang bisa dijadikan klip.");
+  await ensureJobStreaming(analyzed);
   const { job, newClips } = await startRenderJob(analyzed.id, buildDefaultClips(analyzed, ids), true, true);
+  if (!isValidStreamingLink(job.streamingLink)) {
+    throw new Error(job.streamingError || "Versi lengkap belum tersimpan di Urus Streaming.");
+  }
   const byId = new Map((job.highlights || []).map((h) => [h.id, h]));
   return {
     jobId: job.id,
     videoTitle: job.meta?.title,
+    streamingLink: job.streamingLink,
+    streamingCode: job.streamingCode,
     clips: newClips.map((c) => ({
       clipId: c.id,
       title: c.title || byId.get(c.id)?.title,
@@ -1380,6 +1579,7 @@ const automation = createAutomation({
   client: createManyPageClient({ getConfig: () => loadBrankasConfig({ envPath: BRANKAS_ENV_PATH }) }),
   removeClipFiles: ({ jobId, clipId, mediaPath }) =>
     removeScheduledClip({ jobsDir: JOBS_DIR, jobs, saveJob, jobId, clipId, matches: (file) => sameContent(file, mediaPath) }),
+  verifyStreaming: (link) => streaming.verifyLink(link),
   dryRun: process.env.URUS_KLIP_AUTOMATION_DRY_RUN === "1",
 });
 
@@ -1664,7 +1864,7 @@ const server = http.createServer(async (req, res) => {
     return serveMedia(req, res, potongMedia.mediaPath(potongMediaMatch[1]));
   }
 
-  // /api/chat & /api/manypage/* hanya untuk Origin yang dikenal
+  // /api/chat, /api/manypage/*, /api/streaming/ensure, /api/clip-caption hanya untuk Origin yang dikenal
   if (isOriginBlocked(req.method, pathname, req.headers.origin)) {
     return sendJson(res, 403, { ok: false, error: "Origin tidak diizinkan." });
   }
@@ -2080,6 +2280,36 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && pathname === "/api/gemini-usage") {
       return sendJson(res, 200, summarizeGeminiUsage(GEMINI_USAGE_PATH));
+    }
+
+    if (req.method === "POST" && pathname === "/api/streaming/ensure") {
+      try {
+        const body = await readJsonBody(req, 64 * 1024);
+        if (body?.source === "potong") {
+          const job = await potongMedia.readJobMeta(body.jobId);
+          if (!parseYoutubeId(job.url || job.videoId)) {
+            return sendJson(res, 200, { ok: true, required: false, streamingLink: null });
+          }
+          const saved = await ensurePotongStreaming({ sourceUrl: job.url, videoId: job.videoId, videoTitle: job.title, title: job.title });
+          return sendJson(res, 200, { ok: true, required: true, streamingLink: saved.link, streamingStatus: "saved" });
+        }
+        const job = jobs.get(String(body?.jobId || ""));
+        if (!job) return sendJson(res, 404, { ok: false, error: "Job tidak ditemukan." });
+        if (!isYoutubeJob(job)) return sendJson(res, 200, { ok: true, required: false, streamingLink: null });
+        const saved = await ensureJobStreaming(job);
+        return sendJson(res, 200, { ok: true, required: true, streamingLink: saved.link, streamingStatus: "saved" });
+      } catch (err) {
+        return sendJson(res, err.status || 502, { ok: false, error: err.message || "Versi lengkap belum tersimpan.", streamingStatus: "pending" });
+      }
+    }
+
+    if (req.method === "POST" && pathname === "/api/clip-caption") {
+      try {
+        const body = await readJsonBody(req, 64 * 1024);
+        return sendJson(res, 200, await resolveClipCaptionPayload(body));
+      } catch (err) {
+        return sendJson(res, err.status || 502, { ok: false, error: err.message || "Caption belum siap." });
+      }
     }
 
     // Konektor ManyPage

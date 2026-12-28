@@ -6,6 +6,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_TIMEZONE, findDraftId, normalizeChannels } from "./manypage.mjs";
 import { removeScheduledClip } from "./scheduled-cleanup.mjs";
+import {
+  enforceStreamingCaption,
+  isValidStreamingLink,
+  isYoutubeJob,
+  parseYoutubeId,
+} from "./streaming.mjs";
 
 function fail(message, status = 400) {
   return Object.assign(new Error(message), { status });
@@ -28,7 +34,19 @@ export function normalizePostTime(value, timezone = DEFAULT_TIMEZONE, now = Date
   return local;
 }
 
-export function createManyPageService({ client, jobs, jobsDir, publicBase, draftsPath, holdJobFiles, saveJob, potongMedia = null }) {
+export function createManyPageService({
+  client,
+  jobs,
+  jobsDir,
+  publicBase,
+  draftsPath,
+  holdJobFiles,
+  saveJob,
+  potongMedia = null,
+  ensureStreaming = null,
+  makeClipTitle = null,
+  verifyStreaming = null,
+}) {
   function loadDrafts() {
     try {
       const list = JSON.parse(fs.readFileSync(draftsPath, "utf-8"));
@@ -67,7 +85,7 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
       const caption = String(body?.caption ?? "").trim().slice(0, 2200);
       const title = String(body?.title || held.title || "Part Urus Potong").replace(/\*/g, "").trim().slice(0, 140);
       return {
-        job: { id: held.jobId },
+        job: { id: held.jobId, sourceType: held.sourceType, sourceUrl: held.sourceUrl, url: held.sourceUrl },
         clip: { id: held.clipId, fileName: held.fileName, title },
         fileName: held.fileName,
         title,
@@ -76,6 +94,10 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
         potong: true,
         mediaName: held.mediaName,
         size: held.size,
+        sourceUrl: held.sourceUrl,
+        videoId: held.videoId,
+        videoTitle: held.videoTitle,
+        excerpt: held.excerpt,
       };
     }
     const job = jobs.get(String(body?.jobId || ""));
@@ -88,6 +110,38 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
     const title = String(body?.title || clip.title || "Klip Urus Klip").replace(/\*/g, "").trim().slice(0, 140);
     const videoUrl = `${publicBase}/api/jobs/${job.id}/clips/${encodeURIComponent(fileName)}`;
     return { job, clip, fileName, title, caption: caption || title, videoUrl };
+  }
+
+  async function attachStreamingCaption(post, body) {
+    const youtube =
+      post.potong
+        ? Boolean(parseYoutubeId(post.sourceUrl || post.videoId))
+        : isYoutubeJob(post.job);
+    if (!youtube) return post;
+    if (typeof ensureStreaming !== "function") {
+      throw fail("Penyimpanan versi lengkap ke Urus Streaming belum siap.", 503);
+    }
+    const saved = await ensureStreaming(post);
+    const link = saved?.link || post.job?.streamingLink;
+    if (!isValidStreamingLink(link)) {
+      throw fail(saved?.error || post.job?.streamingError || "Link versi lengkap belum tersedia. Pengiriman ditahan.", 409);
+    }
+    if (typeof verifyStreaming === "function" && !(await verifyStreaming(link))) {
+      throw fail("Link versi lengkap belum bisa diverifikasi. Pengiriman ditahan.", 409);
+    }
+    let shortTitle = post.clip?.postTitle || "";
+    if (!shortTitle && typeof makeClipTitle === "function") {
+      shortTitle = await makeClipTitle({
+        videoTitle: post.job?.meta?.title || post.videoTitle || post.title,
+        clipTitle: post.title,
+        excerpt: post.clip?.excerpt || post.excerpt || "",
+      });
+    }
+    const fallback = shortTitle || post.title;
+    const incoming = String(body?.caption ?? "").trim();
+    post.caption = enforceStreamingCaption(link, incoming || fallback, fallback);
+    post.streamingLink = link;
+    return post;
   }
 
   async function validate(post) {
@@ -116,7 +170,7 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
   }
 
   async function prepare(body) {
-    const post = await resolveClip(body);
+    const post = await attachStreamingCaption(await resolveClip(body), body);
     const timezone = body.timezone || DEFAULT_TIMEZONE;
     const postTime = body.postTime ? normalizePostTime(body.postTime, timezone) : null;
     // Tahan dulu: hitung mundur 60 detik bisa habis selagi menunggu ManyPage.
@@ -133,6 +187,7 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
         title: post.title,
         caption: post.caption,
         videoUrl: post.videoUrl,
+        streamingLink: post.streamingLink || null,
         channels: selected,
         postTime,
         timezone,
@@ -142,7 +197,7 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
 
   async function draft(body) {
     requireConfirmed(body);
-    const post = await resolveClip(body);
+    const post = await attachStreamingCaption(await resolveClip(body), body);
     if (!post.potong) holdJobFiles(post.job.id);
     await validate(post);
     // Sidik file yang dikirim: hanya file inilah yang boleh dihapus setelah dijadwalkan.
@@ -160,9 +215,90 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
     });
     const draftId = findDraftId(res);
     if (!draftId) throw fail("ManyPage tidak mengembalikan draftId. Cek daftar draft di ManyPage sebelum mengulang.", 502);
-    const list = [...loadDrafts(), { draftId, jobId: post.job.id, clipId: post.clip.id, fileName: post.fileName, size: sent.size, mtimeMs: sent.mtimeMs, createdAt: new Date().toISOString(), potong: Boolean(post.potong), mediaName: post.mediaName || null }];
+    const youtubeRequired = post.potong
+      ? Boolean(parseYoutubeId(post.sourceUrl || post.videoId))
+      : isYoutubeJob(post.job);
+    const list = [...loadDrafts(), {
+      draftId,
+      jobId: post.job.id,
+      clipId: post.clip.id,
+      fileName: post.fileName,
+      size: sent.size,
+      mtimeMs: sent.mtimeMs,
+      createdAt: new Date().toISOString(),
+      potong: Boolean(post.potong),
+      mediaName: post.mediaName || null,
+      caption: post.caption,
+      streamingLink: post.streamingLink || null,
+      youtubeRequired,
+    }];
     fs.writeFileSync(draftsPath, JSON.stringify(list.slice(-200), null, 2), "utf-8");
     return { ok: true, draftId, scheduled: false };
+  }
+
+  function captionFirstLine(caption) {
+    return String(caption || "").split(/\r?\n/)[0].trim();
+  }
+
+  async function youtubeDraftContext(record) {
+    const job = jobs.get(String(record?.jobId || ""));
+    if (record?.potong) {
+      if (record.youtubeRequired === true) {
+        return { youtube: true, job: null, link: record.streamingLink || null };
+      }
+      if (record.youtubeRequired === false) return { youtube: false, job: null, link: null };
+      if (potongMedia?.readJobMeta) {
+        try {
+          const meta = await potongMedia.readJobMeta(record.jobId);
+          const youtube = Boolean(parseYoutubeId(meta.url || meta.videoId));
+          return { youtube, job: null, link: record.streamingLink || null };
+        } catch {
+          throw fail("Sumber draft Potong tidak bisa dicek. Penjadwalan ditahan sampai caption versi lengkap bisa diverifikasi.", 409);
+        }
+      }
+      throw fail("Sumber draft Potong tidak bisa dicek. Penjadwalan ditahan sampai caption versi lengkap bisa diverifikasi.", 409);
+    }
+    if (record?.youtubeRequired === true || isYoutubeJob(job)) {
+      return { youtube: true, job, link: job?.streamingLink || record.streamingLink || null };
+    }
+    return { youtube: false, job, link: null };
+  }
+
+  function draftCaption(record, job) {
+    if (typeof record?.caption === "string" && record.caption.trim()) return record.caption;
+    const clip = (job?.renderedClips || []).find((c) => c.id === record?.clipId);
+    return String(clip?.postCaption || "").trim();
+  }
+
+  function holdCaption(message) {
+    throw fail(message, 409);
+  }
+
+  function captionHasLinkOnFirstLine(caption, link) {
+    const first = captionFirstLine(caption);
+    if (link) return first === link;
+    return isValidStreamingLink(first);
+  }
+
+  async function assertYoutubeDraftCaption(record) {
+    const ctx = await youtubeDraftContext(record);
+    if (!ctx.youtube) return;
+    const caption = draftCaption(record, ctx.job);
+    const link = isValidStreamingLink(ctx.link) ? ctx.link : isValidStreamingLink(record?.streamingLink) ? record.streamingLink : null;
+    const currentClipCaption = String(
+      (ctx.job?.renderedClips || []).find((c) => c.id === record?.clipId)?.postCaption || "",
+    ).trim();
+    const storedOk = captionHasLinkOnFirstLine(caption, link);
+    const currentChangedAway =
+      Boolean(currentClipCaption) &&
+      Boolean(record?.caption) &&
+      currentClipCaption !== record.caption &&
+      !captionHasLinkOnFirstLine(currentClipCaption, link);
+    if (!storedOk || currentChangedAway) {
+      holdCaption(
+        "Caption draft tidak memuat link versi lengkap di baris pertama. Penjadwalan ditahan. Buat draft baru setelah caption diperbaiki.",
+      );
+    }
   }
 
   /** Jadwal sudah berhasil: ManyPage menyimpan salinannya, file lokal langsung dihapus. */
@@ -195,6 +331,7 @@ export function createManyPageService({ client, jobs, jobsDir, publicBase, draft
     const draftId = String(body.draftId || "").trim();
     const record = loadDrafts().findLast((d) => d.draftId === draftId);
     if (!record) throw fail("Hanya draft yang dibuat lewat Urus Klip yang bisa dijadwalkan.");
+    await assertYoutubeDraftCaption(record);
     const timezone = body.timezone || DEFAULT_TIMEZONE;
     const postTime = normalizePostTime(body.postTime, timezone);
     const selected = await pickChannels(body.channelIds);
