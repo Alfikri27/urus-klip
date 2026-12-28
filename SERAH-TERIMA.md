@@ -76,3 +76,24 @@ Tanggal: 24 Desember 2026 (WIB)
 - Env Vercel (Secret, production/preview/development): URUS_KLIP_OWNER_EMAIL, URUS_KLIP_OWNER_PASSWORD, URUS_KLIP_SESSION_SECRET, URUS_KLIP_AUTOMATION_KEY.
 - Tes: worker 47/47, app 28/28, tsc dan build lulus. Live: login benar 200, password salah 401, origin asing 403, proxy tanpa sesi 401, worker tanpa kunci 401, status rules kosong, MCP status ok. Playwright live 360/390/1280: overflow 0, tidak ada teks terpotong, 0 error, browser tidak memanggil worker langsung.
 - Status: otomatisasi nonaktif, belum ada aturan. Tidak ada draft/jadwal uji yang dikirim dari fitur ini. Worker 3891 di-restart 16:11 WIB saat tidak ada job aktif.
+
+
+## 27 Des 2026 16:19 WIB - Tes posting nyata Urus Clip ke Facebook Clip SSC1
+- Podcast: LEVEL UP! : Podcast Penting Mengenai Waktu || Podcast Indonesia, Depan Layar Podcast, https://www.youtube.com/watch?v=d4PUuwvBd-8 (publik).
+- Percobaan analisis pertama klip-7df824df gagal: Whisper kehabisan memori (Unable to allocate 228 MiB). Percobaan kedua klip-8c0e7da0 berhasil. Render 1 klip 9:16 480p, clip-1, sekitar 60 detik. File ditahan lewat prepare ManyPage (filesHeld true) sebelum hapus otomatis 60 detik.
+- Tujuan Facebook di ManyPage: "Clip SSC1" (id 6b053d34430c1bb69705c329, akun "Clip Ssc"). Tidak ada halaman Facebook bernama persis "Clip 1"; ini satu-satunya halaman Facebook Clip SSC bernomor 1.
+- Draft 6b30d517349942825a9f3c85. Jadwal 16:09 ditolak ManyPage ("postTime is too soon"); dicek kalender, belum ada jadwal, lalu dijadwalkan 16:18 WIB hanya ke Clip SSC1.
+- Hasil: kalender ManyPage posted-success. Facebook Graph lewat insight ManyPage menampilkan reel dengan caption tes, dibuat 16:15 WIB. Link: https://facebook.com/reel/1859330758690424/
+- Tidak mengubah kode, tidak commit, tidak restart worker dari tes ini.
+
+## 28 Des 2026 07:51 WIB - File video dihapus segera setelah dijadwalkan ke ManyPage (e992c7c) LIVE
+
+- Permintaan bro: "File video langsung terhapus kalau sudah dijadwalkan". Bro menegaskan server ManyPage yang menyimpan videonya.
+- Dasar: skema manypage_create_draft menyatakan imageUrl untuk postType video diunggah backend ke storage ManyPage saat draft dibuat. Belum diuji dengan posting baru (tidak ada draft/jadwal sungguhan yang dikirim).
+- Manual: setelah manypage_schedule_post berhasil, file klip yang dikirim ke draft dihapus. Auto-posting: setelah status scheduled tersimpan, salinan worker/automation/media dan file klip job dihapus.
+- Draft saja, gagal, timeout/hasil tidak pasti, dan needs_check: file tetap. Klip lain di job yang sama yang belum dijadwalkan tetap. Riwayat teks, subtitle, thumbnail tetap; klip ditandai fileAvailable=false.
+- Sumber dan zip dihapus hanya bila tidak ada lagi klip hasil render tersisa. Tidak ada pembersihan retroaktif.
+- Dikerjakan lewat Claude Code CLI Sonnet. Tes worker 57/57, app 28/28, tsc lolos. npm run build (Turbopack) gagal lokal karena proses PostCSS crash (RAM bebas sekitar 400 MB); npx next build --webpack lolos; build Turbopack di Vercel lolos.
+- Deploy production sidiq-grup Ready, alias https://urus-klip.vercel.app. Worker 3891 di-restart 07:49 WIB saat 0 job aktif (PID 9640), health lokal dan publik 200.
+- Playwright live 360/390/1280: HTTP 200, overflow 0, error halaman 0, ikon PWA 200. Bundle live memuat teks baru konfirmasi jadwal.
+- Kondisi penyimpanan saat dicek 07:3x WIB: 0 MB, 0 file aktif, 0 riwayat, worker/jobs kosong. Penyebab kosongnya tidak ditelusuri; fitur ini tidak menghapus file lama.
