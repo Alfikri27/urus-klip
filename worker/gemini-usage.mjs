@@ -6,6 +6,13 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  USD_IDR as META_USD_IDR,
+  billingLabel,
+  metaPathBesideUsage,
+  ratesForModel,
+  readMeta,
+} from "./gemini-meta.mjs";
 
 export const SOURCES = ["chat", "analisis", "auto-posting"];
 export const SOURCE_LABELS = {
@@ -15,7 +22,7 @@ export const SOURCE_LABELS = {
 };
 
 /** Kurs perkiraan untuk tampilan Rupiah. Bukan kurs transaksi. */
-export const USD_IDR = 16700;
+export const USD_IDR = META_USD_IDR;
 export const PRICING_CHECKED = "2026-12-28";
 export const MAX_RECORDS = 8000;
 
@@ -24,21 +31,11 @@ const LOCK_STALE_MS = 8000;
 
 /**
  * Harga resmi Google, USD per 1 juta token, tier berbayar standar.
- * gemini-3.5-flash dialihkan Google ke gemini-3.6-flash.
- * Sumber: https://ai.google.dev/gemini-api/docs/pricing (dicek 28 Des 2026).
+ * gemini-3.5-flash dialihkan ke tarif gemini-3.6-flash yang tersimpan.
+ * Sumber: https://ai.google.dev/gemini-api/docs/pricing
  */
-export function priceFor(model, atMs = Date.now()) {
-  const name = String(model || "").trim();
-  if (name === "gemini-3.5-flash-lite" || name === "gemini-flash-lite-latest") {
-    return { input: 0.3, output: 2.5, cached: 0.03, pricedAs: "gemini-3.5-flash-lite" };
-  }
-  if (name === "gemini-3.5-flash" || name === "gemini-3.6-flash" || name === "gemini-flash-latest") {
-    const after = atMs >= Date.parse("2027-01-01T00:00:00+07:00");
-    return after
-      ? { input: 1.5, output: 7.5, cached: 0.15, pricedAs: "gemini-3.6-flash" }
-      : { input: 0.75, output: 3.75, cached: 0.075, pricedAs: "gemini-3.6-flash" };
-  }
-  return null;
+export function priceFor(model, atMs = Date.now(), meta = null) {
+  return ratesForModel(meta || readMeta(null), model, atMs);
 }
 
 function count(value) {
@@ -70,8 +67,8 @@ export function usageFromResponse(response, { source, model, at = new Date().toI
   };
 }
 
-export function estimateCostUsd(record) {
-  const price = priceFor(record.model, Date.parse(record.at) || Date.now());
+export function estimateCostUsd(record, meta = null) {
+  const price = priceFor(record.model, Date.parse(record.at) || Date.now(), meta);
   if (!price) return null;
   const cached = Math.min(record.cachedContentTokenCount || 0, record.promptTokenCount || 0);
   const uncached = Math.max(0, (record.promptTokenCount || 0) - cached);
@@ -188,7 +185,11 @@ function blankSum() {
   };
 }
 
-export function summarizeGeminiUsage(filePath, now = Date.now()) {
+function blankModel(model) {
+  return { model, pricedAs: model, ...blankSum() };
+}
+
+export function summarizeGeminiUsage(filePath, now = Date.now(), metaPath = metaPathBesideUsage(filePath)) {
   let store = emptyStore(null);
   let readError = null;
   try {
@@ -196,17 +197,37 @@ export function summarizeGeminiUsage(filePath, now = Date.now()) {
   } catch (err) {
     readError = err.message || "Catatan pemakaian tidak terbaca.";
   }
+  const meta = readMeta(metaPath);
   const today = dayKeyWib(new Date(now).toISOString());
   const total = blankSum();
   const todaySum = blankSum();
   const bySource = Object.fromEntries(SOURCES.map((source) => [source, { source, label: SOURCE_LABELS[source], ...blankSum() }]));
+  const byModel = {};
   for (const record of store.records) {
     if (!record || !SOURCES.includes(record.source)) continue;
-    const cost = estimateCostUsd(record);
+    const cost = estimateCostUsd(record, meta);
     addSum(total, record, cost);
     addSum(bySource[record.source], record, cost);
     if (dayKeyWib(record.at) === today) addSum(todaySum, record, cost);
+    const model = record.model || "unknown";
+    if (!byModel[model]) byModel[model] = blankModel(model);
+    const price = priceFor(model, Date.parse(record.at) || now, meta);
+    if (price?.pricedAs) byModel[model].pricedAs = price.pricedAs;
+    addSum(byModel[model], record, cost);
   }
+  const gratis = meta.billing.status === "gratis";
+  const billedCostUsd = gratis ? 0 : total.costUsd;
+  const billedCostIdr = gratis ? 0 : total.costIdr;
+  const rates = Object.entries(meta.pricing.models).map(([model, row]) => {
+    const current = ratesForModel(meta, model, now);
+    return {
+      model,
+      pricedAs: current?.pricedAs || row.pricedAs || model,
+      input: current?.input ?? row.input,
+      output: current?.output ?? row.output,
+      cached: current?.cached ?? row.cached,
+    };
+  });
   return {
     ok: !readError,
     error: readError || undefined,
@@ -214,15 +235,48 @@ export function summarizeGeminiUsage(filePath, now = Date.now()) {
     updatedAt: store.records.length ? store.records[store.records.length - 1].at : store.startedAt,
     calls: total.calls,
     tokens: total.tokens,
-    costUsd: total.costUsd,
-    costIdr: total.costIdr,
+    costUsd: billedCostUsd,
+    costIdr: billedCostIdr,
+    estimateCostUsd: total.costUsd,
+    estimateCostIdr: total.costIdr,
     unknownPriceCalls: total.unknownPriceCalls,
-    today: todaySum,
-    bySource: SOURCES.map((source) => bySource[source]),
+    today: {
+      ...todaySum,
+      costUsd: gratis ? 0 : todaySum.costUsd,
+      costIdr: gratis ? 0 : todaySum.costIdr,
+      estimateCostUsd: todaySum.costUsd,
+      estimateCostIdr: todaySum.costIdr,
+    },
+    bySource: SOURCES.map((source) => {
+      const row = bySource[source];
+      return {
+        ...row,
+        costUsd: gratis ? 0 : row.costUsd,
+        costIdr: gratis ? 0 : row.costIdr,
+        estimateCostUsd: row.costUsd,
+        estimateCostIdr: row.costIdr,
+      };
+    }),
+    byModel: Object.values(byModel),
+    billing: {
+      status: meta.billing.status,
+      label: billingLabel(meta.billing.status),
+      verifiedAt: meta.billing.verifiedAt,
+      verifiedNote: meta.billing.verifiedNote,
+      actualCostIdr: billedCostIdr,
+      actualCostUsd: billedCostUsd,
+    },
     pricing: {
       usdIdr: USD_IDR,
-      checked: PRICING_CHECKED,
-      note: "Biaya perkiraan dari harga resmi Google per model. Tagihan Google bisa berbeda. Tidak ada data sisa kredit dari penyedia.",
+      checked: meta.pricing.checkedAt,
+      fetchedAt: meta.pricing.fetchedAt,
+      lastError: meta.pricing.lastError,
+      source: meta.pricing.source,
+      rates,
+      changes: meta.priceChanges || [],
+      note: gratis
+        ? "API Gemini bertanda gratis, jadi biaya sebenarnya Rp0. Angka setara tarif berbayar hanya perkiraan dari token tercatat dikali tarif tersimpan."
+        : "Biaya dihitung dari token tercatat dikali tarif tersimpan. Tagihan Google bisa berbeda. Tidak ada data sisa kredit dari penyedia.",
     },
     remainingCredit: null,
   };

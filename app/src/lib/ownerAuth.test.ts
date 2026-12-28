@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SESSION_COOKIE, hasSession, login, proxyAutomation, resetRateLimit } from "./ownerAuth";
+import { SESSION_COOKIE, hasSession, login, proxyAutomation, proxyGeminiBilling, resetRateLimit } from "./ownerAuth";
 
 const env = {
   URUS_KLIP_OWNER_EMAIL: "pemilik@example.test",
@@ -76,6 +76,26 @@ test("proxy: butuh sesi, kunci hanya ditambahkan di server, path dibatasi", asyn
   const ok = await proxyAutomation(req("GET", undefined, { cookie }), ["status"], env, fakeFetch);
   assert.equal(ok.status, 200);
   assert.ok(seen[0].url.endsWith("/api/automation/status"));
+  assert.equal(seen[0].key, env.URUS_KLIP_AUTOMATION_KEY);
+  assert.ok(!(await ok.text()).includes(env.URUS_KLIP_AUTOMATION_KEY));
+});
+
+test("billing Gemini: publik ditolak, pemilik meneruskan kunci di server", async () => {
+  const cookie = await sessionCookie();
+  const seen: { url: string; key: string | null }[] = [];
+  const fakeFetch = (async (url: string, init: RequestInit) => {
+    seen.push({ url, key: new Headers(init.headers).get("x-urus-klip-automation-key") });
+    return Response.json({ ok: true, billing: { status: "gratis" } });
+  }) as unknown as typeof fetch;
+  assert.equal((await proxyGeminiBilling(req("POST", { status: "gratis", confirmed: true }), env, fakeFetch)).status, 401);
+  assert.equal(
+    (await proxyGeminiBilling(req("POST", { status: "gratis", confirmed: true }, { cookie, origin: "https://jahat.example" }), env, fakeFetch)).status,
+    403,
+  );
+  assert.equal(seen.length, 0);
+  const ok = await proxyGeminiBilling(req("POST", { status: "gratis", confirmed: true }, { cookie }), env, fakeFetch);
+  assert.equal(ok.status, 200);
+  assert.ok(seen[0].url.endsWith("/api/gemini-billing"));
   assert.equal(seen[0].key, env.URUS_KLIP_AUTOMATION_KEY);
   assert.ok(!(await ok.text()).includes(env.URUS_KLIP_AUTOMATION_KEY));
 });

@@ -4,7 +4,11 @@ export interface UsageSum {
   costUsd: number;
   costIdr: number;
   unknownPriceCalls: number;
+  estimateCostUsd?: number;
+  estimateCostIdr?: number;
 }
+
+export type GeminiBillingStatus = "gratis" | "berbayar" | "belum";
 
 export interface GeminiUsage extends UsageSum {
   ok: boolean;
@@ -13,8 +17,28 @@ export interface GeminiUsage extends UsageSum {
   updatedAt: string | null;
   today: UsageSum;
   bySource: Array<UsageSum & { source: "chat" | "analisis" | "auto-posting"; label: string }>;
-  pricing: { usdIdr: number; checked: string; note: string };
+  byModel?: Array<UsageSum & { model: string; pricedAs: string }>;
+  billing: {
+    status: GeminiBillingStatus;
+    label: string;
+    verifiedAt: string | null;
+    verifiedNote: string;
+    actualCostIdr: number;
+    actualCostUsd: number;
+  };
+  pricing: {
+    usdIdr: number;
+    checked: string;
+    fetchedAt?: string | null;
+    lastError?: string | null;
+    source?: string;
+    rates?: Array<{ model: string; pricedAs: string; input: number; output: number; cached: number }>;
+    changes?: Array<{ at: string; model: string; field: string; old: number; new: number }>;
+    note: string;
+  };
   remainingCredit: null;
+  estimateCostUsd: number;
+  estimateCostIdr: number;
 }
 
 const number = (value: number, digits: number) =>
@@ -47,4 +71,21 @@ export function formatSince(iso: string): string {
   }).formatToParts(new Date(iso));
   const part = (type: string) => parts.find((p) => p.type === type)?.value || "";
   return `${part("day")} ${part("month")} ${part("hour")}:${part("minute")} WIB`;
+}
+
+export function billingStatusLabel(status: GeminiBillingStatus | string | undefined): string {
+  if (status === "gratis") return "API Gemini: gratis";
+  if (status === "berbayar") return "API Gemini: berbayar";
+  return "API Gemini: belum diverifikasi";
+}
+
+export function actualCostIdr(usage: GeminiUsage): number {
+  if (usage.billing?.status === "gratis") return 0;
+  return usage.costIdr;
+}
+
+export const USAGE_REFRESH_EVENT = "urus-gemini-usage";
+
+export function notifyGeminiUsageChanged() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(USAGE_REFRESH_EVENT));
 }

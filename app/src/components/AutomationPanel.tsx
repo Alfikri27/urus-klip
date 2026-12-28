@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Bot, Loader2, LogOut, Pencil, Play, Plus, Power, RefreshCw, Trash2, X } from "lucide-react";
 import type { ConfirmDialogConfig, ManyPageChannel } from "@/lib/types";
+import { GeminiUsageStrip } from "./GeminiUsageStrip";
 
 interface Rule {
   id: string;
@@ -241,6 +242,9 @@ export function AutomationPanel({ requestConfirm }: { requestConfirm: (c: Confir
       data-testid="automation-panel"
       className="mt-5 rounded-2xl border border-[#EADAC9] bg-white p-4 shadow-sm sm:p-5 dark:border-[#3E2723] dark:bg-[#241713]"
     >
+      <div className="mb-3">
+        <GeminiUsageStrip testId="automation-gemini-usage" requestConfirm={requestConfirm} />
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex min-w-0 items-center gap-2 text-base font-bold">
           <Bot className="h-4 w-4 shrink-0 text-[#A66E43]" /> Auto-posting ManyPage

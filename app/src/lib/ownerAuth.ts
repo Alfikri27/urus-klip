@@ -119,6 +119,43 @@ const ROUTES: Record<string, RegExp> = {
   DELETE: /^rules\/rule-[a-f0-9]{8}$/,
 };
 
+function workerBase(env: Env): string | null {
+  const base = (env.URUS_KLIP_WORKER_URL || env.NEXT_PUBLIC_WORKER_URL || "https://klip-api.sabaksentral.com").trim().replace(/\/+$/, "");
+  if (!/^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$)/.test(base)) return null;
+  return base;
+}
+
+/** Ubah status gratis/berbayar Gemini. Hanya pemilik yang sudah login. */
+export async function proxyGeminiBilling(
+  req: Request,
+  env: Env = process.env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+  if (!hasSession(req, env)) return json(401, { ok: false, error: "Silakan login sebagai pemilik." });
+  if (req.method !== "POST") return json(405, { ok: false, error: "Metode tidak diizinkan." });
+  if (!sameOrigin(req)) return json(403, { ok: false, error: "Origin tidak diizinkan." });
+  const key = (env.URUS_KLIP_AUTOMATION_KEY || "").trim();
+  if (!key) return json(503, { ok: false, error: "URUS_KLIP_AUTOMATION_KEY belum diisi di server." });
+  const base = workerBase(env);
+  if (!base) return json(503, { ok: false, error: "URL worker harus HTTPS." });
+  try {
+    const res = await fetchImpl(`${base}/api/gemini-billing`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Urus-Klip-Automation-Key": key },
+      body: (await req.text()).slice(0, 4000),
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(20000),
+    });
+    if (res.status === 401) return json(502, { ok: false, error: "Kunci otomatisasi worker tidak cocok." });
+    const data = await res.json().catch(() => null);
+    if (!data) return json(502, { ok: false, error: `Worker membalas tidak valid (HTTP ${res.status}).` });
+    return json(res.status, data);
+  } catch {
+    return json(502, { ok: false, error: "Worker tidak terjangkau." });
+  }
+}
+
 /** Teruskan ke worker dengan kunci rahasia; kunci tidak pernah sampai ke browser. */
 export async function proxyAutomation(
   req: Request,
@@ -132,8 +169,8 @@ export async function proxyAutomation(
   if (req.method !== "GET" && !sameOrigin(req)) return json(403, { ok: false, error: "Origin tidak diizinkan." });
   const key = (env.URUS_KLIP_AUTOMATION_KEY || "").trim();
   if (!key) return json(503, { ok: false, error: "URUS_KLIP_AUTOMATION_KEY belum diisi di server." });
-  const base = (env.URUS_KLIP_WORKER_URL || env.NEXT_PUBLIC_WORKER_URL || "https://klip-api.sabaksentral.com").trim().replace(/\/+$/, "");
-  if (!/^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$)/.test(base)) {
+  const base = workerBase(env);
+  if (!base) {
     return json(503, { ok: false, error: "URL worker harus HTTPS." });
   }
   try {

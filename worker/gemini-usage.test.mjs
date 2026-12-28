@@ -64,6 +64,9 @@ test("simpan atomik, ringkas per sumber, dan tidak membocorkan rahasia", () => {
   assert.equal(sum.bySource.find((row) => row.source === "chat").calls, 1);
   assert.equal(sum.bySource.find((row) => row.source === "auto-posting").tokens.total, 15);
   assert.equal(sum.today.calls, 2);
+  assert.equal(sum.billing.status, "gratis");
+  assert.equal(sum.costIdr, 0);
+  assert.ok(sum.estimateCostIdr > 0);
   const text = JSON.stringify(sum);
   assert.equal(text.includes("GEMINI_API_KEY"), false);
   assert.equal(text.includes("Bearer"), false);

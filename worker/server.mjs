@@ -28,6 +28,7 @@
  *   POST   /api/storage/cleanup
  *   POST   /api/chat            (asisten Gemini: balasan + daftar aksi)
  *   GET    /api/gemini-usage    (pemakaian token Gemini tercatat; Origin dikenal)
+ *   POST   /api/gemini-billing  (ubah status gratis/berbayar; wajib kunci pemilik)
  *   GET    /api/manypage/status
  *   GET    /api/manypage/channels
  *   POST   /api/manypage/prepare   (validasi + ringkasan, tanpa draft/jadwal)
@@ -69,6 +70,8 @@ import { createAutoExpire, resolveDownloadTtlMs } from "./auto-expire.mjs";
 import { paginateJobsList } from "./jobs-pagination.mjs";
 import { runChat } from "./chat.mjs";
 import { defaultUsagePath, ensureUsageStarted, recordGeminiUsage, summarizeGeminiUsage } from "./gemini-usage.mjs";
+import { defaultMetaPath, ensureMeta, setBillingStatus } from "./gemini-meta.mjs";
+import { maybeRefreshPricing } from "./gemini-pricing.mjs";
 import { bearerToken, isMcpAuthorized, loadMcpToken } from "./mcp-auth.mjs";
 import { createManyPageClient, loadBrankasConfig } from "./manypage.mjs";
 import { createManyPageService } from "./manypage-service.mjs";
@@ -88,7 +91,7 @@ import {
   originRefForYoutube,
   parseYoutubeId,
 } from "./streaming.mjs";
-import { handleAutomation, isAutomationPath, loadAutomationKey, serveMedia } from "./automation-http.mjs";
+import { handleAutomation, isAutomationPath, isAuthorized, loadAutomationKey, serveMedia } from "./automation-http.mjs";
 import { listChannelVideos } from "./automation-youtube.mjs";
 
 const PORT = Number(process.env.URUS_KLIP_PORT || 3891);
@@ -105,8 +108,15 @@ const AUTOMATION_DIR = process.env.URUS_KLIP_AUTOMATION_DIR || path.join(ROOT_DI
 const AUTOMATION_ENV_PATH = path.join(ROOT_DIR, "secrets", "automation.env");
 const MCP_ENV_PATH = path.join(ROOT_DIR, "secrets", "mcp.env");
 const GEMINI_USAGE_PATH = defaultUsagePath(ROOT_DIR);
+const GEMINI_META_PATH = defaultMetaPath(ROOT_DIR);
 process.env.URUS_KLIP_GEMINI_USAGE_PATH = GEMINI_USAGE_PATH;
+process.env.URUS_KLIP_GEMINI_META_PATH = GEMINI_META_PATH;
 ensureUsageStarted(GEMINI_USAGE_PATH);
+ensureMeta(GEMINI_META_PATH);
+maybeRefreshPricing(GEMINI_META_PATH).catch(() => {});
+setInterval(() => {
+  maybeRefreshPricing(GEMINI_META_PATH).catch(() => {});
+}, 6 * 60 * 60 * 1000).unref();
 const MUSIC_DIR = path.join(ROOT_DIR, "worker", "music");
 const MUSIC_INDEX_PATH = path.join(MUSIC_DIR, "index.json");
 const MUSIC_DEFAULTS_PATH = path.join(MUSIC_DIR, "music-defaults.json");
@@ -1685,7 +1695,7 @@ const MCP_TOOLS = [
   },
   {
     name: "urus_klip_gemini_usage",
-    description: "Pemakaian token Gemini API yang tercatat (chat, analisis, auto-posting) plus biaya perkiraan. Read-only, tanpa API key.",
+    description: "Pemakaian token Gemini API yang tercatat (chat, analisis, auto-posting), status gratis/berbayar, dan biaya. Read-only, tanpa API key.",
     inputSchema: { type: "object", properties: {} },
   },
 ];
@@ -1822,7 +1832,7 @@ async function handleMcpCall(body) {
       } else if (toolName === "urus_klip_automation_status") {
         out = automation.summary();
       } else if (toolName === "urus_klip_gemini_usage") {
-        out = summarizeGeminiUsage(GEMINI_USAGE_PATH);
+        out = summarizeGeminiUsage(GEMINI_USAGE_PATH, Date.now(), GEMINI_META_PATH);
       } else {
         throw new Error(`Tool tidak dikenal: ${toolName}`);
       }
@@ -2267,7 +2277,7 @@ const server = http.createServer(async (req, res) => {
                   errors: (s.errors || []).slice(0, 5),
                 };
               })(),
-              geminiUsage: summarizeGeminiUsage(GEMINI_USAGE_PATH),
+              geminiUsage: summarizeGeminiUsage(GEMINI_USAGE_PATH, Date.now(), GEMINI_META_PATH),
             },
           },
           onUsage: (data, model) => recordGeminiUsage(GEMINI_USAGE_PATH, data, { source: "chat", model }),
@@ -2279,7 +2289,28 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && pathname === "/api/gemini-usage") {
-      return sendJson(res, 200, summarizeGeminiUsage(GEMINI_USAGE_PATH));
+      maybeRefreshPricing(GEMINI_META_PATH).catch(() => {});
+      return sendJson(res, 200, summarizeGeminiUsage(GEMINI_USAGE_PATH, Date.now(), GEMINI_META_PATH));
+    }
+
+    if (pathname === "/api/gemini-billing") {
+      const key = loadAutomationKey({ envPath: AUTOMATION_ENV_PATH });
+      if (!isAuthorized(req.headers["x-urus-klip-automation-key"], key)) {
+        return sendJson(res, 401, { ok: false, error: "Tidak diizinkan." });
+      }
+      if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "Metode tidak diizinkan." });
+      try {
+        const body = await readJsonBody(req, 8 * 1024);
+        if (body?.confirmed !== true) {
+          return sendJson(res, 400, { ok: false, error: "Aksi ini memerlukan konfirmasi pengguna (confirmed: true)." });
+        }
+        setBillingStatus(GEMINI_META_PATH, String(body.status || ""), {
+          note: typeof body.note === "string" ? body.note : undefined,
+        });
+        return sendJson(res, 200, { ok: true, ...summarizeGeminiUsage(GEMINI_USAGE_PATH, Date.now(), GEMINI_META_PATH) });
+      } catch (err) {
+        return sendJson(res, err.status || 400, { ok: false, error: err.message || "Status Gemini gagal diubah." });
+      }
     }
 
     if (req.method === "POST" && pathname === "/api/streaming/ensure") {

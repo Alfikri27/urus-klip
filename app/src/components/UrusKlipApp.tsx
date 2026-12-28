@@ -41,6 +41,7 @@ import { CookiesPanel } from "./CookiesPanel";
 import { StoragePanel } from "./StoragePanel";
 import { DownloadCountdown } from "./DownloadCountdown";
 import { ChatPanel } from "./ChatPanel";
+import { GeminiUsageStrip } from "./GeminiUsageStrip";
 import { ManyPagePanel } from "./ManyPagePanel";
 import { AutomationPanel } from "./AutomationPanel";
 import { planChatActions, type ChatAction, type ManyPagePrefill } from "@/lib/chat";
@@ -83,6 +84,7 @@ import {
   zipUrlFor,
 } from "@/lib/api";
 import { streamingCaptionHoldReason } from "@/lib/handoff-caption";
+import { notifyGeminiUsageChanged } from "@/lib/gemini-cost";
 import {
   BUILT_IN_NICHE_IDS,
   DEFAULT_DELETE_SOURCE_AFTER,
@@ -473,6 +475,7 @@ export function UrusKlipApp() {
           setRendering(false);
           refreshHistory();
           refreshStorage();
+          notifyGeminiUsageChanged();
           if (j.status === "error") setError(j.error || "Proses gagal.");
         }
       } catch {}
@@ -1638,6 +1641,9 @@ export function UrusKlipApp() {
       </div>
 
       <div className={section === "klip" ? "" : "hidden"}>
+      <div className="mt-4">
+        <GeminiUsageStrip testId="klip-gemini-usage" requestConfirm={setConfirm} />
+      </div>
       {/* Hero */}
       <section className="mt-5 px-1">
         <div className="inline-flex items-center gap-1.5 rounded-full bg-[#F5ECE3] px-3 py-1 text-xs font-semibold text-[#6D4C41] dark:bg-[#3E2723] dark:text-[#D7B48C]">
@@ -2855,6 +2861,9 @@ export function UrusKlipApp() {
                   {hasGeminiKey ? "Terpasang" : "Belum terpasang"}
                 </span>
               </div>
+              <div className="mt-3">
+                <GeminiUsageStrip testId="settings-gemini-usage" requestConfirm={setConfirm} />
+              </div>
               <p className="mt-1.5 text-xs text-[#6D4C41] dark:text-[#D7B48C]">
                 API Key disimpan aman di server worker dan tidak pernah ditampilkan kembali di browser.
               </p>
@@ -3002,7 +3011,7 @@ export function UrusKlipApp() {
       )}
 
       <CookiesPanel open={cookiesOpen} onClose={() => setCookiesOpen(false)} status={cookies} onStatusChange={setCookies} requestConfirm={setConfirm} />
-      <ChatPanel buildState={buildChatState} onActions={handleChatActions} />
+      <ChatPanel buildState={buildChatState} onActions={handleChatActions} requestConfirm={setConfirm} />
       <ConfirmModal config={confirm} onClose={() => setConfirm(null)} />
     </div>
   );

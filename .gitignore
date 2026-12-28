@@ -8,6 +8,9 @@ worker/automation/
 worker/gemini-usage.json
 worker/gemini-usage.json.lock
 worker/gemini-usage.json.*.tmp
+worker/gemini-meta.json
+worker/gemini-meta.json.lock
+worker/gemini-meta.json.*.tmp
 worker/manypage-drafts.json
 worker/streaming-map.json
 worker/streaming-map.json.*.tmp

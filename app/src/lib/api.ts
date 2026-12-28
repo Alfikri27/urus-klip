@@ -371,6 +371,10 @@ export async function fetchGeminiUsage(): Promise<import("./gemini-cost").Gemini
   return parseJson(res);
 }
 
+export async function saveGeminiBilling(status: import("./gemini-cost").GeminiBillingStatus): Promise<import("./gemini-cost").GeminiUsage> {
+  return ownerCall("gemini-billing", "POST", { status, confirmed: true });
+}
+
 async function ownerCall<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   const res = await fetch(`/api/owner/${path}`, {
     method,

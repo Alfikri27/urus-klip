@@ -2,8 +2,8 @@
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { CheckCircle2, Cookie, Scissors, Settings2, UploadCloud, XCircle, Youtube } from "lucide-react";
-import { ensureStreamingLink, fetchGeminiUsage } from "@/lib/api";
-import { costUnknown, formatCount, formatIdr, type GeminiUsage } from "@/lib/gemini-cost";
+import { ensureStreamingLink } from "@/lib/api";
+import { GeminiUsageStrip } from "../GeminiUsageStrip";
 import {
   deleteAllPotongJobs,
   deletePotongJob,
@@ -83,7 +83,6 @@ export const PotongSection = forwardRef<
   const [deadlineAt, setDeadlineAt] = useState<number | null>(null);
   const [removedNotice, setRemovedNotice] = useState<"expired" | "delivered" | null>(null);
   const [notice, setNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
-  const [usage, setUsage] = useState<GeminiUsage | null>(null);
   const [schedulingIndex, setSchedulingIndex] = useState<number | null>(null);
   const [streamingLink, setStreamingLink] = useState<string | null>(null);
   const [streamingNote, setStreamingNote] = useState<string | null>(null);
@@ -161,24 +160,6 @@ export const PotongSection = forwardRef<
       cancelled = true;
     };
   }, [activeJob?.id, activeJob?.status]);
-
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const next = await fetchGeminiUsage();
-        if (active && next.tokens) setUsage(next);
-      } catch {
-        if (active) setUsage(null);
-      }
-    };
-    void load();
-    const timer = setInterval(() => void load(), 20000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, []);
 
   useEffect(() => {
     setSelectedParts([]);
@@ -413,23 +394,9 @@ export const PotongSection = forwardRef<
     applyChatActions: (actions) => applyChatActionsRef.current(actions),
   }));
 
-  const usageCost = !usage ? "" : costUnknown(usage) ? "harga belum diketahui" : `${formatIdr(usage.costIdr)} perkiraan`;
-
   return (
     <div className="mt-5 space-y-5" data-testid="potong-section">
-      <section className="rounded-2xl border border-[#EADAC9] bg-white px-4 py-3 dark:border-[#3E2723] dark:bg-[#241713]" data-testid="potong-gemini-usage">
-        <p className="text-xs font-semibold leading-snug">
-          {usage ? (
-            <>
-              Token Gemini terpakai {formatCount(usage.tokens.total)}
-              <span className="font-normal text-[#6D4C41] dark:text-[#D7B48C]"> · biaya {usageCost}</span>
-            </>
-          ) : (
-            "Catatan token Gemini belum tersedia."
-          )}
-        </p>
-        <p className="mt-0.5 text-[11px] text-[#6D4C41] dark:text-[#D7B48C]">Angka dari pencatat Urus Clip. Sisa kredit tidak ditampilkan.</p>
-      </section>
+      <GeminiUsageStrip testId="potong-gemini-usage" requestConfirm={requestConfirm} />
 
       <section className="rounded-3xl border border-[#D7B48C]/60 bg-gradient-to-br from-[#F5ECE3] via-[#FBF8F4] to-[#F1E2D2] p-5 dark:border-[#453128] dark:from-[#2B1D17] dark:via-[#221612] dark:to-[#1B120E]">
         <div className="inline-flex items-center gap-1.5 rounded-full bg-[#3E2723] px-3 py-1 text-[11px] font-bold text-white dark:bg-[#A66E43]">
