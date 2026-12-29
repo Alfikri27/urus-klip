@@ -31,7 +31,7 @@ export function isAutomationPath(pathname) {
 const WATCH_BODY_MAX = 1024 * 1024;
 
 /** Kembalikan { status, body }. Autentikasi diperiksa sebelum body dibaca. */
-export async function handleAutomation({ req, pathname, automation, watch, key, readJsonBody }) {
+export async function handleAutomation({ req, pathname, automation, watch, clipSettings, key, readJsonBody }) {
   if (!isAuthorized(req.headers[KEY_HEADER], key)) {
     return { status: 401, body: { ok: false, error: "Tidak diizinkan." } };
   }
@@ -69,6 +69,15 @@ export async function handleAutomation({ req, pathname, automation, watch, key, 
       await confirmedBody();
       automation.deleteRule(m[1]);
       return ok();
+    }
+
+    // Pengaturan klip default bersama bot Telegram (dibaca/ditulis web lewat proxy pemilik).
+    if (route === "clip-settings" && clipSettings) {
+      if (method === "GET") return ok(clipSettings.read());
+      if (method === "POST") {
+        const body = await confirmedBody();
+        return ok(clipSettings.save(body.settings));
+      }
     }
 
     if (route === "watch" || route.startsWith("watch/")) {

@@ -15,6 +15,7 @@ worker/manypage-drafts.json
 worker/streaming-map.json
 worker/streaming-map.json.*.tmp
 worker/potong-media/
+worker/telegram-clip/
 worker/*.log
 publik/*.log
 publik/*.txt

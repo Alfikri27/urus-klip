@@ -1,0 +1,584 @@
+/**
+ * Urus Klip — integrasi bot Telegram: link -> klip -> pilih akun -> posting/jadwal ManyPage.
+ *
+ * Aturan keamanan data (sama seperti auto-posting):
+ * - Status klip disimpan SEBELUM memanggil create_draft / schedule_post.
+ * - Hasil tidak pasti => "needs_check" dan TIDAK PERNAH diulang otomatis.
+ * - File klip hanya dihapus setelah ManyPage menyimpan dan menjadwalkannya.
+ * - Mode dry-run tidak memanggil satu pun tool tulis ManyPage.
+ */
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DEFAULT_TIMEZONE, findDraftId, normalizeChannels } from "./manypage.mjs";
+import { isDefiniteRejection, scrubAutomationText } from "./automation-service.mjs";
+import { nextIntervalSlot, formatWibSlot } from "./channel-watch.mjs";
+import { clipTitleLine, composeClipCaption, isValidStreamingLink, parseYoutubeId } from "./streaming.mjs";
+import { OPTION_SPEC, applyPatch } from "./telegram-clip-settings.mjs";
+
+export const SECRET_HEADER = "x-urus-clip-bot-secret";
+export const NOW_LEAD_MS = 5 * 60_000;
+export const NOW_GAP_MS = 2 * 60_000;
+export const AUTO_INTERVAL_MIN = 60;
+const KEEP_UNPOSTED_MS = 3 * 24 * 60 * 60_000;
+const MAX_JOBS = 50;
+const MAX_ACTIVE_JOBS = 5;
+const MEDIA_RE = /^[a-f0-9]{32}\.mp4$/;
+const JOB_ID_RE = /^tg-[a-f0-9]{12}$/;
+const DRIVE_HOSTS = new Set(["drive.google.com", "www.drive.google.com", "docs.google.com", "drive.usercontent.google.com"]);
+const YOUTUBE_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"]);
+const DONE_STATES = ["scheduled", "needs_check"];
+
+function fail(message, status = 400) {
+  return Object.assign(new Error(message), { status });
+}
+
+/** Hanya YouTube dan Google Drive (sumber yang didukung Urus Klip). */
+export function classifySource(raw) {
+  let url;
+  try {
+    url = new URL(String(raw || "").trim());
+  } catch {
+    throw fail("Link tidak valid. Kirim link video YouTube atau Google Drive.");
+  }
+  const host = url.hostname.toLowerCase();
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password) throw fail("Link tidak valid.");
+  if (YOUTUBE_HOSTS.has(host) && parseYoutubeId(url.href)) return { type: "youtube", url: url.href };
+  if (DRIVE_HOSTS.has(host)) return { type: "gdrive", url: url.href };
+  throw fail("Link belum didukung. Kirim link video YouTube atau Google Drive.");
+}
+
+/**
+ * deps:
+ *   produce({ url, sourceType, settings, onProgress(stage, percent) })
+ *       -> { jobId, videoTitle, streamingLink, clips: [{ clipId, title, excerpt, filePath }] }
+ *   caption({ videoTitle, clipTitle, excerpt }) -> judul singkat (Gemini)
+ *   client.callTool(name, args)  (ManyPage)
+ *   occupiedSlots(channelId), intervalFor(channelId)  -> slot jadwal yang sudah ada
+ */
+export function createTelegramClip({
+  dir,
+  publicBase,
+  settingsStore,
+  produce,
+  caption,
+  client,
+  verifyStreaming = null,
+  occupiedSlots = () => [],
+  intervalFor = () => AUTO_INTERVAL_MIN,
+  removeClipFiles = null,
+  geminiSummary = () => null,
+  dryRun = false,
+  now = () => Date.now(),
+}) {
+  const statePath = path.join(dir, "jobs.json");
+  const mediaDir = path.join(dir, "media");
+  const tasks = new Set();
+  let queue = Promise.resolve();
+  let jobs = [];
+  let loadError = null;
+
+  // State rusak tidak diam-diam direset: pencegah posting ganda bergantung padanya.
+  if (fs.existsSync(statePath)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(statePath, "utf-8"));
+      if (!Array.isArray(data.jobs)) throw new Error("struktur tidak dikenali");
+      jobs = data.jobs;
+    } catch (err) {
+      loadError = `Catatan job bot rusak (${err.message}). Integrasi dihentikan sampai diperbaiki.`;
+    }
+  }
+
+  const iso = () => new Date(now()).toISOString();
+
+  function assertLoaded() {
+    if (loadError) throw fail(loadError, 500);
+  }
+
+  function save() {
+    assertLoaded();
+    if (jobs.length > MAX_JOBS) {
+      const drop = jobs.slice(0, jobs.length - MAX_JOBS).filter((j) => !["queued", "running"].includes(j.status) && j.posting?.status !== "running");
+      for (const job of drop) dropMedia(job);
+      jobs = jobs.filter((j) => !drop.includes(j));
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = `${statePath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ jobs }, null, 2), "utf-8");
+    fs.renameSync(tmp, statePath);
+  }
+
+  function removeMedia(clip) {
+    if (!clip.mediaName || !MEDIA_RE.test(clip.mediaName)) return;
+    try {
+      fs.rmSync(path.join(mediaDir, clip.mediaName), { force: true });
+      clip.mediaName = null;
+    } catch {
+      // terkunci: dicoba lagi oleh cleanup
+    }
+  }
+
+  const dropMedia = (job) => (job.clips || []).forEach(removeMedia);
+
+  function background(task) {
+    const p = task.catch((err) => console.error("[telegram-clip]", scrubAutomationText(err?.message))).finally(() => tasks.delete(p));
+    tasks.add(p);
+  }
+
+  function requireJob(id) {
+    assertLoaded();
+    const job = JOB_ID_RE.test(String(id)) && jobs.find((j) => j.id === id);
+    if (!job) throw fail("Job tidak ditemukan. Kirim link lagi.", 404);
+    return job;
+  }
+
+  // ---------- Hasil per akun ----------
+
+  function summarizeAccounts(posting, clips) {
+    return posting.channels.map((channel) => {
+      const row = { id: channel.id, name: channel.name, platform: channel.platform, scheduled: 0, failed: 0, needsCheck: 0, times: [], error: channel.error || null };
+      for (const clip of clips) {
+        const result = clip.results?.[channel.id];
+        if (!result) continue;
+        if (result.status === "scheduled" || result.status === "dry_run") {
+          row.scheduled += 1;
+          row.times.push(result.postTime);
+        } else if (result.status === "needs_check") row.needsCheck += 1;
+        else row.failed += 1;
+        if (result.error) row.error = result.error;
+      }
+      if (channel.error) row.failed = clips.length;
+      row.ok = row.failed === 0 && row.needsCheck === 0 && row.scheduled > 0;
+      return row;
+    });
+  }
+
+  function publicJob(job) {
+    return {
+      id: job.id,
+      status: job.status,
+      stage: job.stage,
+      percent: job.percent,
+      videoTitle: job.videoTitle || "",
+      streamingLink: job.streamingLink || null,
+      error: job.error || null,
+      clips: (job.clips || []).map((c) => ({ id: c.clipId, title: c.title, caption: c.caption, status: c.status })),
+      posting: job.posting
+        ? {
+            status: job.posting.status,
+            mode: job.posting.mode,
+            dryRun: job.posting.dryRun,
+            done: job.posting.done,
+            total: job.posting.total,
+            error: job.posting.error || null,
+            accounts: summarizeAccounts(job.posting, job.clips || []),
+          }
+        : null,
+    };
+  }
+
+  // Sisa restart: proses yang terputus tidak diulang diam-diam.
+  (function recover() {
+    if (loadError) return;
+    let changed = false;
+    for (const job of jobs) {
+      if (["queued", "running"].includes(job.status)) {
+        job.status = "error";
+        job.stage = "Terputus";
+        job.error = "Worker Urus Klip dimulai ulang saat memproses. Kirim link lagi.";
+        changed = true;
+      }
+      // Belum sempat menyentuh ManyPage: cukup dibuang.
+      if (job.posting?.status === "starting") {
+        job.posting = null;
+        changed = true;
+      }
+      if (job.posting?.status === "running") {
+        for (const clip of job.clips) {
+          if (clip.status !== "drafting" && clip.status !== "scheduling") continue;
+          clip.status = "needs_check";
+          for (const channel of job.posting.channels) {
+            if (channel.error) continue;
+            clip.results = { ...clip.results, [channel.id]: { status: "needs_check", error: "Proses terputus saat menghubungi ManyPage. Cek di ManyPage." } };
+          }
+        }
+        job.posting.status = "done";
+        job.posting.error = "Worker dimulai ulang saat posting. Sebagian mungkin belum terjadwal; cek hasil per akun.";
+        changed = true;
+      }
+    }
+    if (changed) save();
+  })();
+
+  // ---------- Pengaturan ----------
+
+  function getSettings() {
+    return { ...settingsStore.read(), options: OPTION_SPEC, gemini: geminiSummary() };
+  }
+
+  function saveSettings(patch) {
+    settingsStore.save(patch);
+    return getSettings();
+  }
+
+  // ---------- Membuat klip ----------
+
+  async function run(job) {
+    if (job.status === "cancelled") return;
+    job.status = "running";
+    job.stage = "Mengunduh video";
+    job.percent = 1;
+    save();
+    try {
+      const out = await produce({
+        url: job.url,
+        sourceType: job.sourceType,
+        settings: job.settings,
+        onProgress: (stage, percent) => {
+          job.stage = stage;
+          job.percent = Math.max(job.percent, Math.min(94, Math.round(percent)));
+        },
+      });
+      if (job.status === "cancelled") return;
+      if (!out?.clips?.length) throw new Error("Tidak ada klip yang dihasilkan dari video ini.");
+      if (!isValidStreamingLink(out.streamingLink)) throw new Error("Versi lengkap belum tersimpan di Urus Streaming.");
+      job.sourceJobId = out.jobId;
+      job.videoTitle = String(out.videoTitle || "").slice(0, 200);
+      job.streamingLink = out.streamingLink;
+      job.stage = "Membuat caption";
+      job.percent = 95;
+      fs.mkdirSync(mediaDir, { recursive: true });
+      job.clips = out.clips.map((c) => {
+        const mediaName = `${crypto.randomBytes(16).toString("hex")}.mp4`;
+        fs.copyFileSync(c.filePath, path.join(mediaDir, mediaName));
+        const title = String(c.title || "Klip Urus Klip").replace(/\*/g, "").trim().slice(0, 140) || "Klip Urus Klip";
+        return { clipId: c.clipId, title, excerpt: String(c.excerpt || "").slice(0, 1500), mediaName, status: "ready", caption: null, draftId: null, results: {} };
+      });
+      save();
+      for (const [i, clip] of job.clips.entries()) {
+        // Judul part berurutan dipertahankan supaya "Part N" tidak hilang.
+        const short = job.settings.mode === "potong" || !job.settings.judulAI
+          ? clip.title
+          : await caption({ videoTitle: job.videoTitle, clipTitle: clip.title, excerpt: clip.excerpt }).catch(() => clip.title);
+        clip.title = clipTitleLine(short, clip.title);
+        clip.caption = composeClipCaption(job.streamingLink, clip.title);
+        job.percent = 95 + Math.floor(((i + 1) / job.clips.length) * 4);
+      }
+      if (job.status === "cancelled") {
+        dropMedia(job);
+        return;
+      }
+      job.status = "done";
+      job.stage = "Klip siap";
+      job.percent = 100;
+    } catch (err) {
+      if (job.status !== "cancelled") {
+        job.status = "error";
+        job.stage = "Gagal";
+        job.error = scrubAutomationText(err.message || "Proses klip gagal.");
+        dropMedia(job);
+      }
+    } finally {
+      save();
+    }
+  }
+
+  function startJob({ url, settings, requestId } = {}) {
+    assertLoaded();
+    const ref = String(requestId || "").slice(0, 80);
+    const same = ref && jobs.find((j) => j.requestId === ref && j.status !== "error" && j.status !== "cancelled");
+    if (same) return publicJob(same);
+    const source = classifySource(url);
+    // Pengaturan yang dipakai menjadi default berikutnya.
+    const used = settingsStore.save(applyPatch(settingsStore.read().settings, settings)).settings;
+    if (jobs.filter((j) => ["queued", "running"].includes(j.status)).length >= MAX_ACTIVE_JOBS) {
+      throw fail("Antrean klip penuh. Tunggu yang sedang berjalan selesai dulu.", 429);
+    }
+    const job = {
+      id: `tg-${crypto.randomBytes(6).toString("hex")}`,
+      requestId: ref,
+      url: source.url,
+      sourceType: source.type,
+      settings: used,
+      status: "queued",
+      stage: "Menunggu antrean",
+      percent: 0,
+      videoTitle: "",
+      streamingLink: null,
+      clips: [],
+      posting: null,
+      error: null,
+      createdAt: iso(),
+    };
+    jobs.push(job);
+    save();
+    const view = publicJob(job);
+    // Satu pekerjaan berat sekaligus: CPU Box juga melayani pekerjaan lain.
+    queue = queue.then(() => run(job)).catch(() => {});
+    background(queue);
+    return view;
+  }
+
+  const getJob = (id) => publicJob(requireJob(id));
+
+  function cancel(id) {
+    const job = requireJob(id);
+    if (job.posting?.status === "running") throw fail("Posting sedang berjalan, tidak bisa dibatalkan.", 409);
+    job.status = "cancelled";
+    job.stage = "Dibatalkan";
+    dropMedia(job);
+    save();
+    return publicJob(job);
+  }
+
+  // ---------- Akun & posting ----------
+
+  async function allChannels() {
+    const all = [];
+    for (let page = 1; page <= 5; page++) {
+      const res = normalizeChannels(await client.callTool("manypage_list_channels", { page, limit: 100 }));
+      all.push(...res.channels);
+      if (res.channels.length < 100) break;
+    }
+    return all;
+  }
+
+  async function accounts() {
+    return (await allChannels()).filter((c) => c.isConnected).map((c) => ({ id: c.id, name: c.name, platform: c.platformType }));
+  }
+
+  function takenSlots(channelIds) {
+    const taken = new Set();
+    for (const id of channelIds) for (const t of occupiedSlots(id) || []) taken.add(t);
+    for (const job of jobs) {
+      for (const clip of job.clips || []) {
+        for (const id of channelIds) {
+          const r = clip.results?.[id];
+          if (r?.postTime && ["scheduled", "needs_check"].includes(r.status)) taken.add(r.postTime);
+        }
+      }
+    }
+    return taken;
+  }
+
+  function slotFor(mode, index, channelIds, planned) {
+    if (mode === "now") {
+      const at = Math.ceil((now() + NOW_LEAD_MS) / 60_000) * 60_000 + index * NOW_GAP_MS;
+      return formatWibSlot(at);
+    }
+    const taken = takenSlots(channelIds);
+    for (const t of planned) taken.add(t);
+    const interval = Math.max(15, ...channelIds.map((id) => Number(intervalFor(id)) || AUTO_INTERVAL_MIN));
+    return nextIntervalSlot(taken, Math.min(1440, interval), now());
+  }
+
+  const mark = (clip, channelIds, result) => {
+    for (const id of channelIds) clip.results = { ...clip.results, [id]: { ...result } };
+  };
+
+  /** Satu draft per klip, satu jadwal untuk semua akun terpilih. */
+  async function publishClip(job, clip, channelIds, postTime) {
+    const test = job.posting.dryRun;
+    if (!clip.mediaName || !fs.existsSync(path.join(mediaDir, clip.mediaName))) {
+      throw new Error("File klip sudah dibersihkan. Kirim link lagi.");
+    }
+    if (typeof verifyStreaming === "function" && !test && !(await verifyStreaming(job.streamingLink))) {
+      throw new Error("Link versi lengkap belum bisa diverifikasi. Posting ditahan.");
+    }
+    if (test) {
+      clip.status = "dry_run";
+      mark(clip, channelIds, { status: "dry_run", postTime });
+      return;
+    }
+    const videoUrl = `${publicBase}/media/telegram/${clip.mediaName}`;
+    if (!clip.draftId) {
+      const checked = await client.callTool("manypage_validate_post", { postType: "video", title: clip.title, caption: clip.caption, video: videoUrl });
+      const v = checked?.data ?? checked;
+      if (v?.isValid !== true) throw new Error(`Validasi ManyPage gagal: ${(v?.errors || []).join("; ") || "payload tidak valid"}`);
+      clip.status = "drafting";
+      save();
+      let res;
+      try {
+        res = await client.callTool("manypage_create_draft", {
+          postType: "video",
+          title: clip.title,
+          caption: clip.caption,
+          imageUrl: videoUrl,
+          mimeType: "video/mp4",
+          fileName: clip.mediaName,
+        });
+      } catch (err) {
+        if (isDefiniteRejection(err)) clip.status = "ready";
+        else err.uncertain = true;
+        throw err;
+      }
+      const draftId = findDraftId(res);
+      if (!draftId) throw Object.assign(new Error("ManyPage tidak mengembalikan draftId."), { uncertain: true });
+      clip.draftId = draftId;
+      clip.status = "drafted";
+      save();
+    }
+    const args = { draftId: clip.draftId, channelIds, postTime, timezone: DEFAULT_TIMEZONE };
+    await client.callTool("manypage_prepare_schedule", args); // gagal di sini = belum ada jadwal
+    clip.status = "scheduling";
+    save();
+    try {
+      await client.callTool("manypage_schedule_post", args);
+    } catch (err) {
+      if (isDefiniteRejection(err)) clip.status = "drafted";
+      else err.uncertain = true;
+      throw err;
+    }
+    clip.status = "scheduled";
+    mark(clip, channelIds, { status: "scheduled", postTime });
+    save();
+    // ManyPage sudah menyimpan salinannya: file lokal dihapus.
+    try {
+      removeClipFiles?.({ jobId: job.sourceJobId, clipId: clip.clipId, mediaPath: path.join(mediaDir, clip.mediaName) });
+    } catch {
+      // abaikan
+    }
+    removeMedia(clip);
+  }
+
+  async function runPosting(job, pending) {
+    const channelIds = job.posting.channels.filter((c) => !c.error).map((c) => c.id);
+    const planned = [];
+    try {
+      for (const [index, clip] of pending.entries()) {
+        try {
+          const postTime = slotFor(job.posting.mode, index, channelIds, planned);
+          planned.push(postTime);
+          await publishClip(job, clip, channelIds, postTime);
+        } catch (err) {
+          const message = scrubAutomationText(err.message || "Gagal dijadwalkan.");
+          if (err.uncertain) {
+            clip.status = "needs_check";
+            mark(clip, channelIds, { status: "needs_check", error: `Cek di ManyPage (tidak diulang otomatis): ${message}` });
+          } else {
+            mark(clip, channelIds, { status: "failed", error: message });
+          }
+        }
+        job.posting.done = index + 1;
+        save();
+      }
+    } finally {
+      job.posting.status = "done";
+      save();
+    }
+  }
+
+  async function post(id, { channelIds, mode, confirmed, dryRun: requestDry } = {}) {
+    const job = requireJob(id);
+    if (confirmed !== true) throw fail("Aksi ini memerlukan konfirmasi pengguna (confirmed: true).");
+    if (!["now", "auto"].includes(mode)) throw fail("Pilih posting sekarang atau jadwalkan otomatis.");
+    if (job.status !== "done") throw fail("Klip belum siap diposting.", 409);
+    if (job.posting?.status === "running" || job.posting?.status === "starting") return publicJob(job);
+    const wanted = Array.isArray(channelIds) ? [...new Set(channelIds.map(String))] : [];
+    if (!wanted.length) throw fail("Pilih minimal satu akun.");
+    const pending = job.clips.filter((c) => !DONE_STATES.includes(c.status));
+    if (!pending.length) throw fail("Semua klip di job ini sudah dijadwalkan.", 409);
+    const previous = job.posting;
+    // Kunci dulu supaya permintaan kedua yang datang selagi menunggu ManyPage tidak ikut jalan.
+    job.posting = { status: "starting", mode, dryRun: dryRun || requestDry === true, done: 0, total: pending.length, channels: [] };
+    let channels;
+    try {
+      const byId = new Map((await allChannels()).map((c) => [c.id, c]));
+      channels = wanted.map((cid) => {
+        const c = byId.get(cid);
+        if (!c) return { id: cid, name: cid, platform: "", error: "Akun tidak ditemukan di ManyPage." };
+        return { id: c.id, name: c.name, platform: c.platformType, ...(c.isConnected ? {} : { error: "Akun sedang tidak terhubung." }) };
+      });
+    } catch (err) {
+      job.posting = previous;
+      throw fail(`ManyPage belum bisa dihubungi: ${scrubAutomationText(err.message)}`, 502);
+    }
+    if (channels.every((c) => c.error)) {
+      job.posting = previous;
+      throw fail("Akun yang dipilih sedang tidak terhubung.", 409);
+    }
+    for (const clip of pending) clip.results = {};
+    job.posting.channels = channels;
+    job.posting.status = "running";
+    save();
+    const view = publicJob(job);
+    background(runPosting(job, pending));
+    return view;
+  }
+
+  // ---------- Pemeliharaan ----------
+
+  function cleanup() {
+    if (loadError) return;
+    let changed = false;
+    for (const job of jobs) {
+      if (["queued", "running"].includes(job.status) || job.posting?.status === "running") continue;
+      if (now() - Date.parse(job.createdAt) < KEEP_UNPOSTED_MS) continue;
+      if ((job.clips || []).some((c) => c.mediaName)) {
+        dropMedia(job);
+        changed = true;
+      }
+    }
+    if (changed) save();
+  }
+
+  function mediaPath(name) {
+    if (!MEDIA_RE.test(String(name))) return null;
+    const p = path.join(mediaDir, name);
+    return fs.existsSync(p) ? p : null;
+  }
+
+  /** Untuk MCP (read-only): tanpa link sumber, caption, atau nama file. */
+  function summary() {
+    const counts = {};
+    for (const j of jobs) counts[j.status] = (counts[j.status] || 0) + 1;
+    const { settings, updatedAt } = settingsStore.read();
+    return {
+      ok: !loadError,
+      error: loadError || undefined,
+      dryRun,
+      settings,
+      settingsUpdatedAt: updatedAt,
+      jobCounts: counts,
+      recentJobs: jobs.slice(-5).reverse().map((j) => ({ createdAt: j.createdAt, status: j.status, mode: j.settings?.mode, clips: (j.clips || []).length, posting: j.posting?.status || null })),
+    };
+  }
+
+  async function idle() {
+    while (tasks.size) await Promise.allSettled([...tasks]);
+  }
+
+  return { getSettings, saveSettings, startJob, getJob, cancel, accounts, post, cleanup, mediaPath, summary, idle };
+}
+
+export function loadBotSecret({ envPath, env = process.env, parse }) {
+  let file = {};
+  try {
+    if (envPath && fs.existsSync(envPath)) file = parse(fs.readFileSync(envPath, "utf-8"));
+  } catch {
+    // file rusak: fail closed
+  }
+  return String(env.URUS_CLIP_BOT_SECRET || file.URUS_CLIP_BOT_SECRET || "").trim();
+}
+
+/** Router /api/integration/telegram-clip/*. Autentikasi diperiksa sebelum body dibaca. */
+export async function handleTelegramClip({ req, pathname, service, secret, isAuthorized, readJsonBody }) {
+  if (!isAuthorized(req.headers[SECRET_HEADER], secret)) return { status: 401, body: { ok: false, error: "Tidak diizinkan." } };
+  const route = pathname.slice("/api/integration/telegram-clip/".length);
+  const method = req.method;
+  const body = () => readJsonBody(req, 64 * 1024);
+  const ok = (extra) => ({ status: 200, body: { ok: true, ...extra } });
+  try {
+    if (route === "settings" && method === "GET") return ok(service.getSettings());
+    if (route === "settings" && method === "POST") return ok(service.saveSettings((await body())?.settings));
+    if (route === "accounts" && method === "GET") return ok({ accounts: await service.accounts() });
+    if (route === "jobs" && method === "POST") return ok({ job: service.startJob(await body()) });
+    const m = route.match(/^jobs\/(tg-[a-f0-9]{12})(?:\/(post|cancel))?$/);
+    if (m && !m[2] && method === "GET") return ok({ job: service.getJob(m[1]) });
+    if (m && m[2] === "post" && method === "POST") return ok({ job: await service.post(m[1], await body()) });
+    if (m && m[2] === "cancel" && method === "POST") return ok({ job: service.cancel(m[1]) });
+    return { status: 404, body: { ok: false, error: "Endpoint tidak ditemukan." } };
+  } catch (err) {
+    return { status: err.status || 502, body: { ok: false, error: scrubAutomationText(err.message) || "Permintaan gagal." } };
+  }
+}

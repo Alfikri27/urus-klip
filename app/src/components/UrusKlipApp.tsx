@@ -120,6 +120,7 @@ import {
   statusLabel,
   writeDeleteSourceAfterPref,
 } from "@/lib/format";
+import { fetchSharedSettings, fromShared, saveSharedSettings } from "@/lib/server-settings";
 import {
   applyClipEditChange,
   applyGlobalRenderStyleToAllDrafts,
@@ -268,27 +269,41 @@ export function UrusKlipApp() {
   const resultRef = useRef<HTMLDivElement>(null);
   const [manyPageRequest, setManyPageRequest] = useState<ManyPagePrefill | null>(null);
 
+  const applyDefaultSettings = useCallback((s: AppSettings) => {
+    const nextClipStyle = pickClipSettings(s);
+    setSettings(s);
+    setSettingsDraft(s);
+    setRenderStyle(nextClipStyle);
+    setDrafts((prev) => syncGlobalRenderStyleToDrafts(prev, nextClipStyle));
+    setMusicNiches(normalizeMusicNiches(s.musicNiches));
+    setDuration(s.targetDuration);
+    setDownloadQuality(s.downloadQuality);
+    setMaxHighlights(s.maxHighlights);
+    setLanguage(s.language);
+  }, []);
+
   // Init: theme, settings, worker, cookies, history
   useEffect(() => {
     setDark(document.documentElement.classList.contains("dark"));
+    let local = DEFAULT_SETTINGS;
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (raw) {
-        const s = normalizeAppSettings(JSON.parse(raw) as Partial<AppSettings>);
-        const nextClipStyle = pickClipSettings(s);
-        setSettings(s);
-        setSettingsDraft(s);
-        setRenderStyle(nextClipStyle);
-        setDrafts((prev) => syncGlobalRenderStyleToDrafts(prev, nextClipStyle));
-        setMusicNiches(normalizeMusicNiches(s.musicNiches));
-        setDuration(s.targetDuration);
-        setDownloadQuality(s.downloadQuality);
-        setMaxHighlights(s.maxHighlights);
-        setLanguage(s.language);
+        local = normalizeAppSettings(JSON.parse(raw) as Partial<AppSettings>);
+        applyDefaultSettings(local);
       }
     } catch {}
     setDeleteSourceAfter(readDeleteSourceAfterPref());
-  }, []);
+    // Default yang diubah dari bot Telegram menyusul dari server.
+    void fetchSharedSettings().then((shared) => {
+      if (!shared) return;
+      const merged = normalizeAppSettings(fromShared(shared, local));
+      applyDefaultSettings(merged);
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+      } catch {}
+    });
+  }, [applyDefaultSettings]);
 
   const applyAiStatus = useCallback((st: AiSettingsStatus, forceToggleSync = false) => {
     setAiSettings(st);
@@ -1132,7 +1147,7 @@ export function UrusKlipApp() {
   const askSaveSettings = () => {
     setConfirm({
       title: "Simpan pengaturan default?",
-      message: "Pengaturan ini akan dipakai sebagai default untuk analisis dan klip berikutnya di perangkat ini.",
+      message: "Pengaturan ini akan dipakai sebagai default untuk analisis dan klip berikutnya, di web maupun di bot Telegram.",
       confirmLabel: "Ya, Simpan",
       tone: "primary",
       onConfirm: () => {
@@ -1152,6 +1167,9 @@ export function UrusKlipApp() {
         } catch {}
         setSettingsOpen(false);
         setNotice("Pengaturan default tersimpan.");
+        void saveSharedSettings(s).then((ok) => {
+          if (!ok) setNotice("Pengaturan tersimpan di perangkat ini, tetapi belum tersinkron ke bot Telegram.");
+        });
       },
     });
   };

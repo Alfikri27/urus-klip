@@ -633,6 +633,11 @@ export function createChannelWatch({
     return taken;
   }
 
+  /** Interval jadwal akun menurut daftar Auto-Clipper (dipakai juga oleh bot Telegram). */
+  function intervalFor(channelId) {
+    return state.lists.find((l) => l.channelId === channelId)?.intervalMin || DEFAULT_INTERVAL_MIN;
+  }
+
   function alreadyKnown(channelId, videoId) {
     if (state.items.some((i) => i.channelId === channelId && i.videoId === videoId && i.status !== "cancelled")) return true;
     const legacy = legacyKnownVideos(channelId) || [];
@@ -1327,6 +1332,8 @@ export function createChannelWatch({
   }
 
   return {
+    occupiedPostTimes: (channelId) => [...occupiedSlots(channelId)],
+    intervalFor,
     saveList,
     addSources,
     editSource,

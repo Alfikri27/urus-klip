@@ -71,10 +71,10 @@ import { createAutoExpire, resolveDownloadTtlMs } from "./auto-expire.mjs";
 import { paginateJobsList } from "./jobs-pagination.mjs";
 import { runChat } from "./chat.mjs";
 import { defaultUsagePath, ensureUsageStarted, recordGeminiUsage, summarizeGeminiUsage } from "./gemini-usage.mjs";
-import { defaultMetaPath, ensureMeta, setBillingStatus } from "./gemini-meta.mjs";
+import { defaultMetaPath, ensureMeta, readMeta, setBillingStatus } from "./gemini-meta.mjs";
 import { maybeRefreshPricing } from "./gemini-pricing.mjs";
 import { bearerToken, isMcpAuthorized, loadMcpToken } from "./mcp-auth.mjs";
-import { createManyPageClient, loadBrankasConfig } from "./manypage.mjs";
+import { createManyPageClient, loadBrankasConfig, parseEnvText } from "./manypage.mjs";
 import { createManyPageService } from "./manypage-service.mjs";
 import { createPotongMediaStore } from "./potong-media.mjs";
 import { removeScheduledClip, sameContent } from "./scheduled-cleanup.mjs";
@@ -100,6 +100,9 @@ import {
 } from "./streaming.mjs";
 import { handleAutomation, isAutomationPath, isAuthorized, loadAutomationKey, serveMedia } from "./automation-http.mjs";
 import { listChannelVideos } from "./automation-youtube.mjs";
+import { createSettingsStore } from "./telegram-clip-settings.mjs";
+import { createTelegramClip, handleTelegramClip, loadBotSecret } from "./telegram-clip.mjs";
+import { createClipProducer } from "./telegram-clip-produce.mjs";
 
 const PORT = Number(process.env.URUS_KLIP_PORT || 3891);
 const PUBLIC_BASE = process.env.URUS_KLIP_PUBLIC_BASE || "https://klip-api.sabaksentral.com";
@@ -138,6 +141,9 @@ const GEMINI_ENV_PATH = path.join(ROOT_DIR, "secrets", "gemini.env");
 const STREAMING_ENV_PATH = path.join(ROOT_DIR, "secrets", "streaming.env");
 const STREAMING_MAP_PATH = process.env.URUS_KLIP_STREAMING_MAP || path.join(ROOT_DIR, "worker", "streaming-map.json");
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+// Integrasi bot Telegram: folder data dan file secret bersama (di luar git).
+const TELEGRAM_CLIP_DIR = process.env.URUS_KLIP_TELEGRAM_DIR || path.join(ROOT_DIR, "worker", "telegram-clip");
+const BOT_SECRET_ENV_PATH = path.join(ROOT_DIR, ".env.local");
 const ALLOWED_GEMINI_MODELS = new Set([
   "gemini-3.5-flash-lite",
   "gemini-3.5-flash",
@@ -1365,7 +1371,7 @@ async function startAnalyzeJob(params, waitSync = false) {
       job.highlights = res.highlights || [];
       job.transcript = res.transcript || [];
       saveJob(job);
-      if (isYoutubeJob(job)) {
+      if (isYoutubeJob(job) && !params.deferStreaming) {
         ensureJobStreaming(job).catch((err) => {
           job.streamingStatus = "pending";
           job.streamingError = err.message || String(err);
@@ -1474,7 +1480,7 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
       job.progress = 100;
       job.stage = `Selesai merender ${newClips.length} klip!`;
       autoExpire.markRenderDone(job);
-      fillClipCaptions(job).catch(() => {});
+      if (!job.externalCaptions) fillClipCaptions(job).catch(() => {});
       return { job, newClips };
     })
     .catch((err) => {
@@ -1692,6 +1698,68 @@ function startChannelWatchLoop() {
   setInterval(run, 5 * 60_000).unref();
 }
 
+// --- Bot Telegram: link -> klip -> pilih akun -> posting ---
+const clipSettings = createSettingsStore(path.join(TELEGRAM_CLIP_DIR, "settings.json"));
+
+/** Versi lengkap ke Urus Streaming; YouTube memakai jalur lama, Google Drive diunggah dari file lokal. */
+async function ensureTelegramStreaming(job) {
+  if (isYoutubeJob(job)) return ensureJobStreaming(job);
+  const driveId = String(job.sourceUrl || "").match(/(?:\/d\/|[?&]id=)([A-Za-z0-9_-]{10,128})/)?.[1];
+  const key = driveId || crypto.createHash("sha1").update(String(job.sourceUrl || job.id)).digest("hex");
+  const saved = await streaming.ensureFullVideo({
+    originRef: `gd:${key}`.slice(0, 80),
+    filePath: job.sourcePath,
+    title: job.meta?.title || "Video Google Drive",
+    duration: job.meta?.duration || 0,
+  });
+  applyStreamingToJob(job, saved);
+  saveJob(job);
+  return saved;
+}
+
+/** Ringkasan token Gemini untuk ditampilkan di atas pesan bot. */
+function geminiHeadline() {
+  const u = summarizeGeminiUsage(GEMINI_USAGE_PATH, Date.now(), GEMINI_META_PATH);
+  const billing = readMeta(GEMINI_META_PATH).billing.status;
+  return {
+    tokens: Number(u.tokens?.total ?? u.tokens) || 0,
+    costUsd: u.estimateCostUsd || 0,
+    costIdr: u.estimateCostIdr || 0,
+    billing,
+  };
+}
+
+const telegramClip = createTelegramClip({
+  dir: TELEGRAM_CLIP_DIR,
+  publicBase: PUBLIC_BASE,
+  settingsStore: clipSettings,
+  produce: createClipProducer({
+    jobsDir: JOBS_DIR,
+    jobs,
+    saveJob,
+    newJobId: () => "klip-" + crypto.randomBytes(4).toString("hex"),
+    analyze: (params) => startAnalyzeJob({ ...params, deferStreaming: true }, true),
+    ensureStreaming: ensureTelegramStreaming,
+    buildClips: (job, ids) => buildDefaultClips(job, ids),
+    render: (jobId, clips, requestMusic) => startRenderJob(jobId, clips, true, true, requestMusic),
+  }),
+  caption: (input) =>
+    makeCaption({
+      ...input,
+      config: getGeminiConfigInternal(),
+      onUsage: (data, model) => recordGeminiUsage(GEMINI_USAGE_PATH, data, { source: "auto-clipper", model }),
+    }),
+  client: createManyPageClient({ getConfig: () => loadBrankasConfig({ envPath: BRANKAS_ENV_PATH }) }),
+  verifyStreaming: (link) => streaming.verifyLink(link),
+  occupiedSlots: (channelId) => [...automation.occupiedPostTimes(channelId), ...channelWatch.occupiedPostTimes(channelId)],
+  intervalFor: (channelId) => channelWatch.intervalFor(channelId),
+  removeClipFiles: ({ jobId, clipId, mediaPath }) =>
+    removeScheduledClip({ jobsDir: JOBS_DIR, jobs, saveJob, jobId, clipId, matches: (file) => sameContent(file, mediaPath) }),
+  geminiSummary: geminiHeadline,
+  dryRun: process.env.URUS_CLIP_TG_DRY_RUN === "1",
+});
+setInterval(() => telegramClip.cleanup(), 60 * 60_000).unref();
+
 // --- MCP JSON-RPC 2.0 ---
 const MCP_TOOLS = [
   {
@@ -1783,6 +1851,11 @@ const MCP_TOOLS = [
   {
     name: "urus_klip_automation_status",
     description: "Status auto-posting ManyPage: aturan, ringkasan riwayat, dan error terakhir (read-only, tanpa rahasia).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "urus_klip_telegram_clip",
+    description: "Integrasi bot Telegram: pengaturan klip default pemilik dan ringkasan job (read-only, tanpa rahasia).",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -1923,6 +1996,8 @@ async function handleMcpCall(body) {
         out = await manyPage.status();
       } else if (toolName === "urus_klip_automation_status") {
         out = automation.summary();
+      } else if (toolName === "urus_klip_telegram_clip") {
+        out = telegramClip.summary();
       } else if (toolName === "urus_klip_gemini_usage") {
         out = summarizeGeminiUsage(GEMINI_USAGE_PATH, Date.now(), GEMINI_META_PATH);
       } else {
@@ -1961,6 +2036,10 @@ const server = http.createServer(async (req, res) => {
   if (mediaMatch && (req.method === "GET" || req.method === "HEAD")) {
     return serveMedia(req, res, automation.mediaPath(mediaMatch[1]) || channelWatch.mediaPath(mediaMatch[1]));
   }
+  const telegramMediaMatch = pathname.match(/^\/media\/telegram\/([^/]+)$/);
+  if (telegramMediaMatch && (req.method === "GET" || req.method === "HEAD")) {
+    return serveMedia(req, res, telegramClip.mediaPath(telegramMediaMatch[1]));
+  }
   const potongMediaMatch = pathname.match(/^\/media\/potong\/([^/]+)$/);
   if (potongMediaMatch && (req.method === "GET" || req.method === "HEAD")) {
     return serveMedia(req, res, potongMedia.mediaPath(potongMediaMatch[1]));
@@ -1972,6 +2051,19 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    // Bot Telegram: wajib secret bersama
+    if (pathname.startsWith("/api/integration/telegram-clip/")) {
+      const r = await handleTelegramClip({
+        req,
+        pathname,
+        service: telegramClip,
+        secret: loadBotSecret({ envPath: BOT_SECRET_ENV_PATH, parse: parseEnvText }),
+        isAuthorized,
+        readJsonBody,
+      });
+      return sendJson(res, r.status, r.body);
+    }
+
     // Otomatisasi: hanya untuk pemilik (lewat server Next.js yang memegang kunci)
     if (isAutomationPath(pathname)) {
       const r = await handleAutomation({
@@ -1979,6 +2071,7 @@ const server = http.createServer(async (req, res) => {
         pathname,
         automation,
         watch: channelWatch,
+        clipSettings,
         key: loadAutomationKey({ envPath: AUTOMATION_ENV_PATH }),
         readJsonBody,
       });
