@@ -4,6 +4,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { parseEnvText } from "./manypage.mjs";
+import { handleBotAdmin } from "./telegram-bot.mjs";
 
 export const KEY_HEADER = "x-urus-klip-automation-key";
 
@@ -31,7 +32,7 @@ export function isAutomationPath(pathname) {
 const WATCH_BODY_MAX = 1024 * 1024;
 
 /** Kembalikan { status, body }. Autentikasi diperiksa sebelum body dibaca. */
-export async function handleAutomation({ req, pathname, automation, watch, clipSettings, key, readJsonBody }) {
+export async function handleAutomation({ req, pathname, automation, watch, clipSettings, bot, key, readJsonBody }) {
   if (!isAuthorized(req.headers[KEY_HEADER], key)) {
     return { status: 401, body: { ok: false, error: "Tidak diizinkan." } };
   }
@@ -78,6 +79,12 @@ export async function handleAutomation({ req, pathname, automation, watch, clipS
         const body = await confirmedBody();
         return ok(clipSettings.save(body.settings));
       }
+    }
+
+    // Panel "Hubungkan Bot Telegram" (token tidak pernah ikut di respons).
+    if (bot) {
+      const result = await handleBotAdmin({ method, route, bot, confirmedBody });
+      if (result) return ok(result);
     }
 
     if (route === "watch" || route.startsWith("watch/")) {

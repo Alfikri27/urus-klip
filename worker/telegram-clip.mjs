@@ -283,14 +283,15 @@ export function createTelegramClip({
     }
   }
 
-  function startJob({ url, settings, requestId } = {}) {
+  function startJob({ url, settings, requestId, simpanDefault = true } = {}) {
     assertLoaded();
     const ref = String(requestId || "").slice(0, 80);
     const same = ref && jobs.find((j) => j.requestId === ref && j.status !== "error" && j.status !== "cancelled");
     if (same) return publicJob(same);
     const source = classifySource(url);
-    // Pengaturan yang dipakai menjadi default berikutnya.
-    const used = settingsStore.save(applyPatch(settingsStore.read().settings, settings)).settings;
+    // Bawaan: pengaturan yang dipakai menjadi default berikutnya. Bot baru mengirim false (ubahan per job saja).
+    const merged = applyPatch(settingsStore.read().settings, settings);
+    const used = simpanDefault === false ? merged : settingsStore.save(merged).settings;
     if (jobs.filter((j) => ["queued", "running"].includes(j.status)).length >= MAX_ACTIVE_JOBS) {
       throw fail("Antrean klip penuh. Tunggu yang sedang berjalan selesai dulu.", 429);
     }
@@ -528,6 +529,12 @@ export function createTelegramClip({
     return fs.existsSync(p) ? p : null;
   }
 
+  /** Berkas klip satu job, untuk dikirim host bot ke chat (null bila sudah dibersihkan). */
+  function clipFile(jobId, clipId) {
+    const clip = requireJob(jobId).clips.find((c) => c.clipId === clipId);
+    return clip?.mediaName ? mediaPath(clip.mediaName) : null;
+  }
+
   /** Untuk MCP (read-only): tanpa link sumber, caption, atau nama file. */
   function summary() {
     const counts = {};
@@ -548,7 +555,7 @@ export function createTelegramClip({
     while (tasks.size) await Promise.allSettled([...tasks]);
   }
 
-  return { getSettings, saveSettings, startJob, getJob, cancel, accounts, post, cleanup, mediaPath, summary, idle };
+  return { getSettings, saveSettings, startJob, getJob, cancel, accounts, post, cleanup, mediaPath, clipFile, summary, idle };
 }
 
 export function loadBotSecret({ envPath, env = process.env, parse }) {
@@ -573,6 +580,11 @@ export async function handleTelegramClip({ req, pathname, service, secret, isAut
     if (route === "settings" && method === "POST") return ok(service.saveSettings((await body())?.settings));
     if (route === "accounts" && method === "GET") return ok({ accounts: await service.accounts() });
     if (route === "jobs" && method === "POST") return ok({ job: service.startJob(await body()) });
+    const file = route.match(/^jobs\/(tg-[a-f0-9]{12})\/clips\/([A-Za-z0-9_-]{1,60})\/file$/);
+    if (file && method === "GET") {
+      const found = service.clipFile(file[1], file[2]);
+      return found ? { status: 200, file: found } : { status: 404, body: { ok: false, error: "File klip sudah dibersihkan." } };
+    }
     const m = route.match(/^jobs\/(tg-[a-f0-9]{12})(?:\/(post|cancel))?$/);
     if (m && !m[2] && method === "GET") return ok({ job: service.getJob(m[1]) });
     if (m && m[2] === "post" && method === "POST") return ok({ job: await service.post(m[1], await body()) });

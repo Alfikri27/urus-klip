@@ -1,0 +1,449 @@
+/**
+ * Alur bot: link -> ringkasan pengaturan -> potong (progres) -> kirim klip terproteksi
+ * -> pilih akun -> posting/jadwal -> konfirmasi -> hasil per akun.
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const PREFIX = "k";
+const PAGE = 8;
+const UPLOAD_MAX = 49 * 1024 * 1024;
+const EXPIRED = "Tombol ini sudah kedaluwarsa. Kirim link lagi, ya.";
+const DENIED = "Maaf, bot ini khusus pengguna yang sudah diizinkan pemiliknya.";
+const LINK_RE = /https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com)\/[^\s<>"']+/i;
+const BILLING = { gratis: "gratis", berbayar: "berbayar", belum: "belum diverifikasi" };
+
+const btn = (text, ...parts) => ({ text, callback_data: [PREFIX, ...parts].join(":") });
+const kb = (rows) => ({ inline_keyboard: rows });
+const chunk = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n));
+const bar = (pct) => "▓".repeat(Math.round(pct / 10)).padEnd(10, "░");
+
+export function createBotFlow({ tg, worker, store, allow, dryRun = false, tmpDir = os.tmpdir(), pollMs = 4000, editGapMs = 4000, now = () => Date.now() }) {
+  const watchers = new Map();
+  const denied = new Map();
+  let stopped = false;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  async function say(chatId, text, markup) {
+    return tg.call("sendMessage", { chat_id: chatId, text: text.slice(0, 4000), disable_web_page_preview: true, ...(markup ? { reply_markup: markup } : {}) });
+  }
+
+  /** Satu pesan per sesi yang diedit terus; bila sudah tidak ada, kirim pesan baru. */
+  async function show(s, text, markup) {
+    if (s.msgId) {
+      try {
+        await tg.call("editMessageText", { chat_id: s.chatId, message_id: s.msgId, text: text.slice(0, 4000), disable_web_page_preview: true, reply_markup: markup || kb([]) });
+        return;
+      } catch (err) {
+        if (/not modified/i.test(err.message)) return;
+        if (err.code !== 400) throw err;
+      }
+    }
+    s.msgId = (await say(s.chatId, text, markup)).message_id;
+    store.save();
+  }
+
+  // ---------- Pengaturan ----------
+
+  const applies = (spec, settings) => !spec.modes || spec.modes.includes(settings.mode);
+  const pretty = (spec, value) => {
+    if (spec.type === "bool") return value ? "Aktif" : "Mati";
+    if (spec.type === "enum") return spec.choices.find((c) => c.value === value)?.label || String(value);
+    if (spec.type === "text") return value || "(kosong)";
+    return `${value}${spec.unit ? ` ${spec.unit}` : ""}`;
+  };
+  const summary = (s) =>
+    s.options.filter((o) => applies(o, s.settings)).map((o) => `• ${o.label}: ${pretty(o, s.settings[o.key])}`).join("\n");
+  const geminiLine = (g) =>
+    g ? `Token Gemini terpakai: ${Number(g.tokens || 0).toLocaleString("id-ID")} · perkiraan Rp ${Math.round(g.costIdr || 0).toLocaleString("id-ID")} · API ${BILLING[g.billing] || "belum diverifikasi"}\n\n` : "";
+
+  const menu = (s) =>
+    show(
+      s,
+      `${geminiLine(s.gemini)}Link diterima:\n${s.url}\n\nPengaturan untuk klip ini:\n${summary(s)}`,
+      kb([[btn("✂️ Mulai potong", s.sid, "go")], [btn("⚙️ Ubah pengaturan", s.sid, "set")], [btn("✖ Batal", s.sid, "x")]]),
+    );
+
+  function settingsMenu(s) {
+    const rows = s.options
+      .filter((o) => applies(o, s.settings))
+      .map((o) => [btn(`${o.label}: ${pretty(o, s.settings[o.key])}`.slice(0, 60), s.sid, "o", o.key)]);
+    return show(s, "Ubah pengaturan untuk klip ini saja. Default diatur di panel Urus Klip.", kb([...rows, [btn("⬅️ Selesai", s.sid, "back")]]));
+  }
+
+  async function setValue(s, spec, value) {
+    s.settings[spec.key] = value;
+    s.input = null;
+    store.save();
+    await settingsMenu(s);
+  }
+
+  async function openOption(s, spec) {
+    if (spec.type === "bool") return setValue(s, spec, !s.settings[spec.key]);
+    if (spec.type === "enum") {
+      const rows = spec.choices.map((c, i) => [btn(`${s.settings[spec.key] === c.value ? "✅ " : ""}${c.label}`, s.sid, "v", spec.key, i)]);
+      return show(s, `Pilih ${spec.label}:`, kb([...rows, [btn("⬅️ Kembali", s.sid, "set")]]));
+    }
+    s.input = spec.key;
+    store.save();
+    const quick = chunk((spec.quick || []).map((n) => btn(String(n), s.sid, "n", spec.key, n)), 4);
+    const hint = spec.type === "number" ? `Ketik angka ${spec.min}-${spec.max} atau pilih:` : `Ketik ${spec.label.toLowerCase()} (atau - untuk mengosongkan).`;
+    return show(s, `${spec.label}. ${hint}`, kb([...quick, [btn("⬅️ Kembali", s.sid, "set")]]));
+  }
+
+  // ---------- Potong & kirim ----------
+
+  function background(s, task) {
+    if (watchers.has(s.sid)) return;
+    const p = task()
+      .catch(async (err) => {
+        console.error("[bot]", err.message);
+        await show(s, `❌ ${err.message}`).catch(() => {});
+      })
+      .finally(() => watchers.delete(s.sid));
+    watchers.set(s.sid, p);
+  }
+
+  /** Ambil status job sampai `done(job)` benar. Gangguan sementara ditunggu (maks ~15 menit). */
+  async function follow(s, stage, done, render) {
+    let lastText = "";
+    let lastEdit = 0;
+    let errorSince = 0;
+    while (!stopped && s.stage === stage) {
+      let job = null;
+      try {
+        job = await worker.job(s.jobId);
+        errorSince = 0;
+      } catch (err) {
+        errorSince ||= now();
+        if (err.status === 404 || now() - errorSince > 15 * 60_000) throw err;
+      }
+      if (job) {
+        if (s.stage !== stage) return null;
+        if (done(job)) return job;
+        const { text, markup } = render(job);
+        if (text !== lastText && now() - lastEdit >= editGapMs) {
+          await show(s, text, markup).catch((err) => console.error("[bot]", err.message));
+          lastText = text;
+          lastEdit = now();
+        }
+      }
+      await sleep(pollMs);
+    }
+    return null;
+  }
+
+  async function watchCut(s) {
+    const job = await follow(
+      s,
+      "running",
+      (j) => !["queued", "running"].includes(j.status),
+      (j) => ({ text: `⏳ ${j.stage}\n${bar(j.percent)} ${j.percent}%`, markup: kb([[btn("✖ Batal", s.sid, "x")]]) }),
+    );
+    if (!job) return;
+    if (job.status !== "done") {
+      s.stage = "done";
+      store.save();
+      return show(s, job.status === "cancelled" ? "Dibatalkan." : `❌ Gagal: ${job.error || "proses klip gagal."}\n\nKirim link lagi untuk mencoba ulang.`);
+    }
+    s.stage = "sending";
+    store.save();
+    await sendClips(s, job);
+  }
+
+  async function sendClips(s, job) {
+    await show(s, `✅ ${job.clips.length} klip siap. Mengirim ke chat…`);
+    for (const [i, clip] of job.clips.entries()) {
+      if (stopped || s.stage !== "sending") return;
+      if (s.sent.includes(clip.id) || !allow.has(s.userId)) continue;
+      const file = path.join(tmpDir, `urus-klip-${s.sid}-${i + 1}.mp4`);
+      try {
+        const size = await worker.download(s.jobId, clip.id, file);
+        if (size > UPLOAD_MAX) await say(s.chatId, `Klip ${i + 1} terlalu besar untuk dikirim lewat Telegram (${Math.round(size / 1048576)} MB), tetapi tetap bisa diposting.\n\n${clip.caption}`);
+        else await tg.sendVideo({ chatId: s.chatId, filePath: file, fileName: `klip-${i + 1}.mp4`, caption: clip.caption });
+      } catch (err) {
+        console.error("[bot]", err.message);
+        await say(s.chatId, `Klip ${i + 1} belum bisa dikirim (${err.message}), tetapi tetap bisa diposting.`).catch(() => {});
+      } finally {
+        fs.rmSync(file, { force: true });
+      }
+      s.sent.push(clip.id);
+      store.save();
+    }
+    if (!allow.has(s.userId)) return;
+    s.stage = "pick";
+    s.msgId = null; // pemilih akun muncul di bawah klip
+    s.selected = [];
+    s.page = 0;
+    s.filter = "semua";
+    try {
+      s.accounts = await worker.accounts();
+    } catch (err) {
+      s.accounts = [];
+      s.note = err.message;
+    }
+    store.save();
+    await picker(s);
+  }
+
+  // ---------- Akun & posting ----------
+
+  const visible = (s) => s.accounts.map((a, i) => ({ ...a, i })).filter((a) => s.filter === "semua" || a.platform === s.filter);
+
+  function picker(s) {
+    if (!s.accounts.length) {
+      return show(s, `Daftar akun belum bisa diambil. ${s.note || ""}`.trim(), kb([[btn("🔄 Muat ulang akun", s.sid, "acc")], [btn("✖ Batal", s.sid, "x")]]));
+    }
+    const list = visible(s);
+    const pages = Math.max(1, Math.ceil(list.length / PAGE));
+    s.page = Math.min(Math.max(0, s.page), pages - 1);
+    const platforms = ["semua", ...new Set(s.accounts.map((a) => a.platform))];
+    const rows = chunk(platforms.map((p) => btn(`${s.filter === p ? "• " : ""}${p}`, s.sid, "f", p)), 3);
+    for (const a of list.slice(s.page * PAGE, (s.page + 1) * PAGE)) {
+      rows.push([btn(`${s.selected.includes(a.id) ? "✅" : "⬜"} ${a.name} · ${a.platform}`.slice(0, 60), s.sid, "t", a.i)]);
+    }
+    if (pages > 1) rows.push([btn("◀️", s.sid, "p", s.page - 1), btn(`${s.page + 1}/${pages}`, s.sid, "noop"), btn("▶️", s.sid, "p", s.page + 1)]);
+    rows.push([btn("Pilih semua di daftar", s.sid, "all"), btn("Kosongkan", s.sid, "none")]);
+    rows.push([btn("🚀 Posting sekarang", s.sid, "m", "now")], [btn("🗓️ Jadwalkan otomatis", s.sid, "m", "auto")], [btn("✖ Batal", s.sid, "x")]);
+    return show(s, `Pilih akun Urus Jadwal (bisa lebih dari satu). Terpilih: ${s.selected.length} dari ${s.accounts.length}.`, kb(rows));
+  }
+
+  function confirmScreen(s) {
+    const chosen = s.accounts.filter((a) => s.selected.includes(a.id));
+    const names = chosen.slice(0, 15).map((a) => `• ${a.name} (${a.platform})`).join("\n");
+    const more = chosen.length > 15 ? `\n…dan ${chosen.length - 15} akun lain` : "";
+    const action = s.mode === "now" ? "Posting sekarang (dijadwalkan sekitar 5 menit lagi)" : "Jadwalkan otomatis";
+    return show(s, `${action} ke ${chosen.length} akun:\n${names}${more}\n\nLanjutkan?`, kb([[btn("Ya, lanjutkan", s.sid, "yes")], [btn("⬅️ Kembali", s.sid, "acc")], [btn("✖ Batal", s.sid, "x")]]));
+  }
+
+  async function watchPosting(s) {
+    const job = await follow(
+      s,
+      "posting",
+      (j) => !j.posting || j.posting.status === "done",
+      (j) => ({ text: `📤 Menjadwalkan klip ${j.posting.done}/${j.posting.total}…` }),
+    );
+    if (!job) return;
+    const p = job.posting;
+    if (!p) {
+      s.stage = "pick";
+      store.save();
+      return picker(s);
+    }
+    const lines = p.accounts.slice(0, 40).map((a) => {
+      const mark = a.ok ? "✅" : a.needsCheck ? "⚠️" : "❌";
+      return `${mark} ${a.name} (${a.platform}): ${a.scheduled} klip${a.error ? ` — ${a.error}` : ""}`;
+    });
+    const times = [...new Set(p.accounts.flatMap((a) => a.times))].sort().slice(0, 15).map((t) => `${t.slice(8, 10)}/${t.slice(5, 7)} ${t.slice(11, 16)}`);
+    const head = p.dryRun ? "UJI COBA: tidak ada yang dikirim ke ManyPage." : "Selesai.";
+    const retry = p.accounts.some((a) => a.failed) && !p.accounts.some((a) => a.needsCheck);
+    s.stage = retry ? "pick" : "done";
+    store.save();
+    await show(
+      s,
+      `${head}\n${lines.join("\n")}${times.length ? `\n\nJadwal (WIB): ${times.join(", ")}` : ""}${p.error ? `\n\n${p.error}` : ""}`,
+      retry ? kb([[btn("🔁 Pilih akun lagi", s.sid, "acc")]]) : undefined,
+    );
+  }
+
+  async function confirmPost(s) {
+    // Ubah tahap dulu: ketukan ganda tidak memposting dua kali.
+    s.stage = "posting";
+    store.save();
+    await show(s, "📤 Menjadwalkan…");
+    try {
+      await worker.post(s.jobId, { channelIds: s.selected, mode: s.mode, confirmed: true, ...(dryRun ? { dryRun: true } : {}) });
+    } catch (err) {
+      // Jangan diulang otomatis: cek dulu apakah worker sudah menerimanya.
+      const job = await worker.job(s.jobId).catch(() => null);
+      if (!job?.posting) {
+        s.stage = "pick";
+        store.save();
+        return show(s, `❌ ${err.message}`, kb([[btn("⬅️ Pilih akun", s.sid, "acc")]]));
+      }
+    }
+    background(s, () => watchPosting(s));
+  }
+
+  async function startCut(s) {
+    s.stage = "running";
+    s.input = null;
+    store.save();
+    await show(s, "⏳ Menunggu antrean…");
+    try {
+      const job = await worker.start({ url: s.url, settings: s.settings, requestId: `bot-${s.sid}`, simpanDefault: false });
+      s.jobId = job.id;
+      store.save();
+    } catch (err) {
+      s.stage = "menu";
+      store.save();
+      return show(s, `❌ ${err.message}`, kb([[btn("🔁 Coba lagi", s.sid, "go")], [btn("✖ Batal", s.sid, "x")]]));
+    }
+    background(s, () => watchCut(s));
+  }
+
+  async function cancel(s) {
+    if (s.stage === "posting") return;
+    s.stage = "done";
+    s.input = null;
+    store.save();
+    if (s.jobId) await worker.cancel(s.jobId).catch((err) => console.error("[bot]", err.message));
+    await show(s, "Dibatalkan.");
+  }
+
+  // ---------- Masukan dari Telegram ----------
+
+  async function deny(chatId, userId) {
+    if (now() - (denied.get(userId) || 0) < 60 * 60_000) return;
+    if (denied.size > 500) denied.clear();
+    denied.set(userId, now());
+    await say(chatId, DENIED);
+  }
+
+  async function onMessage(message) {
+    const from = message.from;
+    const chatId = message.chat?.id;
+    if (!from || from.is_bot || message.chat?.type !== "private") return;
+    const text = String(message.text || "").trim();
+    const who = { userId: String(from.id), username: from.username || "", name: [from.first_name, from.last_name].filter(Boolean).join(" ") };
+
+    const start = text.match(/^\/start(?:@\w+)?(?:\s+(\S+))?$/);
+    if (start?.[1]) {
+      if ((await worker.pair({ ...who, code: start[1] })).paired) {
+        allow.add(who.userId);
+        return say(chatId, "✅ Akun Telegram ini sudah dipasangkan. Kirim link video YouTube atau Google Drive.");
+      }
+    }
+    if (!(await allow.check(who))) return deny(chatId, who.userId);
+
+    if (start) return say(chatId, "Kirim link video YouTube atau Google Drive. Saya potong jadi klip, kirim ke chat ini, lalu kamu pilih akunnya.");
+    if (/^\/(help|bantuan)/.test(text)) return say(chatId, "Kirim link YouTube / Google Drive → Mulai potong → pilih akun → Posting sekarang atau Jadwalkan otomatis.\n\n/pengaturan untuk melihat default klip.");
+    if (/^\/pengaturan/.test(text)) {
+      const d = await worker.settings();
+      return say(chatId, `${geminiLine(d.gemini)}Default klip (ubah di panel Urus Klip):\n${summary({ options: d.options, settings: d.settings })}`);
+    }
+
+    const link = text.match(LINK_RE)?.[0];
+    if (link) {
+      const d = await worker.settings();
+      for (const old of store.all()) if (old.userId === who.userId) old.input = null;
+      const s = store.create({ chatId, userId: who.userId, url: link, settings: d.settings, options: d.options, gemini: d.gemini, stage: "menu", msgId: null, sent: [], selected: [], accounts: [] });
+      return menu(s);
+    }
+
+    const waiting = store.all().filter((s) => s.userId === who.userId && s.input && s.stage === "menu").pop();
+    if (waiting && text && !text.startsWith("/")) {
+      const spec = waiting.options.find((o) => o.key === waiting.input);
+      await tg.call("deleteMessage", { chat_id: chatId, message_id: message.message_id }).catch(() => {});
+      if (spec.type === "text") return setValue(waiting, spec, text === "-" ? "" : text.replace(/\s+/g, " ").slice(0, spec.max));
+      const n = Number(text);
+      if (!Number.isInteger(n) || n < spec.min || n > spec.max) return say(chatId, `Isi angka bulat ${spec.min}-${spec.max}.`);
+      return setValue(waiting, spec, n);
+    }
+    return say(chatId, "Kirim link video YouTube atau Google Drive.");
+  }
+
+  async function onCallback(query) {
+    const answer = (text) => tg.call("answerCallbackQuery", { callback_query_id: query.id, ...(text ? { text } : {}) }).catch(() => {});
+    const from = query.from;
+    if (!from || !(await allow.check({ userId: String(from.id), username: from.username || "", name: from.first_name || "" }))) return answer();
+    const [prefix, sid, action, a, b] = String(query.data || "").split(":");
+    const s = prefix === PREFIX ? store.get(sid) : null;
+    if (!s || s.userId !== String(from.id)) return answer(EXPIRED);
+    await answer();
+    if (action === "noop") return;
+    if (action === "x") return cancel(s);
+    const spec = s.options.find((o) => o.key === a);
+    if (s.stage === "menu") {
+      if (action === "go") return startCut(s);
+      if (action === "set") {
+        s.input = null;
+        return settingsMenu(s);
+      }
+      if (action === "back") {
+        s.input = null;
+        return menu(s);
+      }
+      if (action === "o" && spec) return openOption(s, spec);
+      if (action === "v" && spec?.choices?.[b]) return setValue(s, spec, spec.choices[b].value);
+      if (action === "n" && spec?.quick?.includes(Number(b))) return setValue(s, spec, Number(b));
+    }
+    if (s.stage === "pick" || s.stage === "confirm") {
+      if (action === "yes" && s.stage === "confirm") return confirmPost(s);
+      if (action === "m" && ["now", "auto"].includes(a)) {
+        if (!s.selected.length) return say(s.chatId, "Pilih minimal satu akun dulu.");
+        s.mode = a;
+        s.stage = "confirm";
+        store.save();
+        return confirmScreen(s);
+      }
+      s.stage = "pick";
+      if (action === "t" && s.accounts[a]) {
+        const id = s.accounts[a].id;
+        s.selected = s.selected.includes(id) ? s.selected.filter((x) => x !== id) : [...s.selected, id];
+      } else if (action === "f") {
+        s.filter = a;
+        s.page = 0;
+      } else if (action === "p") s.page = Number(a) || 0;
+      else if (action === "all") s.selected = [...new Set([...s.selected, ...visible(s).map((x) => x.id)])];
+      else if (action === "none") s.selected = [];
+      else if (action === "acc" && !s.accounts.length) s.accounts = await worker.accounts();
+      store.save();
+      return picker(s);
+    }
+    return say(s.chatId, EXPIRED);
+  }
+
+  async function handleUpdate(update) {
+    try {
+      if (update.message) await onMessage(update.message);
+      else if (update.callback_query) await onCallback(update.callback_query);
+    } catch (err) {
+      console.error("[bot]", err.message);
+      const chat = update.message?.chat || update.callback_query?.message?.chat;
+      const uid = String((update.message || update.callback_query)?.from?.id || "");
+      if (chat?.type === "private" && allow.has(uid)) await say(chat.id, `❌ ${err.message}`).catch(() => {});
+    }
+  }
+
+  /** Setelah restart: lanjutkan pemantauan dan pengiriman yang terputus. */
+  function resume() {
+    for (const s of store.all()) {
+      if (s.stage === "running") {
+        if (s.jobId) background(s, () => watchCut(s));
+        else background(s, () => startCut(s));
+      } else if (s.stage === "sending") background(s, async () => sendClips(s, await worker.job(s.jobId)));
+      else if (s.stage === "posting") background(s, () => watchPosting(s));
+    }
+  }
+
+  async function idle() {
+    while (watchers.size) await Promise.allSettled([...watchers.values()]);
+  }
+
+  return { handleUpdate, resume, idle, stop: () => (stopped = true) };
+}
+
+/** Daftar izin dari panel; entri @username diikat ke user ID lewat worker pada pesan pertama. */
+export function createAllowList(worker) {
+  let users = [];
+  return {
+    update(list) {
+      users = Array.isArray(list) ? list.map((u) => ({ ...u })) : [];
+    },
+    add(userId) {
+      if (!users.some((u) => u.userId === userId)) users.push({ userId, username: null });
+    },
+    has: (userId) => users.some((u) => u.userId === String(userId)),
+    size: () => users.length,
+    async check({ userId, username, name }) {
+      if (users.some((u) => u.userId === userId)) return true;
+      const entry = username && users.find((u) => !u.userId && u.username?.toLowerCase() === username.toLowerCase());
+      if (!entry) return false;
+      if (!(await worker.bind({ userId, username, name })).allowed) return false;
+      entry.userId = userId;
+      return true;
+    },
+  };
+}

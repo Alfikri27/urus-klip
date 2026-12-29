@@ -16,6 +16,8 @@ worker/streaming-map.json
 worker/streaming-map.json.*.tmp
 worker/potong-media/
 worker/telegram-clip/
+worker/telegram-bot/
+bot/data/
 worker/*.log
 publik/*.log
 publik/*.txt

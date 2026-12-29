@@ -20,6 +20,7 @@ import {
   Loader2,
   LogOut,
   Moon,
+  MessageCircle,
   MoreVertical,
   Music2,
   Plus,
@@ -46,6 +47,7 @@ import { GeminiUsageStrip } from "./GeminiUsageStrip";
 import { ManyPagePanel } from "./ManyPagePanel";
 import { AutomationPanel } from "./AutomationPanel";
 import { ChannelWatchPanel } from "./ChannelWatchPanel";
+import { TelegramBotPanel } from "./TelegramBotPanel";
 import { planChatActions, type ChatAction, type ManyPagePrefill } from "@/lib/chat";
 import { AUTO_DELETED_MESSAGE, isJobGoneError } from "@/lib/countdown";
 import {
@@ -218,7 +220,7 @@ export function UrusKlipApp() {
   const [storageOpen, setStorageOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [integration, setIntegration] = useState<"automation" | "manypage" | "watch" | null>(null);
+  const [integration, setIntegration] = useState<"automation" | "manypage" | "watch" | "telegram" | null>(null);
   const [section, setSection] = useState<"klip" | "potong">("klip");
   const potongRef = useRef<PotongHandle>(null);
   const [potongManyJob, setPotongManyJob] = useState<import("@/lib/potong-types").PotongJob | null>(null);
@@ -1584,6 +1586,7 @@ export function UrusKlipApp() {
                     { id: "automation", label: "Auto-Posting Rutin", icon: Bot },
                     { id: "watch", label: "Auto-Clipper Daftar YouTube", icon: Youtube },
                     { id: "manypage", label: "Kirim manual ke ManyPage", icon: Send },
+                    { id: "telegram", label: "Hubungkan Bot Telegram", icon: MessageCircle },
                   ] as const
                 ).map((m) => (
                   <button
@@ -2865,6 +2868,8 @@ export function UrusKlipApp() {
               ? "Kirim ke ManyPage"
               : integration === "watch"
                 ? "Auto-Clipper Daftar YouTube"
+                : integration === "telegram"
+                  ? "Hubungkan Bot Telegram"
                 : "Auto-Posting Rutin"
           }
           data-testid="integration-modal"
@@ -2906,6 +2911,7 @@ export function UrusKlipApp() {
           <div className={integration === "watch" ? "" : "hidden"}>
             <ChannelWatchPanel requestConfirm={setConfirm} />
           </div>
+          {integration === "telegram" && <TelegramBotPanel requestConfirm={setConfirm} />}
         </div>
       </div>
 

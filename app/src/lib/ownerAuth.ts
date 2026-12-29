@@ -121,9 +121,9 @@ export function logout(req: Request): Response {
 }
 
 const ROUTES: Record<string, RegExp> = {
-  GET: /^(clip-settings|status|channels|watch\/status|watch\/channels|watch\/health)$/,
-  POST: /^(clip-settings|rules|run|rules\/rule-[a-f0-9]{8}\/enabled|watch\/lists|watch\/run|watch\/health|watch\/lists\/list-[a-f0-9]{8}\/enabled|watch\/lists\/list-[a-f0-9]{8}\/sources|watch\/lists\/list-[a-f0-9]{8}\/sources\/src-[a-f0-9]{8})$/,
-  DELETE: /^(rules\/rule-[a-f0-9]{8}|watch\/lists\/list-[a-f0-9]{8}|watch\/lists\/list-[a-f0-9]{8}\/sources\/src-[a-f0-9]{8})$/,
+  GET: /^(bot\/status|clip-settings|status|channels|watch\/status|watch\/channels|watch\/health)$/,
+  POST: /^(bot\/(token|test|disconnect|pairing|users)|clip-settings|rules|run|rules\/rule-[a-f0-9]{8}\/enabled|watch\/lists|watch\/run|watch\/health|watch\/lists\/list-[a-f0-9]{8}\/enabled|watch\/lists\/list-[a-f0-9]{8}\/sources|watch\/lists\/list-[a-f0-9]{8}\/sources\/src-[a-f0-9]{8})$/,
+  DELETE: /^(bot\/users\/usr-[a-f0-9]{8}|rules\/rule-[a-f0-9]{8}|watch\/lists\/list-[a-f0-9]{8}|watch\/lists\/list-[a-f0-9]{8}\/sources\/src-[a-f0-9]{8})$/,
 };
 
 const WATCH_BODY_MAX = 1024 * 1024;

@@ -101,8 +101,9 @@ import {
 import { handleAutomation, isAutomationPath, isAuthorized, loadAutomationKey, serveMedia } from "./automation-http.mjs";
 import { listChannelVideos } from "./automation-youtube.mjs";
 import { createSettingsStore } from "./telegram-clip-settings.mjs";
-import { createTelegramClip, handleTelegramClip, loadBotSecret } from "./telegram-clip.mjs";
+import { SECRET_HEADER, createTelegramClip, handleTelegramClip, loadBotSecret } from "./telegram-clip.mjs";
 import { createClipProducer } from "./telegram-clip-produce.mjs";
+import { createTelegramBot, handleBotHost } from "./telegram-bot.mjs";
 
 const PORT = Number(process.env.URUS_KLIP_PORT || 3891);
 const PUBLIC_BASE = process.env.URUS_KLIP_PUBLIC_BASE || "https://klip-api.sabaksentral.com";
@@ -1760,6 +1761,13 @@ const telegramClip = createTelegramClip({
 });
 setInterval(() => telegramClip.cleanup(), 60 * 60_000).unref();
 
+// --- Panel "Hubungkan Bot Telegram" (host penerima update: folder bot/, di VPS) ---
+const telegramBot = createTelegramBot({
+  dir: process.env.URUS_KLIP_TELEGRAM_BOT_DIR || path.join(ROOT_DIR, "worker", "telegram-bot"),
+  keyPath: process.env.URUS_KLIP_TG_KEY_PATH || path.join(ROOT_DIR, "secrets", "telegram-bot.key"),
+  settingsStore: clipSettings,
+});
+
 // --- MCP JSON-RPC 2.0 ---
 const MCP_TOOLS = [
   {
@@ -1856,6 +1864,11 @@ const MCP_TOOLS = [
   {
     name: "urus_klip_telegram_clip",
     description: "Integrasi bot Telegram: pengaturan klip default pemilik dan ringkasan job (read-only, tanpa rahasia).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "urus_klip_telegram_bot",
+    description: "Status bot Telegram yang dihubungkan: terhubung atau tidak, @username, jumlah pengguna diizinkan, host, mode polling, job bot terakhir. Read-only, tanpa token.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -1998,6 +2011,8 @@ async function handleMcpCall(body) {
         out = automation.summary();
       } else if (toolName === "urus_klip_telegram_clip") {
         out = telegramClip.summary();
+      } else if (toolName === "urus_klip_telegram_bot") {
+        out = { ...telegramBot.summary(), lastJobs: telegramClip.summary().recentJobs };
       } else if (toolName === "urus_klip_gemini_usage") {
         out = summarizeGeminiUsage(GEMINI_USAGE_PATH, Date.now(), GEMINI_META_PATH);
       } else {
@@ -2051,6 +2066,20 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    // Host bot Telegram (VPS): sinkron konfigurasi dan pairing, wajib secret bersama
+    if (pathname.startsWith("/api/integration/telegram-bot/")) {
+      const r = await handleBotHost({
+        req,
+        pathname,
+        bot: telegramBot,
+        secret: loadBotSecret({ envPath: BOT_SECRET_ENV_PATH, parse: parseEnvText }),
+        isAuthorized,
+        readJsonBody,
+        header: SECRET_HEADER,
+      });
+      return sendJson(res, r.status, r.body);
+    }
+
     // Bot Telegram: wajib secret bersama
     if (pathname.startsWith("/api/integration/telegram-clip/")) {
       const r = await handleTelegramClip({
@@ -2061,6 +2090,7 @@ const server = http.createServer(async (req, res) => {
         isAuthorized,
         readJsonBody,
       });
+      if (r.file) return serveMedia(req, res, r.file);
       return sendJson(res, r.status, r.body);
     }
 
@@ -2072,6 +2102,7 @@ const server = http.createServer(async (req, res) => {
         automation,
         watch: channelWatch,
         clipSettings,
+        bot: telegramBot,
         key: loadAutomationKey({ envPath: AUTOMATION_ENV_PATH }),
         readJsonBody,
       });
@@ -2834,7 +2865,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     // MCP endpoint (Streamable HTTP JSON-RPC 2.0). Wajib Bearer token.
-    if (pathname === "/mcp") {
+    if (pathname === "/mcp" || pathname === "/api/mcp") {
       const expected = loadMcpToken({ envPath: MCP_ENV_PATH });
       if (!isMcpAuthorized(bearerToken(req.headers.authorization), expected)) {
         return sendJson(res, 401, { ok: false, error: "Tidak diizinkan." });

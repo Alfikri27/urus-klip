@@ -142,3 +142,29 @@ test("billing Gemini: publik ditolak, pemilik meneruskan kunci di server", async
   assert.equal(seen[0].key, env.URUS_KLIP_AUTOMATION_KEY);
   assert.ok(!(await ok.text()).includes(env.URUS_KLIP_AUTOMATION_KEY));
 });
+
+test("panel bot Telegram: tanpa login 401, origin asing 403, hanya rute yang dikenal", async () => {
+  const cookie = await sessionCookie();
+  const seen: string[] = [];
+  const fakeFetch = (async (url: string) => {
+    seen.push(url);
+    return Response.json({ ok: true });
+  }) as unknown as typeof fetch;
+  const routes: [string, string[]][] = [
+    ["GET", ["bot", "status"]],
+    ["POST", ["bot", "token"]],
+    ["POST", ["bot", "disconnect"]],
+    ["POST", ["bot", "pairing"]],
+    ["DELETE", ["bot", "users", "usr-aaaaaaaa"]],
+  ];
+  const body = (m: string) => (m === "GET" ? undefined : { confirmed: true });
+  for (const [method, segments] of routes) {
+    assert.equal((await proxyAutomation(req(method, body(method)), segments, env, fakeFetch)).status, 401);
+  }
+  assert.equal(seen.length, 0);
+  assert.equal((await proxyAutomation(req("POST", {}, { cookie, origin: "https://jahat.example" }), ["bot", "token"], env, fakeFetch)).status, 403);
+  for (const [method, segments] of routes) {
+    assert.equal((await proxyAutomation(req(method, body(method), { cookie }), segments, env, fakeFetch)).status, 200);
+  }
+  assert.equal((await proxyAutomation(req("GET", undefined, { cookie }), ["bot", "token"], env, fakeFetch)).status, 404);
+});
