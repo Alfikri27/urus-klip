@@ -1,5 +1,22 @@
 # Serah Terima — Urus Klip (AI Video Clipper)
 
+## [29 Des 2026 22:47 WIB] AC-122 lanjutan Urus Klip: percepat render, progres rinci, dan timeout bot Telegram — LIVE
+
+### Status
+- LIVE. Kode via Antigravity CLI (gemini-helium-high), karena Claude Code limit. Commit `0d2cd15` dan `c3de2fe`, di-push ke `origin/main`.
+- Job asli bro `klip-6d392cf7` tidak benar-benar macet, tetapi lambat: podcast 50 menit, 3 klip, total 12 menit 24 detik (22:05:41–22:18:05 WIB). Video AV1 didekode CPU i3 2 core; deteksi adegan/wajah membaca setiap frame. Ketiga klip terkirim ke chat bro tanpa posting.
+- Bot sebelumnya hanya menampilkan "Memotong klip" tanpa sub-langkah.
+
+### Log perubahan
+- 22:05–22:18 WIB: job asli dibiarkan selesai; 3 klip terkirim, tidak diposting.
+- Sekarang unduhan memprioritaskan H.264; deteksi adegan/wajah lewat FFmpeg 10 fps 640 px; render memakai filter bilinear. Benchmark klip 15 detik: sekitar 46,3 detik menjadi 16,91 detik.
+- Bot menampilkan sub-langkah nyata, klip i/n, persen render, dan waktu berjalan. Pembaruan Telegram dicoba ulang saat gangguan jaringan; heartbeat 20 detik.
+- Timeout: berhenti jika tidak ada progres 8–10 menit atau melewati batas total; proses anak dihentikan dan bot mengirim pesan error jelas. Analisis Gemini maksimal 65 detik lalu memakai analisis lokal.
+- 22:45:56 WIB worker CPU Box 3891 direstart (PID 5204), /health lokal dan publik OK. 22:46:09 WIB PM2 `urus-klip-tgbot` direstart, online, hash file VPS cocok. Backup terakhir VPS `/home/ubuntu/backups/urus-klip-tgbot-ac122c-20261229-224608`. Vercel tidak perlu deploy karena `app/` tidak berubah.
+- Tes: worker 148/148, engine 41/41 sebelum revisi terakhir, tes Gemini 14/14 setelah revisi terakhir.
+- 22:38–22:42 WIB uji end-to-end produksi dengan kode bot VPS dan Telegram tiruan (tidak mengirim pesan, tidak posting): link yang sama, 1 klip 60 detik, selesai 4 menit 36 detik. Unduhan langsung berhasil (H.264, sekitar 1 menit); render klip sekitar 58 detik. Sekitar 100 detik terbuang karena Gemini 503/timeout, yang kemudian dibatasi di `c3de2fe`. Log: `C:\kerja\ac122c-tmp\e2e-first.log`.
+- Berikutnya: bro mengirim link baru ke @Urusclip_bot untuk mencoba dengan pengiriman Telegram sungguhan.
+
 ## [29 Des 2026 21:23 WIB] AC-122 lanjutan: bot Telegram Urus Potong/Urus Clip dengan pengaturan bercentang dari shared config — LIVE
 
 - Diselesaikan lewat **Antigravity CLI** (melanjutkan sesi Claude Code sebelumnya yang berhenti karena limit kuota sekitar 21.18 WIB). Laporan lengkap: `C:\kerja\ac122b-claude-result.md`.
