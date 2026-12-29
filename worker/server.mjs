@@ -102,7 +102,7 @@ import { handleAutomation, isAutomationPath, isAuthorized, loadAutomationKey, se
 import { listChannelVideos } from "./automation-youtube.mjs";
 import { createSettingsStore } from "./telegram-clip-settings.mjs";
 import { createPotongProducer } from "./telegram-potong.mjs";
-import { SECRET_HEADER, createTelegramClip, handleTelegramClip, loadBotSecret } from "./telegram-clip.mjs";
+import { SECRET_HEADER, createTelegramClip, extendTimeoutForStage, handleTelegramClip, loadBotSecret } from "./telegram-clip.mjs";
 import { createClipProducer } from "./telegram-clip-produce.mjs";
 import { createTelegramBot, handleBotHost } from "./telegram-bot.mjs";
 
@@ -1142,7 +1142,28 @@ async function parseMultipartUpload(req, jobDir) {
   return { fields, uploadedFile, originalName };
 }
 
-function runPythonClipper(subcmd, cfgObj, onLog, onProgress, extraEnv = null, secretToScrub = "") {
+function killProcessTree(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    if (process.platform === "win32" && child.pid) {
+      const killer = spawn("taskkill", ["/F", "/T", "/PID", String(child.pid)], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      killer.unref?.();
+      return;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // already exited
+  }
+}
+
+function runPythonClipper(subcmd, cfgObj, onLog, onProgress, extraEnv = null, secretToScrub = "", opts = {}) {
   return new Promise((resolve, reject) => {
     const cfgPath = path.join(cfgObj.jobDir, `${subcmd}-${Date.now()}.json`);
     fs.writeFileSync(cfgPath, JSON.stringify(cfgObj, null, 2), "utf-8");
@@ -1154,8 +1175,77 @@ function runPythonClipper(subcmd, cfgObj, onLog, onProgress, extraEnv = null, se
       windowsHide: true,
     });
 
+    const {
+      signal = null,
+      stallTimeoutMs = 0,
+      totalTimeoutMs = 0,
+      resolveTotalTimeoutMs = null,
+      getStage = null,
+    } = opts || {};
+    let settled = false;
+    const startAt = Date.now();
+    let lastActivityAt = startAt;
+    let lastStage = "";
+    let currentTotalTimeoutMs = totalTimeoutMs;
+    let stallTimer = null;
+    let onAbort = null;
+
+    const updateTotalTimeout = (stage) => {
+      if (typeof resolveTotalTimeoutMs !== "function") return;
+      const next = resolveTotalTimeoutMs({ stage, currentTotalMs: currentTotalTimeoutMs });
+      if (Number.isFinite(next) && next > currentTotalTimeoutMs) {
+        currentTotalTimeoutMs = next;
+      }
+    };
+
+    const cleanup = () => {
+      if (stallTimer) clearInterval(stallTimer);
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    };
+
+    const failAndKill = (message) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      killProcessTree(child);
+      reject(new Error(scrubSecretText(message, secretToScrub)));
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        failAndKill(signal.reason?.message || "Proses dibatalkan.");
+        return;
+      }
+      onAbort = () => failAndKill(signal.reason?.message || "Proses dibatalkan.");
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    if (stallTimeoutMs > 0 || totalTimeoutMs > 0 || typeof resolveTotalTimeoutMs === "function") {
+      const base = Math.min(
+        stallTimeoutMs > 0 ? stallTimeoutMs : Infinity,
+        totalTimeoutMs > 0 ? totalTimeoutMs : Infinity
+      );
+      const checkEvery = Number.isFinite(base) ? Math.min(15_000, Math.max(1000, Math.floor(base / 4))) : 15_000;
+      stallTimer = setInterval(() => {
+        if (settled) return;
+        const st = (typeof getStage === "function" ? getStage() : "") || lastStage || subcmd;
+        updateTotalTimeout(st);
+        const t = Date.now();
+        if (stallTimeoutMs > 0 && t - lastActivityAt >= stallTimeoutMs) {
+          const mins = Math.max(1, Math.round(stallTimeoutMs / 60_000));
+          failAndKill(`Proses berhenti tanpa progres selama ${mins} menit pada tahap "${st}". Kirim link lagi untuk mencoba ulang.`);
+        } else if (currentTotalTimeoutMs > 0 && t - startAt >= currentTotalTimeoutMs) {
+          const mins = Math.max(1, Math.round(currentTotalTimeoutMs / 60_000));
+          failAndKill(`Proses melebihi batas waktu total ${mins} menit pada tahap "${st}". Kirim link lagi untuk mencoba ulang.`);
+        }
+      }, checkEvery);
+      stallTimer.unref?.();
+    }
+
     let stdout = "";
     let stderr = "";
+    let lastProgressPct = -1;
+    let lastProgressStage = "";
     child.stdout.on("data", (d) => {
       stdout += d.toString("utf-8");
     });
@@ -1165,7 +1255,16 @@ function runPythonClipper(subcmd, cfgObj, onLog, onProgress, extraEnv = null, se
       if (!t) return;
       const pm = t.match(/^PROGRESS\|(\d+(?:\.\d+)?)\|(.*)$/);
       if (pm) {
-        if (onProgress) onProgress(Number(pm[1]), pm[2].trim());
+        const pct = Number(pm[1]);
+        const st = pm[2].trim();
+        if (pct > lastProgressPct || (st && st !== lastProgressStage)) {
+          lastProgressPct = Math.max(lastProgressPct, pct);
+          if (st) lastProgressStage = st;
+          lastStage = lastProgressStage;
+          lastActivityAt = Date.now();
+          updateTotalTimeout(lastStage);
+        }
+        if (onProgress) onProgress(pct, st);
         return; // jangan masukkan baris PROGRESS mentah ke log
       }
       if (onLog) onLog(t);
@@ -1182,8 +1281,16 @@ function runPythonClipper(subcmd, cfgObj, onLog, onProgress, extraEnv = null, se
       if (errBuf) handleErrLine(errBuf);
       errBuf = "";
     });
-    child.on("error", (err) => reject(new Error(scrubSecretText(err.message || String(err), secretToScrub))));
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(scrubSecretText(err.message || String(err), secretToScrub)));
+    });
     child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       const lastLine = stdout.trim().split(/\r?\n/).pop() || "";
       try {
         const parsed = JSON.parse(lastLine);
@@ -1353,14 +1460,23 @@ async function startAnalyzeJob(params, waitSync = false) {
       niches: activeNiches,
     },
     (line) => {
-      job.stage = line.replace(/^\[urus-klip\]\s*/, "");
-      job.logs.push(job.stage);
+      const clean = line.replace(/^\[urus-klip\]\s*/, "");
+      job.logs.push(clean);
       if (job.logs.length > 40) job.logs.shift();
+      // Jangan timpa tahap PROGRESS real-time dengan baris debug mentah.
+      if (!job.stage || job.stage === "Memulai analisis video...") job.stage = clean;
       saveJob(job);
     },
     (pct, stage) => applyProgress(job, pct, stage),
     aiChildEnv,
-    aiCfg.apiKey
+    aiCfg.apiKey,
+    {
+      signal: params.signal || null,
+      stallTimeoutMs: 10 * 60_000,
+      totalTimeoutMs: 25 * 60_000,
+      resolveTotalTimeoutMs: ({ stage, currentTotalMs }) => extendTimeoutForStage(stage, currentTotalMs),
+      getStage: () => job.stage,
+    }
   )
     .then((res) => {
       const analysisSource = res.analysisSource || res.meta?.analysisSource || "local";
@@ -1396,7 +1512,7 @@ async function startAnalyzeJob(params, waitSync = false) {
   return job;
 }
 
-async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync = false, requestMusic = {}) {
+async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync = false, requestMusic = {}, opts = {}) {
   const job = jobs.get(jobId);
   if (!job) throw new Error(`Job tidak ditemukan: ${jobId}`);
   if (job.fileStatus === "expired") {
@@ -1459,12 +1575,21 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
       deleteSourceAfter: dropSource,
     },
     (line) => {
-      job.stage = line.replace(/^\[urus-klip\]\s*/, "");
-      job.logs.push(job.stage);
+      const clean = line.replace(/^\[urus-klip\]\s*/, "");
+      job.logs.push(clean);
       if (job.logs.length > 60) job.logs.shift();
+      if (!/^\[clip-\d+\]\s*Shot plan/i.test(clean) && !job.stage) job.stage = clean;
       saveJob(job);
     },
-    (pct, stage) => applyProgress(job, pct, stage)
+    (pct, stage) => applyProgress(job, pct, stage),
+    null,
+    "",
+    {
+      signal: opts.signal || null,
+      stallTimeoutMs: 8 * 60_000,
+      totalTimeoutMs: Math.max(15 * 60_000, 10 * 60_000 + clips.length * 6 * 60_000),
+      getStage: () => job.stage,
+    }
   )
     .then((res) => {
       const newClips = formatClipUrls(jobId, res.clips);
@@ -1752,7 +1877,8 @@ const telegramClip = createTelegramClip({
     analyze: (params) => startAnalyzeJob({ ...params, deferStreaming: true }, true),
     ensureStreaming: ensureTelegramStreaming,
     buildClips: (job, ids) => buildDefaultClips(job, ids),
-    render: (jobId, clips, requestMusic, { deleteSource = true } = {}) => startRenderJob(jobId, clips, deleteSource, true, requestMusic),
+    render: (jobId, clips, requestMusic, { deleteSource = true, signal = null } = {}) =>
+      startRenderJob(jobId, clips, deleteSource, true, requestMusic, { signal }),
   }),
   producePotong: createPotongProducer({
     dir: path.join(TELEGRAM_CLIP_DIR, "potong-src"),

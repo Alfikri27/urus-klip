@@ -54,19 +54,33 @@ export function requestMusicOf(settings) {
  *   render(jobId, clips, requestMusic, { deleteSource }) -> { job, newClips }
  */
 export function createClipProducer({ jobsDir, jobs, saveJob, newJobId, analyze, ensureStreaming, buildClips, render, pollMs = 1500 }) {
-  return async function produce({ url, sourceType, settings, onProgress }) {
+  return async function produce({ url, sourceType, settings, onProgress, isCancelled = () => false, signal = null }) {
     const jobId = newJobId();
     const potong = settings.mode === "potong";
     let phase = "analyze";
-    const timer = setInterval(() => {
+    let lastPct = 0;
+    const emit = (stage, pct) => {
+      const next = Math.max(lastPct, Math.min(93, Math.round(Number(pct) || 0)));
+      lastPct = next;
+      onProgress(String(stage || "").trim() || "Memproses video...", next);
+    };
+    const pushFromJob = () => {
       const job = jobs.get(jobId);
-      if (!job) return;
-      const pct = Number(job.progress) || 0;
-      if (phase === "analyze") onProgress(pct < 45 ? "Mengunduh video" : "Menganalisis video", pct * 0.5);
-      else if (phase === "render") onProgress("Memotong klip", 60 + pct * 0.34);
-    }, pollMs);
+      if (!job || isCancelled()) return;
+      const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
+      const stage = String(job.stage || "").trim();
+      if (phase === "analyze") {
+        const label = stage || (pct < 45 ? "Mengunduh video..." : pct < 90 ? "Mengambil subtitle & transkripsi..." : "Analisis poin penting...");
+        emit(label, pct * 0.48);
+      } else if (phase === "render") {
+        const label = stage || "Menyiapkan render klip...";
+        emit(label, 55 + pct * 0.38);
+      }
+    };
+    const timer = setInterval(pushFromJob, pollMs);
     timer.unref?.();
     try {
+      emit("Membaca info & mengunduh video...", 1);
       const job = await analyze({
         jobId,
         sourceType,
@@ -78,11 +92,14 @@ export function createClipProducer({ jobsDir, jobs, saveJob, newJobId, analyze, 
         language: settings.bahasa,
         aiEnabled: potong ? false : settings.judulAI,
         automation: true,
+        signal,
       });
+      if (isCancelled() || signal?.aborted) return null;
       if (job.status !== "ready") throw new Error(job.error || "Unduh atau analisis video gagal.");
       phase = "stream";
-      onProgress("Menyimpan versi lengkap ke Urus Streaming", 52);
+      emit("Menyimpan versi lengkap ke Urus Streaming...", 50);
       const saved = await ensureStreaming(job);
+      if (isCancelled() || signal?.aborted) return null;
       if (!saved?.link) throw new Error("Versi lengkap belum tersimpan di Urus Streaming.");
 
       let ids;
@@ -106,8 +123,10 @@ export function createClipProducer({ jobsDir, jobs, saveJob, newJobId, analyze, 
       if (potong) clips = clips.map((c) => ({ ...c, customTitle: c.title, customSubtitles: undefined }));
       phase = "render";
       job.progress = 0;
-      onProgress("Memotong klip", 60);
-      const out = await render(jobId, clips, requestMusicOf(settings), { deleteSource: settings.hapusSumber !== false });
+      job.stage = `Menyiapkan render ${ids.length} klip...`;
+      emit(job.stage, 55);
+      const out = await render(jobId, clips, requestMusicOf(settings), { deleteSource: settings.hapusSumber !== false, signal });
+      if (isCancelled() || signal?.aborted) return null;
 
       const byId = new Map((out.job.highlights || []).map((h) => [h.id, h]));
       return {

@@ -28,6 +28,25 @@ const JOB_ID_RE = /^tg-[a-f0-9]{12}$/;
 const DRIVE_HOSTS = new Set(["drive.google.com", "www.drive.google.com", "docs.google.com", "drive.usercontent.google.com"]);
 const YOUTUBE_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"]);
 const DONE_STATES = ["scheduled", "needs_check"];
+const WHISPER_STAGE_RE = /whisper|transkripsi audio|mengekstrak audio 16khz/i;
+const MAX_DYNAMIC_TIMEOUT_MS = 6 * 60 * 60_000;
+
+/** Ekstrak total durasi detik dari teks progres transkripsi (mis. "05:12 / 1:02:30"). */
+export function parseClockDurationSec(stage) {
+  const m = String(stage || "").match(/\/\s*(\d+):(\d{2})(?::(\d{2}))?/);
+  if (!m) return 0;
+  if (m[3] !== undefined) return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/** Perpanjang batas waktu total secara monoton saat masuk transkripsi Whisper (CPU lambat). */
+export function extendTimeoutForStage(stage, currentMaxMs, extraAfterAnalyzeMs = 0) {
+  const base = Math.max(0, Number(currentMaxMs) || 0);
+  if (!WHISPER_STAGE_RE.test(String(stage || ""))) return base;
+  const durSec = parseClockDurationSec(stage);
+  const whisperFloorMs = Math.max(60 * 60_000, 25 * 60_000 + Math.ceil(durSec * 2) * 1000);
+  return Math.min(MAX_DYNAMIC_TIMEOUT_MS, Math.max(base, whisperFloorMs + Math.max(0, Number(extraAfterAnalyzeMs) || 0)));
+}
 
 function fail(message, status = 400) {
   return Object.assign(new Error(message), { status });
@@ -74,10 +93,13 @@ export function createTelegramClip({
   geminiSummary = () => null,
   dryRun = false,
   now = () => Date.now(),
+  stallTimeoutMs = 10 * 60_000,
+  totalTimeoutMs = null,
 }) {
   const statePath = path.join(dir, "jobs.json");
   const mediaDir = path.join(dir, "media");
   const tasks = new Set();
+  const aborters = new Map();
   let queue = Promise.resolve();
   let jobs = [];
   let loadError = null;
@@ -158,11 +180,16 @@ export function createTelegramClip({
   }
 
   function publicJob(job) {
+    const started = job.startedAt ? Date.parse(job.startedAt) : null;
+    const elapsedSec = started && ["running", "queued"].includes(job.status) ? Math.max(0, Math.floor((now() - started) / 1000)) : job.elapsedSec ?? null;
     return {
       id: job.id,
       status: job.status,
       stage: job.stage,
       percent: job.percent,
+      startedAt: job.startedAt || null,
+      lastProgressAt: job.lastProgressAt || null,
+      elapsedSec,
       videoTitle: job.videoTitle || "",
       streamingLink: job.streamingLink || null,
       error: job.error || null,
@@ -233,33 +260,126 @@ export function createTelegramClip({
 
   // ---------- Membuat klip ----------
 
+  const hasFixedTotalTimeout = typeof totalTimeoutMs === "number" && totalTimeoutMs > 0;
+
+  function computeTotalTimeoutMs(job) {
+    if (hasFixedTotalTimeout) return totalTimeoutMs;
+    if (job.engine === "potong") {
+      const parts = Math.max(1, Number(job.settings?.maksPart) || 6);
+      return Math.min(MAX_DYNAMIC_TIMEOUT_MS, Math.max(30 * 60_000, 15 * 60_000 + parts * 5 * 60_000));
+    }
+    const count = Math.max(1, Number(job.settings?.jumlahKlip) || 3);
+    return Math.min(3 * 60 * 60_000, Math.max(20 * 60_000, 10 * 60_000 + count * 6 * 60_000));
+  }
+
+  function renderBufferMs(job) {
+    if (job.engine === "potong") {
+      const parts = Math.max(1, Number(job.settings?.maksPart) || 6);
+      return parts * 5 * 60_000;
+    }
+    const count = Math.max(1, Number(job.settings?.jumlahKlip) || 3);
+    return count * 6 * 60_000;
+  }
+
   async function run(job) {
     if (job.status === "cancelled") return;
+    const ac = new AbortController();
+    aborters.set(job.id, ac);
+    const startTs = now();
+    let maxTotalMs = computeTotalTimeoutMs(job);
+    const extraRenderMs = hasFixedTotalTimeout ? 0 : renderBufferMs(job);
+    const maybeExtendTotal = (stage) => {
+      if (hasFixedTotalTimeout) return;
+      maxTotalMs = extendTimeoutForStage(stage, maxTotalMs, extraRenderMs);
+    };
+    let lastProgressMs = startTs;
+    let timedOut = false;
+    let timeoutError = null;
     job.status = "running";
-    job.stage = "Mengunduh video";
+    job.startedAt = new Date(startTs).toISOString();
+    job.lastProgressAt = job.startedAt;
+    job.stage = "Mengunduh video...";
     job.percent = 1;
     save();
+
+    let rejectTimeout;
+    const timeoutPromise = new Promise((_, reject) => {
+      rejectTimeout = reject;
+    });
+    // Pastikan timeoutPromise tidak pernah memicu unhandledRejection jika timeout terjadi di luar race.
+    timeoutPromise.catch(() => {});
+    const triggerTimeout = (reason) => {
+      if (timeoutError || job.status !== "running") return;
+      timedOut = true;
+      timeoutError = new Error(reason);
+      job.timedOut = true;
+      ac.abort(timeoutError);
+      rejectTimeout(timeoutError);
+    };
+    const checkEvery = Math.min(15_000, Math.max(25, Math.floor(Math.min(stallTimeoutMs, maxTotalMs) / 4)));
+    const watchdog = setInterval(() => {
+      if (job.status !== "running") return;
+      maybeExtendTotal(job.stage);
+      const t = now();
+      if (t - lastProgressMs >= stallTimeoutMs) {
+        const mins = stallTimeoutMs >= 60_000 ? `${Math.max(1, Math.round(stallTimeoutMs / 60_000))} menit` : `${Math.max(1, Math.round(stallTimeoutMs / 1000))} detik`;
+        triggerTimeout(`Proses berhenti tanpa progres nyata selama ${mins} pada tahap "${job.stage}". Kirim link lagi untuk mencoba ulang.`);
+      } else if (t - startTs >= maxTotalMs) {
+        const mins = maxTotalMs >= 60_000 ? `${Math.max(1, Math.round(maxTotalMs / 60_000))} menit` : `${Math.max(1, Math.round(maxTotalMs / 1000))} detik`;
+        triggerTimeout(`Proses melebihi batas waktu total ${mins} pada tahap "${job.stage}". Kirim link lagi untuk mencoba ulang.`);
+      }
+    }, checkEvery);
+    watchdog.unref?.();
+
+    const isStopped = () => job.status === "cancelled" || timedOut;
+    const assertNotStopped = () => {
+      if (timeoutError) throw timeoutError;
+      if (job.status === "cancelled") return true;
+      return false;
+    };
     let out;
     try {
       const make = job.engine === "potong" ? producePotong : produce;
-      out = await make({
-        url: job.url,
-        sourceType: job.sourceType,
-        settings: job.settings,
-        isCancelled: () => job.status === "cancelled",
-        onProgress: (stage, percent) => {
-          job.stage = stage;
-          job.percent = Math.max(job.percent, Math.min(94, Math.round(percent)));
-        },
-      });
-      if (job.status === "cancelled") return;
+      const workPromise = Promise.resolve().then(() =>
+        make({
+          url: job.url,
+          sourceType: job.sourceType,
+          settings: job.settings,
+          signal: ac.signal,
+          isCancelled: isStopped,
+          onProgress: (stage, percent) => {
+            if (isStopped()) return;
+            const nextStage = String(stage || "").trim() || job.stage;
+            const nextPct = Math.max(job.percent, Math.min(93, Math.round(Number(percent) || 0)));
+            if (nextStage !== job.stage || nextPct > job.percent) {
+              lastProgressMs = now();
+              job.lastProgressAt = new Date(lastProgressMs).toISOString();
+            }
+            job.stage = nextStage;
+            job.percent = nextPct;
+            maybeExtendTotal(nextStage);
+          },
+        })
+      );
+      workPromise
+        .then((lateOut) => {
+          if (isStopped()) lateOut?.cleanup?.();
+        })
+        .catch(() => {}); // hindari unhandledRejection bila timeout duluan menang
+      out = await Promise.race([workPromise, timeoutPromise]);
+      if (assertNotStopped()) {
+        dropMedia(job);
+        return;
+      }
       if (!out?.clips?.length) throw new Error("Tidak ada klip yang dihasilkan dari video ini.");
       if (!isValidStreamingLink(out.streamingLink)) throw new Error("Versi lengkap belum tersimpan di Urus Streaming.");
       job.sourceJobId = out.jobId;
       job.videoTitle = String(out.videoTitle || "").slice(0, 200);
       job.streamingLink = out.streamingLink;
-      job.stage = "Membuat caption";
-      job.percent = 95;
+      job.stage = `Membuat caption (0/${out.clips.length})...`;
+      job.percent = 94;
+      lastProgressMs = now();
+      job.lastProgressAt = new Date(lastProgressMs).toISOString();
       fs.mkdirSync(mediaDir, { recursive: true });
       job.clips = out.clips.map((c) => {
         const mediaName = `${crypto.randomBytes(16).toString("hex")}.mp4`;
@@ -269,29 +389,49 @@ export function createTelegramClip({
       });
       save();
       for (const [i, clip] of job.clips.entries()) {
+        if (assertNotStopped()) {
+          dropMedia(job);
+          return;
+        }
+        job.stage = `Membuat caption (${i + 1}/${job.clips.length})...`;
+        lastProgressMs = now();
+        job.lastProgressAt = new Date(lastProgressMs).toISOString();
         // Judul part berurutan dipertahankan supaya "Part N" tidak hilang.
-        const short = job.settings.mode === "potong" || !job.settings.judulAI
-          ? clip.title
-          : await caption({ videoTitle: job.videoTitle, clipTitle: clip.title, excerpt: clip.excerpt }).catch(() => clip.title);
+        const captionPromise =
+          job.settings.mode === "potong" || !job.settings.judulAI
+            ? Promise.resolve(clip.title)
+            : Promise.resolve()
+                .then(() => caption({ videoTitle: job.videoTitle, clipTitle: clip.title, excerpt: clip.excerpt, signal: ac.signal }))
+                .catch(() => clip.title);
+        const short = await Promise.race([captionPromise, timeoutPromise]);
+        if (assertNotStopped()) {
+          dropMedia(job);
+          return;
+        }
         clip.title = clipTitleLine(short, clip.title);
         clip.caption = composeClipCaption(job.streamingLink, clip.title);
-        job.percent = 95 + Math.floor(((i + 1) / job.clips.length) * 4);
+        job.percent = 94 + Math.floor(((i + 1) / job.clips.length) * 5);
       }
-      if (job.status === "cancelled") {
+      if (assertNotStopped()) {
         dropMedia(job);
         return;
       }
       job.status = "done";
       job.stage = "Klip siap";
       job.percent = 100;
+      job.elapsedSec = Math.max(0, Math.floor((now() - startTs) / 1000));
     } catch (err) {
       if (job.status !== "cancelled") {
         job.status = "error";
-        job.stage = "Gagal";
+        job.stage = timedOut ? "Melebihi batas waktu" : "Gagal";
         job.error = scrubAutomationText(err.message || "Proses klip gagal.");
+        job.elapsedSec = Math.max(0, Math.floor((now() - startTs) / 1000));
         dropMedia(job);
+        if (timedOut) job.clips = [];
       }
     } finally {
+      clearInterval(watchdog);
+      aborters.delete(job.id);
       // Salinan sementara dari Urus Potong: sudah disalin ke media/ atau job gagal.
       out?.cleanup?.();
       save();
@@ -347,6 +487,7 @@ export function createTelegramClip({
     if (job.posting?.status === "running") throw fail("Posting sedang berjalan, tidak bisa dibatalkan.", 409);
     job.status = "cancelled";
     job.stage = "Dibatalkan";
+    aborters.get(job.id)?.abort(new Error("Dibatalkan oleh pengguna."));
     dropMedia(job);
     save();
     return publicJob(job);

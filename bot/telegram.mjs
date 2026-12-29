@@ -2,8 +2,11 @@
 import fs from "node:fs";
 import { scrubToken } from "./secure.mjs";
 
+const RETRYABLE_METHODS = new Set(["editMessageText", "sendMessage", "answerCallbackQuery", "deleteMessage", "deleteWebhook", "getUpdates"]);
+
 export function createTelegram({ token, apiBase = "https://api.telegram.org", fetchImpl = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
-  async function send(method, makeBody, { timeoutMs = 30_000, signal } = {}) {
+  async function send(method, makeBody, { timeoutMs = 30_000, signal, retryNetwork = RETRYABLE_METHODS.has(method), maxNetworkRetries = 2 } = {}) {
+    let netAttempts = 0;
     for (let attempt = 0; ; attempt++) {
       let data;
       try {
@@ -11,6 +14,11 @@ export function createTelegram({ token, apiBase = "https://api.telegram.org", fe
         const res = await fetchImpl(`${apiBase}/bot${token}/${method}`, { method: "POST", ...makeBody(), signal: AbortSignal.any(signals) });
         data = await res.json();
       } catch (err) {
+        if (retryNetwork && !signal?.aborted && netAttempts < maxNetworkRetries) {
+          netAttempts += 1;
+          await sleep(400 * netAttempts * netAttempts);
+          continue;
+        }
         throw new Error(`Telegram ${method} gagal: ${scrubToken(err?.name || "jaringan")}`);
       }
       if (data?.ok) return data.result;

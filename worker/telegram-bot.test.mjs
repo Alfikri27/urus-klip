@@ -165,6 +165,7 @@ async function startWorld(t) {
     dir: path.join(dir, "tg"),
     publicBase: "https://worker.example",
     settingsStore,
+    geminiSummary: () => ({ tokens: 1234, costIdr: 50, billing: "gratis" }),
     producePotong: createPotongProducer({ dir: path.join(dir, "potong-src"), base: "http://potong.test", fetchImpl: potongFetch, pollMs: 5, ensureStreaming: async () => ({ link: LINK }) }),
     listMusic: () => [{ id: "lagu-1", name: "Lagu Santai" }],
     dryRun: false,
@@ -505,4 +506,231 @@ test("konfirmasi 'Ya, lanjutkan' menjadwalkan dry-run sekali; restart melanjutka
   await host.sync();
   assert.equal(host.health().connected, false);
   assert.equal(fs.existsSync(path.join(w.dir, "host", "config-cache.json")), false);
+});
+
+test("createTelegram retry network TypeError pada editMessageText dan tidak bocorkan token", async () => {
+  let calls = 0;
+  const tg = createTelegram({
+    token: TOKEN,
+    sleep: async () => {},
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls < 3) throw new TypeError("fetch failed");
+      return json({ ok: true, result: { message_id: 1 } });
+    },
+  });
+  const res = await tg.call("editMessageText", { chat_id: 1, message_id: 1, text: "tes" });
+  assert.equal(res.message_id, 1);
+  assert.equal(calls, 3);
+
+  const alwaysFail = createTelegram({
+    token: TOKEN,
+    sleep: async () => {},
+    fetchImpl: async () => {
+      throw new TypeError(`fetch failed ${TOKEN}`);
+    },
+  });
+  await assert.rejects(alwaysFail.call("editMessageText", { chat_id: 1, message_id: 1, text: "tes" }), (err) => {
+    assert.equal(err.message.includes("AAtoken"), false);
+    assert.match(err.message, /editMessageText gagal: TypeError/);
+    return true;
+  });
+});
+
+test("flow tetap memantau dan mengirim klip walau editMessageText gagal, dan menampilkan info Gemini + waktu berjalan", async (t) => {
+  const w = await startWorld(t);
+  await ready(w);
+  const orig = w.host.flow();
+  assert.ok(orig);
+  // Ganti flow dengan tg yang gagal edit sementara saat Proses.
+  let editFails = 0;
+  const host = createHost({
+    worker: w.worker,
+    secret: SECRET,
+    dataDir: path.join(w.dir, "host"),
+    telegram: ({ token }) =>
+      createTelegram({
+        token,
+        sleep: async () => {},
+        fetchImpl: async (url, opts) => {
+          const method = url.split("/").pop();
+          if (opts.body instanceof FormData) {
+            const form = Object.fromEntries(opts.body.entries());
+            form.bytes = await form.video.text();
+            w.sent.push({ method, ...form });
+            return json({ ok: true, result: { message_id: 900 } });
+          }
+          const payload = JSON.parse(opts.body || "{}");
+          if (method === "getUpdates") return json({ ok: true, result: w.queue.splice(0) });
+          if (method === "editMessageText" && /Waktu berjalan/.test(payload.text || "")) {
+            editFails += 1;
+            w.sent.push({ method, failed: true, ...payload });
+            throw new TypeError("fetch failed");
+          }
+          w.sent.push({ method, ...payload });
+          return json({ ok: true, result: { message_id: method === "sendMessage" ? 901 : payload.message_id } });
+        },
+      }),
+    flowOptions: { pollMs: 10, editGapMs: 0, heartbeatMs: 15, tmpDir: w.dir },
+    pollSeconds: 0,
+  });
+  host.loadCache();
+  await host.sync();
+  await w.push({ callback_query: { id: "c1", from: OWNER, data: w.sent.flatMap((m) => m.reply_markup?.inline_keyboard?.flat() || []).reverse().find((b) => b.text.includes("Urus Clip")).callback_data, message: { chat: { id: OWNER.id, type: "private" } } } }, host);
+  await w.push({ callback_query: { id: "c2", from: OWNER, data: w.sent.flatMap((m) => m.reply_markup?.inline_keyboard?.flat() || []).reverse().find((b) => b.text.includes("Proses")).callback_data, message: { chat: { id: OWNER.id, type: "private" } } } }, host);
+  await host.flow().idle();
+  assert.ok(editFails >= 1, "edit progres sempat gagal TypeError");
+  const progAttempt = w.sent.find((m) => m.failed && /Waktu berjalan/.test(m.text || ""));
+  assert.ok(progAttempt, "pesan progres memuat Waktu berjalan");
+  assert.match(progAttempt.text, /Token Gemini/, "info token Gemini dipertahankan di bagian atas");
+  assert.equal(w.sent.filter((m) => m.method === "sendVideo").length, 2, "klip tetap terkirim penuh");
+  host.stop();
+});
+
+test("flow melaporkan error jelas dalam Bahasa Indonesia bila worker tidak terjangkau terlalu lama", async (t) => {
+  const w = await startWorld(t);
+  await ready(w);
+  const brokenWorker = {
+    ...w.worker,
+    job: async () => {
+      throw Object.assign(new Error("Server Urus Klip belum bisa dihubungi."), { status: 502 });
+    },
+  };
+  const host = createHost({
+    worker: brokenWorker,
+    secret: SECRET,
+    dataDir: path.join(w.dir, "host"),
+    telegram: ({ token }) =>
+      createTelegram({
+        token,
+        fetchImpl: async (url, opts) => {
+          const method = url.split("/").pop();
+          const payload = JSON.parse(opts.body || "{}");
+          if (method === "getUpdates") return json({ ok: true, result: w.queue.splice(0) });
+          w.sent.push({ method, ...payload });
+          return json({ ok: true, result: { message_id: method === "sendMessage" ? 950 : payload.message_id } });
+        },
+      }),
+    flowOptions: { pollMs: 10, editGapMs: 0, workerTimeoutMs: 40, tmpDir: w.dir },
+    pollSeconds: 0,
+  });
+  host.loadCache();
+  await host.sync();
+  const s = host.store.all()[0];
+  s.stage = "running";
+  s.jobId = "tg-112233445566";
+  s.lastStage = "Klip 2/3: merender video (40%)...";
+  host.store.save();
+  host.flow().resume();
+  await host.flow().idle();
+  assert.match(w.lastText(), /tidak bisa dihubungi/i);
+  assert.match(w.lastText(), /Klip 2\/3: merender video/i);
+  assert.match(w.lastText(), /Kirim link lagi/i);
+  host.stop();
+});
+
+test("watchPosting memakai batas postingTimeoutMs lebih panjang, tidak menyuruh kirim link lagi, dan mengarahkan cek Urus Jadwal", async (t) => {
+  const w = await startWorld(t);
+  await ready(w);
+  let calls = 0;
+  const flakyWorker = {
+    ...w.worker,
+    job: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return { id: "tg-112233445566", status: "done", stage: "Klip siap", posting: { status: "running", done: 1, total: 3 } };
+      }
+      throw Object.assign(new Error("Server Urus Klip belum bisa dihubungi."), { status: 502 });
+    },
+  };
+  let fakeNow = Date.parse("2026-12-29T18:00:00+07:00");
+  const host = createHost({
+    worker: flakyWorker,
+    secret: SECRET,
+    dataDir: path.join(w.dir, "host"),
+    telegram: ({ token }) =>
+      createTelegram({
+        token,
+        fetchImpl: async (url, opts) => {
+          const method = url.split("/").pop();
+          const payload = JSON.parse(opts.body || "{}");
+          if (method === "getUpdates") return json({ ok: true, result: w.queue.splice(0) });
+          w.sent.push({ method, ...payload });
+          return json({ ok: true, result: { message_id: method === "sendMessage" ? 960 : payload.message_id } });
+        },
+      }),
+    flowOptions: {
+      pollMs: 10,
+      editGapMs: 0,
+      workerTimeoutMs: 20, // pendek untuk potong, tidak boleh dipakai watchPosting
+      postingTimeoutMs: 100,
+      now: () => {
+        // Setelah panggilan ke-2 gagal, majukan waktu 40ms dulu (lebih dari workerTimeoutMs, kurang dari postingTimeoutMs),
+        // lalu 120ms agar timeout posting tercapai.
+        if (calls === 2) return fakeNow;
+        if (calls === 3) return fakeNow + 50;
+        if (calls >= 4) return fakeNow + 150;
+        return fakeNow;
+      },
+      tmpDir: w.dir,
+    },
+    pollSeconds: 0,
+  });
+  host.loadCache();
+  await host.sync();
+  const s = host.store.all()[0];
+  s.stage = "posting";
+  s.jobId = "tg-112233445566";
+  s.lastStage = "Klip 3/3: merender video";
+  host.store.save();
+  host.flow().resume();
+  await host.flow().idle();
+  assert.ok(calls >= 4, `watchPosting harus bertahan melampaui workerTimeoutMs, calls=${calls}`);
+  assert.match(w.lastText(), /Urus Jadwal/i);
+  assert.match(w.lastText(), /Menjadwalkan klip 1\/3/i);
+  assert.doesNotMatch(w.lastText(), /kirim link lagi/i);
+  assert.equal(host.store.all()[0].stage, "done", "stage harus done agar tidak memicu posting ganda");
+  assert.equal(w.sent.at(-1)?.reply_markup?.inline_keyboard?.flat()?.length || 0, 0, "tidak boleh ada tombol retry posting");
+  host.stop();
+});
+
+test("watchPosting saat worker 404 mengarahkan cek Urus Jadwal tanpa menyuruh kirim link lagi", async (t) => {
+  const w = await startWorld(t);
+  await ready(w);
+  const missingWorker = {
+    ...w.worker,
+    job: async () => {
+      throw Object.assign(new Error("Job tidak ditemukan."), { status: 404 });
+    },
+  };
+  const host = createHost({
+    worker: missingWorker,
+    secret: SECRET,
+    dataDir: path.join(w.dir, "host"),
+    telegram: ({ token }) =>
+      createTelegram({
+        token,
+        fetchImpl: async (url, opts) => {
+          const method = url.split("/").pop();
+          const payload = JSON.parse(opts.body || "{}");
+          if (method === "getUpdates") return json({ ok: true, result: w.queue.splice(0) });
+          w.sent.push({ method, ...payload });
+          return json({ ok: true, result: { message_id: method === "sendMessage" ? 970 : payload.message_id } });
+        },
+      }),
+    flowOptions: { pollMs: 10, editGapMs: 0, tmpDir: w.dir },
+    pollSeconds: 0,
+  });
+  host.loadCache();
+  await host.sync();
+  const s = host.store.all()[0];
+  s.stage = "posting";
+  s.jobId = "tg-112233445566";
+  host.store.save();
+  host.flow().resume();
+  await host.flow().idle();
+  assert.match(w.lastText(), /Urus Jadwal/i);
+  assert.doesNotMatch(w.lastText(), /kirim link lagi/i);
+  assert.equal(host.store.all()[0].stage, "done");
+  host.stop();
 });

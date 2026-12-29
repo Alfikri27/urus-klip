@@ -20,7 +20,28 @@ const kb = (rows) => ({ inline_keyboard: rows });
 const chunk = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n));
 const bar = (pct) => "▓".repeat(Math.round(pct / 10)).padEnd(10, "░");
 
-export function createBotFlow({ tg, worker, store, allow, dryRun = false, tmpDir = os.tmpdir(), pollMs = 4000, editGapMs = 4000, now = () => Date.now() }) {
+const fmtElapsed = (sec) => {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}` : `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+};
+
+export function createBotFlow({
+  tg,
+  worker,
+  store,
+  allow,
+  dryRun = false,
+  tmpDir = os.tmpdir(),
+  pollMs = 4000,
+  editGapMs = 4000,
+  heartbeatMs = 20_000,
+  workerTimeoutMs = 3 * 60_000,
+  postingTimeoutMs = 15 * 60_000,
+  now = () => Date.now(),
+}) {
   const watchers = new Map();
   const denied = new Map();
   let stopped = false;
@@ -137,11 +158,13 @@ export function createBotFlow({ tg, worker, store, allow, dryRun = false, tmpDir
     watchers.set(s.sid, p);
   }
 
-  /** Ambil status job sampai `done(job)` benar. Gangguan sementara ditunggu (maks ~15 menit). */
-  async function follow(s, stage, done, render) {
+  /** Ambil status job sampai `done(job)` benar. Gangguan sementara dicoba ulang; gagal jika worker mati terlalu lama. */
+  async function follow(s, stage, done, render, { timeoutMs = workerTimeoutMs, isPosting = false, defaultStage = null } = {}) {
     let lastText = "";
     let lastEdit = 0;
     let errorSince = 0;
+    let lastStage = defaultStage || s.lastStage || "Memproses video";
+    const startAt = s.startedAt || now();
     while (!stopped && s.stage === stage) {
       let job = null;
       try {
@@ -149,15 +172,41 @@ export function createBotFlow({ tg, worker, store, allow, dryRun = false, tmpDir
         errorSince = 0;
       } catch (err) {
         errorSince ||= now();
-        if (err.status === 404 || now() - errorSince > 15 * 60_000) throw err;
+        if (err.status === 404) {
+          if (isPosting) {
+            throw new Error("Status posting tidak ditemukan di worker (kemungkinan worker dimulai ulang). Cek hasil di Urus Jadwal untuk memastikan statusnya, dan jangan memicu posting ulang sebelum dicek.");
+          }
+          throw new Error(`Job tidak ditemukan (kemungkinan worker dimulai ulang) pada tahap "${lastStage}". Kirim link lagi untuk mencoba ulang.`);
+        }
+        if (now() - errorSince >= timeoutMs) {
+          const mins = timeoutMs >= 60_000 ? `${Math.max(1, Math.round(timeoutMs / 60_000))} menit` : `${Math.max(1, Math.round(timeoutMs / 1000))} detik`;
+          if (isPosting) {
+            throw new Error(`Koneksi ke worker Urus Klip terputus selama ${mins} saat memantau posting (${lastStage}). Cek hasil di Urus Jadwal untuk memastikan statusnya.`);
+          }
+          throw new Error(`Worker Urus Klip tidak bisa dihubungi selama ${mins} pada tahap "${lastStage}". Kirim link lagi untuk mencoba ulang.`);
+        }
       }
       if (job) {
         if (s.stage !== stage) return null;
+        if (isPosting) {
+          if (job.posting) {
+            lastStage = `Menjadwalkan klip ${job.posting.done}/${job.posting.total}`;
+          }
+        } else if (job.stage) {
+          lastStage = job.stage;
+          s.lastStage = lastStage;
+        }
         if (done(job)) return job;
-        const { text, markup } = render(job);
-        if (text !== lastText && now() - lastEdit >= editGapMs) {
-          await show(s, text, markup).catch((err) => console.error("[bot]", err.message));
-          lastText = text;
+        const { text, markup } = render(job, Math.max(0, Math.floor((now() - startAt) / 1000)));
+        const elapsedSinceEdit = now() - lastEdit;
+        const shouldEdit = (text !== lastText && elapsedSinceEdit >= editGapMs) || (heartbeatMs > 0 && elapsedSinceEdit >= heartbeatMs);
+        if (shouldEdit) {
+          try {
+            await show(s, text, markup);
+            lastText = text;
+          } catch (err) {
+            console.error("[bot]", err.message);
+          }
           lastEdit = now();
         }
       }
@@ -167,17 +216,31 @@ export function createBotFlow({ tg, worker, store, allow, dryRun = false, tmpDir
   }
 
   async function watchCut(s) {
+    let shownPct = 0;
     const job = await follow(
       s,
       "running",
       (j) => !["queued", "running"].includes(j.status),
-      (j) => ({ text: `⏳ ${j.stage}\n${bar(j.percent)} ${j.percent}%`, markup: kb([[btn("✖ Batal", s.sid, "x")]]) }),
+      (j, localElapsedSec) => {
+        const rawPct = Math.max(0, Math.min(99, Math.round(Number(j.percent) || 0)));
+        shownPct = Math.max(shownPct, rawPct);
+        const stageText = String(j.stage || "Memproses video...").trim();
+        const elapsed = Number.isFinite(j.elapsedSec) && j.elapsedSec !== null ? j.elapsedSec : localElapsedSec;
+        return {
+          text: `${geminiLine(s.gemini)}⏳ ${stageText}\n${bar(shownPct)} ${shownPct}%\nWaktu berjalan: ${fmtElapsed(elapsed)}`,
+          markup: kb([[btn("✖ Batal", s.sid, "x")]]),
+        };
+      },
     );
     if (!job) return;
     if (job.status !== "done") {
       s.stage = "done";
       store.save();
-      return show(s, job.status === "cancelled" ? "Dibatalkan." : `❌ Gagal: ${job.error || "proses klip gagal."}\n\nKirim link lagi untuk mencoba ulang.`);
+      if (job.status === "cancelled") return show(s, `${geminiLine(s.gemini)}Dibatalkan.`);
+      const last = s.lastStage ? ` (tahap terakhir: ${s.lastStage})` : "";
+      const errMsg = String(job.error || "proses klip gagal.").trim();
+      const hint = /kirim link lagi/i.test(errMsg) ? "" : "\n\nKirim link lagi untuk mencoba ulang.";
+      return show(s, `${geminiLine(s.gemini)}❌ Gagal${last}: ${errMsg}${hint}`);
     }
     s.stage = "sending";
     store.save();
@@ -185,10 +248,12 @@ export function createBotFlow({ tg, worker, store, allow, dryRun = false, tmpDir
   }
 
   async function sendClips(s, job) {
-    await show(s, `✅ ${job.clips.length} klip siap. Mengirim ke chat…`);
+    const total = job.clips.length;
+    await show(s, `${geminiLine(s.gemini)}✅ ${total} klip siap. Mengirim ke chat…`).catch((err) => console.error("[bot]", err.message));
     for (const [i, clip] of job.clips.entries()) {
       if (stopped || s.stage !== "sending") return;
       if (s.sent.includes(clip.id) || !allow.has(s.userId)) continue;
+      await show(s, `${geminiLine(s.gemini)}📤 Mengirim klip ${i + 1}/${total}…`).catch((err) => console.error("[bot]", err.message));
       const file = path.join(tmpDir, `urus-klip-${s.sid}-${i + 1}.mp4`);
       try {
         const size = await worker.download(s.jobId, clip.id, file);
@@ -250,12 +315,21 @@ export function createBotFlow({ tg, worker, store, allow, dryRun = false, tmpDir
   }
 
   async function watchPosting(s) {
-    const job = await follow(
-      s,
-      "posting",
-      (j) => !j.posting || j.posting.status === "done",
-      (j) => ({ text: `📤 Menjadwalkan klip ${j.posting.done}/${j.posting.total}…` }),
-    );
+    let job;
+    try {
+      job = await follow(
+        s,
+        "posting",
+        (j) => !j.posting || j.posting.status === "done",
+        (j) => ({ text: `📤 Menjadwalkan klip ${j.posting.done}/${j.posting.total}…` }),
+        { timeoutMs: postingTimeoutMs, isPosting: true, defaultStage: "Menjadwalkan klip" },
+      );
+    } catch (err) {
+      s.stage = "done";
+      store.save();
+      await show(s, `⚠️ ${err.message}`).catch(() => {});
+      return;
+    }
     if (!job) return;
     const p = job.posting;
     if (!p) {
@@ -301,8 +375,10 @@ export function createBotFlow({ tg, worker, store, allow, dryRun = false, tmpDir
   async function startCut(s) {
     s.stage = "running";
     s.input = null;
+    s.startedAt = now();
+    s.lastStage = "Menunggu antrean";
     store.save();
-    await show(s, "⏳ Menunggu antrean…");
+    await show(s, `${geminiLine(s.gemini)}⏳ Menunggu antrean…`).catch((err) => console.error("[bot]", err.message));
     try {
       const settings = Object.fromEntries(engineKeys(s).map((k) => [k, s.settings[k]]));
       const job = await worker.start({ url: s.url, engine: s.engine, settings, requestId: `bot-${s.sid}`, simpanDefault: false });

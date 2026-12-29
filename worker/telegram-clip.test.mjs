@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { classifySource, createTelegramClip, handleTelegramClip, loadBotSecret, SECRET_HEADER } from "./telegram-clip.mjs";
+import { classifySource, createTelegramClip, extendTimeoutForStage, handleTelegramClip, loadBotSecret, parseClockDurationSec, SECRET_HEADER } from "./telegram-clip.mjs";
 import { DEFAULTS, applyPatch, createSettingsStore } from "./telegram-clip-settings.mjs";
 import { applyRenderSettings, createClipProducer, planParts } from "./telegram-clip-produce.mjs";
 import { handleAutomation, isAuthorized } from "./automation-http.mjs";
@@ -326,4 +326,203 @@ test("produce: urutan analisis -> versi lengkap -> render dengan pengaturan", as
 test("planParts dan applyRenderSettings", () => {
   assert.equal(planParts(900, { durasiPart: 180, lewatiGenap: false, maksPart: 2 }, "V").length, 2);
   assert.equal(applyRenderSettings([{}], { ...DEFAULTS, formatJudul: "none" })[0].showTitle, false);
+});
+
+test("watchdog stall: hentikan job, bebaskan antrean, abaikan hasil terlambat", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tgc-wd-"));
+  const settingsStore = createSettingsStore(path.join(dir, "settings.json"));
+  let aborted = false;
+  let calls = 0;
+  let releaseLate;
+  const service = createTelegramClip({
+    dir,
+    publicBase: "https://worker.example",
+    settingsStore,
+    stallTimeoutMs: 80,
+    totalTimeoutMs: 5000,
+    produce: async ({ signal, onProgress }) => {
+      calls += 1;
+      if (calls === 1) {
+        signal.addEventListener("abort", () => { aborted = true; }, { once: true });
+        onProgress("Klip 1/3: mendeteksi adegan & wajah (25%)...", 62);
+        // Progres berulang identik tidak boleh menyembunyikan stall.
+        const hb = setInterval(() => onProgress("Klip 1/3: mendeteksi adegan & wajah (25%)...", 62), 20);
+        await new Promise((r) => { releaseLate = r; });
+        clearInterval(hb);
+        const filePath = path.join(dir, "late.mp4");
+        fs.writeFileSync(filePath, "late");
+        return { jobId: "klip-late", videoTitle: "Late", streamingLink: LINK, clips: [{ clipId: "c1", title: "Late", excerpt: "", filePath }] };
+      }
+      const filePath = path.join(dir, "ok.mp4");
+      fs.writeFileSync(filePath, "ok");
+      return { jobId: "klip-ok", videoTitle: "OK", streamingLink: LINK, clips: [{ clipId: "c1", title: "OK", excerpt: "", filePath }] };
+    },
+    caption: async ({ clipTitle }) => clipTitle,
+    client: { callTool: async () => ({ channels: [] }) },
+  });
+
+  const j1 = service.startJob({ url: YT });
+  const j2 = service.startJob({ url: YT });
+  await service.idle();
+  releaseLate?.();
+  await new Promise((r) => setTimeout(r, 30));
+
+  const r1 = service.getJob(j1.id);
+  const r2 = service.getJob(j2.id);
+  assert.equal(aborted, true, "AbortSignal harus terpanggil saat stall");
+  assert.equal(r1.status, "error");
+  assert.equal(r1.stage, "Melebihi batas waktu");
+  assert.match(r1.error, /tanpa progres nyata/i);
+  assert.match(r1.error, /mendeteksi adegan & wajah/i);
+  assert.equal(r1.clips.length, 0, "hasil terlambat tidak boleh masuk ke job timeout");
+  assert.equal(r2.status, "done", "antrean harus bebas sehingga job berikutnya selesai");
+});
+
+test("produce meneruskan stage nyata secara monoton dan mengirim AbortSignal", async () => {
+  const jobs = new Map();
+  const seen = [];
+  let sawAnalyzeSignal = false;
+  let sawRenderSignal = false;
+  const ac = new AbortController();
+  const produce = createClipProducer({
+    jobsDir: "C:/jobs",
+    jobs,
+    saveJob: () => {},
+    newJobId: () => "klip-prog",
+    pollMs: 10,
+    analyze: async (p) => {
+      sawAnalyzeSignal = p.signal === ac.signal;
+      const job = { id: p.jobId, status: "analyzing", progress: 20, stage: "Mengunduh YouTube (42% · 12.3/29.4 MB)..." };
+      jobs.set(job.id, job);
+      await new Promise((r) => setTimeout(r, 25));
+      job.progress = 85;
+      job.stage = "Subtitle YouTube terbaca instan (100 segmen)...";
+      await new Promise((r) => setTimeout(r, 25));
+      job.status = "ready";
+      job.meta = { title: "Uji", duration: 120 };
+      job.highlights = [{ id: "clip-1", score: 90, excerpt: "ok" }];
+      return job;
+    },
+    ensureStreaming: async () => ({ link: LINK }),
+    buildClips: (job, ids) => ids.map((id) => ({ id, title: "Klip 1" })),
+    render: async (id, clips, _music, opts) => {
+      sawRenderSignal = opts.signal === ac.signal;
+      const job = jobs.get(id);
+      job.progress = 35;
+      job.stage = "Klip 1/1: mendeteksi adegan & wajah (65%)...";
+      await new Promise((r) => setTimeout(r, 25));
+      job.progress = 70;
+      job.stage = "Klip 1/1: merender video (52%)...";
+      await new Promise((r) => setTimeout(r, 25));
+      return { job, newClips: clips.map((c) => ({ ...c, fileName: `${c.id}.mp4` })) };
+    },
+  });
+  await produce({
+    url: YT,
+    sourceType: "youtube",
+    settings: { ...DEFAULTS, jumlahKlip: 1 },
+    signal: ac.signal,
+    onProgress: (stage, pct) => seen.push({ stage, pct }),
+  });
+  assert.equal(sawAnalyzeSignal, true);
+  assert.equal(sawRenderSignal, true);
+  assert.ok(seen.some((x) => x.stage.includes("12.3/29.4 MB")), "stage MB unduhan diteruskan");
+  assert.ok(seen.some((x) => x.stage.includes("mendeteksi adegan & wajah")), "stage deteksi diteruskan");
+  assert.ok(seen.some((x) => x.stage.includes("merender video")), "stage render diteruskan");
+  for (let i = 1; i < seen.length; i++) {
+    assert.ok(seen[i].pct >= seen[i - 1].pct, `progres mundur: ${seen[i - 1].pct} -> ${seen[i].pct}`);
+  }
+});
+
+test("timeout saat membuat caption berhenti seketika, tanpa unhandledRejection, media bersih, hasil terlambat tidak dikirim", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tgc-cap-to-"));
+  const settingsStore = createSettingsStore(path.join(dir, "settings.json"));
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  let releaseCaption;
+  let captionAborted = false;
+  let captionFinished = false;
+  let calls = 0;
+  try {
+    const service = createTelegramClip({
+      dir,
+      publicBase: "https://worker.example",
+      settingsStore,
+      stallTimeoutMs: 70,
+      totalTimeoutMs: 5000,
+      produce: async () => {
+        calls += 1;
+        const filePath = path.join(dir, `src-${calls}.mp4`);
+        fs.writeFileSync(filePath, `video ${calls}`);
+        return {
+          jobId: `klip-${calls}`,
+          videoTitle: `Video ${calls}`,
+          streamingLink: LINK,
+          clips: [{ clipId: "c1", title: `Judul Asli ${calls}`, excerpt: "isi", filePath }],
+        };
+      },
+      caption: async ({ clipTitle, signal }) => {
+        if (calls === 1) {
+          signal?.addEventListener("abort", () => { captionAborted = true; }, { once: true });
+          await new Promise((r) => { releaseCaption = r; });
+          captionFinished = true;
+          return "Judul Terlambat";
+        }
+        return `OK ${clipTitle}`;
+      },
+      client: { callTool: async () => ({ channels: [] }) },
+    });
+
+    const t0 = Date.now();
+    const j1 = service.startJob({ url: YT });
+    const j2 = service.startJob({ url: YT });
+    await service.idle();
+    const elapsed = Date.now() - t0;
+
+    assert.ok(elapsed < 1000, `harus langsung berhenti saat timeout caption, tapi menunggu ${elapsed}ms`);
+    assert.equal(captionFinished, false, "tidak boleh menunggu caption selesai");
+    assert.equal(captionAborted, true, "signal harus di-abort saat timeout caption");
+
+    // Lepaskan caption terlambat dan beri waktu event loop untuk menangkap unhandledRejection bila ada.
+    releaseCaption?.();
+    await new Promise((r) => setTimeout(r, 40));
+
+    const r1 = service.getJob(j1.id);
+    const r2 = service.getJob(j2.id);
+    assert.equal(r1.status, "error");
+    assert.equal(r1.stage, "Melebihi batas waktu");
+    assert.match(r1.error, /Membuat caption \(1\/1\)/i);
+    assert.equal(r1.clips.length, 0, "klip hasil terlambat tidak boleh tersisa/dikirim");
+    const mediaDir = path.join(dir, "media");
+    assert.equal(fs.existsSync(mediaDir) ? fs.readdirSync(mediaDir).length : 1, 1, "hanya media job 2 yang boleh tersisa");
+    assert.equal(r2.status, "done", "antrean bebas sehingga job berikutnya selesai");
+    assert.equal(r2.clips[0].title, "OK Judul Asli 2");
+    assert.equal(unhandled.length, 0, `tidak boleh ada unhandledRejection: ${unhandled}`);
+  } finally {
+    releaseCaption?.();
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("parseClockDurationSec dan extendTimeoutForStage menyesuaikan batas waktu Whisper secara monoton", () => {
+  assert.equal(parseClockDurationSec("Transkripsi audio (10% — 05:00 / 50:00)..."), 3000);
+  assert.equal(parseClockDurationSec("Transkripsi audio (10% — 0:15:00 / 1:30:00)..."), 5400);
+  assert.equal(parseClockDurationSec("Mengunduh YouTube (42%)..."), 0);
+
+  const m = 60_000;
+  // Non-Whisper tetap pada batas awal.
+  assert.equal(extendTimeoutForStage("Mengunduh YouTube (42%)...", 25 * m), 25 * m);
+  assert.equal(extendTimeoutForStage("Subtitle YouTube terbaca instan (100 segmen)...", 25 * m), 25 * m);
+  // Masuk Whisper tanpa info durasi naik ke minimal 60 menit (+ buffer render bila ada).
+  assert.equal(extendTimeoutForStage("Memuat model Whisper AI (base)...", 25 * m), 60 * m);
+  assert.equal(extendTimeoutForStage("Memuat model Whisper AI (base)...", 28 * m, 18 * m), 78 * m);
+  // Video 50 menit (3000 dtk): 25 mnt + 6000 dtk = 125 mnt.
+  assert.equal(extendTimeoutForStage("Transkripsi audio (12% — 06:00 / 50:00)...", 60 * m), 125 * m);
+  // Video 2 jam (7200 dtk): 25 mnt + 14400 dtk = 265 mnt.
+  assert.equal(extendTimeoutForStage("Transkripsi audio (5% — 06:00 / 2:00:00)...", 125 * m), 265 * m);
+  // Monoton: tidak menyusut saat tahap berikutnya.
+  assert.equal(extendTimeoutForStage("Menganalisis poin penting...", 265 * m), 265 * m);
+  // Dibatasi maksimum 6 jam.
+  assert.equal(extendTimeoutForStage("Transkripsi audio (1% — 01:00 / 10:00:00)...", 25 * m), 360 * m);
 });
