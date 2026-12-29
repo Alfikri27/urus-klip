@@ -1,10 +1,11 @@
 /**
- * Alur bot: link -> ringkasan pengaturan -> potong (progres) -> kirim klip terproteksi
- * -> pilih akun -> posting/jadwal -> konfirmasi -> hasil per akun.
+ * Alur bot: link -> "Urus Potong atau Urus Clip?" -> pengaturan bercentang (satu pesan yang diedit)
+ * -> Proses (progres) -> kirim klip terproteksi -> pilih akun -> posting/jadwal -> konfirmasi -> hasil.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { applies, choose, engineKeys, parseInput, promptFor, settingsKeyboard, summaryText, tabsFor } from "./form.mjs";
 
 const PREFIX = "k";
 const PAGE = 8;
@@ -46,50 +47,81 @@ export function createBotFlow({ tg, worker, store, allow, dryRun = false, tmpDir
 
   // ---------- Pengaturan ----------
 
-  const applies = (spec, settings) => !spec.modes || spec.modes.includes(settings.mode);
-  const pretty = (spec, value) => {
-    if (spec.type === "bool") return value ? "Aktif" : "Mati";
-    if (spec.type === "enum") return spec.choices.find((c) => c.value === value)?.label || String(value);
-    if (spec.type === "text") return value || "(kosong)";
-    return `${value}${spec.unit ? ` ${spec.unit}` : ""}`;
-  };
-  const summary = (s) =>
-    s.options.filter((o) => applies(o, s.settings)).map((o) => `• ${o.label}: ${pretty(o, s.settings[o.key])}`).join("\n");
   const geminiLine = (g) =>
     g ? `Token Gemini terpakai: ${Number(g.tokens || 0).toLocaleString("id-ID")} · perkiraan Rp ${Math.round(g.costIdr || 0).toLocaleString("id-ID")} · API ${BILLING[g.billing] || "belum diverifikasi"}\n\n` : "";
 
-  const menu = (s) =>
-    show(
+  const engineName = (e) => (e === "potong" ? "Urus Potong" : "Urus Clip");
+
+  function engineMenu(s, note = "") {
+    return show(
       s,
-      `${geminiLine(s.gemini)}Link diterima:\n${s.url}\n\nPengaturan untuk klip ini:\n${summary(s)}`,
-      kb([[btn("✂️ Mulai potong", s.sid, "go")], [btn("⚙️ Ubah pengaturan", s.sid, "set")], [btn("✖ Batal", s.sid, "x")]]),
+      `${geminiLine(s.gemini)}Link diterima:\n${s.url}\n\nUrus Potong atau Urus Clip?\n• Urus Potong: video utuh dipotong jadi beberapa part berurutan.\n• Urus Clip: AI memilih momen terbaik jadi klip pendek.${note ? `\n\n⚠️ ${note}` : ""}`,
+      kb([[btn("✂️ Urus Potong", s.sid, "e", "potong"), btn("🎬 Urus Clip", s.sid, "e", "clip")], [btn("✖ Batal", s.sid, "x")]]),
     );
-
-  function settingsMenu(s) {
-    const rows = s.options
-      .filter((o) => applies(o, s.settings))
-      .map((o) => [btn(`${o.label}: ${pretty(o, s.settings[o.key])}`.slice(0, 60), s.sid, "o", o.key)]);
-    return show(s, "Ubah pengaturan untuk klip ini saja. Default diatur di panel Urus Klip.", kb([...rows, [btn("⬅️ Selesai", s.sid, "back")]]));
   }
 
-  async function setValue(s, spec, value) {
-    s.settings[spec.key] = value;
-    s.input = null;
+  function menu(s, note = "") {
+    if (!s.engine) return engineMenu(s, note);
+    const head = `${geminiLine(s.gemini)}${engineName(s.engine)}\n${s.url}`;
+    const warn = note ? `\n\n⚠️ ${note}` : "";
+    const spec = s.input && s.form[s.engine].find((f) => f.key === s.input);
+    if (spec) return show(s, `${head}\n\n${promptFor(spec, s.settings)}${warn}`, kb([[btn("⬅️ Kembali", s.sid, "back")]]));
+    return show(s, `${head}\n\n${summaryText(s)}\n\nKetuk pilihan untuk mengubah, lalu tekan Proses.${warn}`, settingsKeyboard(s, btn));
+  }
+
+  function update(s, note) {
     store.save();
-    await settingsMenu(s);
+    return menu(s, note);
   }
 
-  async function openOption(s, spec) {
-    if (spec.type === "bool") return setValue(s, spec, !s.settings[spec.key]);
-    if (spec.type === "enum") {
-      const rows = spec.choices.map((c, i) => [btn(`${s.settings[spec.key] === c.value ? "✅ " : ""}${c.label}`, s.sid, "v", spec.key, i)]);
-      return show(s, `Pilih ${spec.label}:`, kb([...rows, [btn("⬅️ Kembali", s.sid, "set")]]));
+  /** Ambil default + daftar pilihan terbaru dari worker (mengikuti form web). */
+  async function loadDefaults() {
+    const d = await worker.settings();
+    if (!d.form) throw new Error("Server Urus Klip belum diperbarui. Coba lagi sebentar.");
+    return { settings: d.settings, form: d.form, gemini: d.gemini };
+  }
+
+  /** Sesi dari versi bot sebelumnya: diganti layar baru tanpa memulai apa pun. */
+  async function upgrade(s) {
+    Object.assign(s, await loadDefaults(), { ui: 2, engine: null, input: null });
+    store.save();
+    return engineMenu(s, "Menu bot sudah diperbarui. Pilih lagi dari sini.");
+  }
+
+  async function onSetting(s, action, a, b) {
+    if (action === "eng") {
+      s.engine = null;
+      s.input = null;
+      return update(s);
     }
-    s.input = spec.key;
-    store.save();
-    const quick = chunk((spec.quick || []).map((n) => btn(String(n), s.sid, "n", spec.key, n)), 4);
-    const hint = spec.type === "number" ? `Ketik angka ${spec.min}-${spec.max} atau pilih:` : `Ketik ${spec.label.toLowerCase()} (atau - untuk mengosongkan).`;
-    return show(s, `${spec.label}. ${hint}`, kb([...quick, [btn("⬅️ Kembali", s.sid, "set")]]));
+    if (action === "e" && ["potong", "clip"].includes(a)) {
+      if (a === "potong" && !/youtube\.com|youtu\.be/i.test(s.url)) return update(s, "Urus Potong hanya untuk link YouTube. Untuk link ini pakai Urus Clip.");
+      s.engine = a;
+      s.input = null;
+      s.tab = tabsFor(s)[0]?.id || null;
+      return update(s);
+    }
+    if (!s.engine) return;
+    if (action === "back") {
+      s.input = null;
+      return update(s);
+    }
+    if (action === "tb") {
+      s.tab = a;
+      s.input = null;
+      return update(s);
+    }
+    const spec = s.form[s.engine].find((f) => f.key === a);
+    if (!spec || !applies(s, spec)) return;
+    if (action === "i") {
+      s.input = spec.key;
+      return update(s);
+    }
+    if (action === "b" && spec.type === "bool") choose(s, spec, b === "1");
+    else if (action === "v" && spec.choices?.[b]) choose(s, spec, spec.choices[b].value);
+    else if (action === "n" && spec.quick?.includes(Number(b))) choose(s, spec, Number(b));
+    else return;
+    return update(s);
   }
 
   // ---------- Potong & kirim ----------
@@ -272,7 +304,8 @@ export function createBotFlow({ tg, worker, store, allow, dryRun = false, tmpDir
     store.save();
     await show(s, "⏳ Menunggu antrean…");
     try {
-      const job = await worker.start({ url: s.url, settings: s.settings, requestId: `bot-${s.sid}`, simpanDefault: false });
+      const settings = Object.fromEntries(engineKeys(s).map((k) => [k, s.settings[k]]));
+      const job = await worker.start({ url: s.url, engine: s.engine, settings, requestId: `bot-${s.sid}`, simpanDefault: false });
       s.jobId = job.id;
       store.save();
     } catch (err) {
@@ -318,28 +351,30 @@ export function createBotFlow({ tg, worker, store, allow, dryRun = false, tmpDir
     if (!(await allow.check(who))) return deny(chatId, who.userId);
 
     if (start) return say(chatId, "Kirim link video YouTube atau Google Drive. Saya potong jadi klip, kirim ke chat ini, lalu kamu pilih akunnya.");
-    if (/^\/(help|bantuan)/.test(text)) return say(chatId, "Kirim link YouTube / Google Drive → Mulai potong → pilih akun → Posting sekarang atau Jadwalkan otomatis.\n\n/pengaturan untuk melihat default klip.");
+    if (/^\/(help|bantuan)/.test(text)) return say(chatId, "Kirim link YouTube / Google Drive → Urus Potong atau Urus Clip → centang pengaturan → Proses → pilih akun → Posting sekarang atau Jadwalkan otomatis.\n\n/pengaturan untuk melihat default.");
     if (/^\/pengaturan/.test(text)) {
       const d = await worker.settings();
-      return say(chatId, `${geminiLine(d.gemini)}Default klip (ubah di panel Urus Klip):\n${summary({ options: d.options, settings: d.settings })}`);
+      const of = (engine) => `${engineName(engine)}\n${summaryText({ engine, form: d.form, settings: d.settings })}`;
+      return say(chatId, `${geminiLine(d.gemini)}Default (mengikuti form web / panel Urus Klip):\n\n${of("clip")}\n\n${of("potong")}`);
     }
 
     const link = text.match(LINK_RE)?.[0];
     if (link) {
-      const d = await worker.settings();
+      const d = await loadDefaults();
       for (const old of store.all()) if (old.userId === who.userId) old.input = null;
-      const s = store.create({ chatId, userId: who.userId, url: link, settings: d.settings, options: d.options, gemini: d.gemini, stage: "menu", msgId: null, sent: [], selected: [], accounts: [] });
+      const s = store.create({ chatId, userId: who.userId, url: link, ...d, ui: 2, engine: null, tab: null, stage: "menu", msgId: null, sent: [], selected: [], accounts: [] });
       return menu(s);
     }
 
-    const waiting = store.all().filter((s) => s.userId === who.userId && s.input && s.stage === "menu").pop();
+    const waiting = store.all().filter((s) => s.userId === who.userId && s.ui === 2 && s.input && s.stage === "menu").pop();
     if (waiting && text && !text.startsWith("/")) {
-      const spec = waiting.options.find((o) => o.key === waiting.input);
+      const spec = waiting.form[waiting.engine].find((f) => f.key === waiting.input);
       await tg.call("deleteMessage", { chat_id: chatId, message_id: message.message_id }).catch(() => {});
-      if (spec.type === "text") return setValue(waiting, spec, text === "-" ? "" : text.replace(/\s+/g, " ").slice(0, spec.max));
-      const n = Number(text);
-      if (!Number.isInteger(n) || n < spec.min || n > spec.max) return say(chatId, `Isi angka bulat ${spec.min}-${spec.max}.`);
-      return setValue(waiting, spec, n);
+      const parsed = parseInput(spec, text);
+      if (parsed.error) return menu(waiting, parsed.error);
+      choose(waiting, spec, parsed.value);
+      waiting.input = null;
+      return update(waiting);
     }
     return say(chatId, "Kirim link video YouTube atau Google Drive.");
   }
@@ -354,20 +389,10 @@ export function createBotFlow({ tg, worker, store, allow, dryRun = false, tmpDir
     await answer();
     if (action === "noop") return;
     if (action === "x") return cancel(s);
-    const spec = s.options.find((o) => o.key === a);
     if (s.stage === "menu") {
-      if (action === "go") return startCut(s);
-      if (action === "set") {
-        s.input = null;
-        return settingsMenu(s);
-      }
-      if (action === "back") {
-        s.input = null;
-        return menu(s);
-      }
-      if (action === "o" && spec) return openOption(s, spec);
-      if (action === "v" && spec?.choices?.[b]) return setValue(s, spec, spec.choices[b].value);
-      if (action === "n" && spec?.quick?.includes(Number(b))) return setValue(s, spec, Number(b));
+      if (s.ui !== 2) return upgrade(s);
+      if (action === "go") return s.engine ? startCut(s) : engineMenu(s);
+      return onSetting(s, action, a, b);
     }
     if (s.stage === "pick" || s.stage === "confirm") {
       if (action === "yes" && s.stage === "confirm") return confirmPost(s);

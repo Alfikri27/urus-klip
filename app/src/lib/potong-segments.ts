@@ -1,3 +1,4 @@
+import { choicesOf, quickOf } from "./clip-options";
 export interface PlannedSegment {
   index: number;
   totalParts: number;
@@ -15,15 +16,10 @@ export interface PlannedSegment {
 
 export const DEFAULT_POTONG_WORKER_URL = "https://potong-api.sabaksentral.com";
 
-export const QUICK_DURATIONS_MINUTES = [1, 2, 3, 4, 5, 10] as const;
+// Sumber bersama dengan bot Telegram & MCP: app/src/shared/clip-options.json.
+export const QUICK_DURATIONS_MINUTES: number[] = quickOf("potongDurasi").map((seconds) => seconds / 60);
 
-export const POTONG_QUALITY_OPTIONS = [
-  { value: "360", label: "360p" },
-  { value: "480", label: "480p" },
-  { value: "720", label: "720p" },
-  { value: "1080", label: "1080p" },
-  { value: "best", label: "Tertinggi (Best)" },
-] as const;
+export const POTONG_QUALITY_OPTIONS = choicesOf<"360" | "480" | "720" | "1080" | "best">("potongResolusi");
 
 export type PotongQuality = (typeof POTONG_QUALITY_OPTIONS)[number]["value"];
 

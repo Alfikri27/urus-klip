@@ -20,6 +20,7 @@ import { computeDeadline, MSG_DELIVERED, MSG_EXPIRED } from "@/lib/potong-autode
 import { describePotongSettings, minutesToSeconds, pickValidParts } from "@/lib/potong-chat";
 import {
   DEFAULT_POTONG_SETTINGS,
+  POTONG_QUALITY_OPTIONS,
   isPotongQuality,
   normalizePotongSettings,
   parseYouTubeId,
@@ -28,6 +29,8 @@ import {
   type PotongSettings,
 } from "@/lib/potong-segments";
 import type { PotongJob, PotongSplitPayload, PotongVideoInfo } from "@/lib/potong-types";
+import { fetchSharedSettings, saveSharedPatch } from "@/lib/server-settings";
+import { useSharedSync } from "@/lib/useSharedSync";
 import type { ChatAction, ManyPagePrefill } from "@/lib/chat";
 import type { ConfirmDialogConfig, CookiesStatus } from "@/lib/types";
 import { DurationSelector } from "./DurationSelector";
@@ -91,6 +94,9 @@ export const PotongSection = forwardRef<
   const resultsRef = useRef<HTMLDivElement | null>(null);
 
   const notify = (text: string, tone: "ok" | "err" = "ok") => setNotice({ tone, text });
+  // Pilihan potong terakhir ikut tersimpan di server supaya bot Telegram memulai dari sini.
+  const [syncReady, setSyncReady] = useState(false);
+  useSharedSync({ potongDurasi: segmentSeconds, potongResolusi: quality }, syncReady);
 
   useEffect(() => {
     try {
@@ -105,6 +111,13 @@ export const PotongSection = forwardRef<
     } catch {
       // abaikan
     }
+    void fetchSharedSettings().then((shared) => {
+      if (shared) {
+        if (typeof shared.potongDurasi === "number") setSegmentSeconds(shared.potongDurasi);
+        if (isPotongQuality(shared.potongResolusi)) setQuality(shared.potongResolusi);
+      }
+      setSyncReady(true);
+    });
   }, []);
 
   const refreshHealth = useCallback(async () => {
@@ -250,6 +263,7 @@ export const PotongSection = forwardRef<
     setStartingSplit(true);
     setUploadState(null);
     try {
+      void saveSharedPatch({ potongDurasi: payload.segmentSeconds, potongResolusi: payload.quality });
       const res = await startPotongYouTubeSplit(payload);
       setActiveJob(res.job);
       void refreshJobs();
@@ -428,9 +442,9 @@ export const PotongSection = forwardRef<
             <DurationSelector valueSeconds={settingsDraft.defaultSegmentSeconds} onChange={(defaultSegmentSeconds) => setSettingsDraft((s) => ({ ...s, defaultSegmentSeconds }))} compact />
           </div>
           <div className="mt-3 flex flex-wrap gap-2">
-            {(["360", "480", "720", "1080", "best"] as PotongQuality[]).map((q) => (
+            {POTONG_QUALITY_OPTIONS.map(({ value: q, label }) => (
               <button key={q} type="button" onClick={() => setSettingsDraft((s) => ({ ...s, defaultQuality: q }))} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${settingsDraft.defaultQuality === q ? "bg-[#3E2723] text-white" : "border"}`}>
-                {q === "best" ? "Tertinggi (Best)" : `${q}p`}
+                {label}
               </button>
             ))}
           </div>

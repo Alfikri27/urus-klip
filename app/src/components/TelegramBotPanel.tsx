@@ -10,12 +10,12 @@ type Value = string | number | boolean;
 interface Option {
   key: string;
   label: string;
-  type: "enum" | "number" | "bool" | "text";
+  type: "enum" | "number" | "bool" | "text" | "color" | "music";
   choices?: { value: string; label: string }[];
   min?: number;
   max?: number;
   unit?: string;
-  modes?: string[];
+  showIf?: { key: string; is?: Value; not?: Value };
 }
 
 interface BotStatus {
@@ -25,7 +25,7 @@ interface BotStatus {
   pairing: { expiresAt: string } | null;
   host: { name: string | null; mode: string | null; online: boolean; lastSeenAt: string | null; lastError: string | null };
   settings: Record<string, Value>;
-  options: Option[];
+  form: { clip: Option[]; potong: Option[] };
 }
 
 const field =
@@ -186,7 +186,12 @@ export function TelegramBotPanel({ requestConfirm }: { requestConfirm: (c: Confi
         }),
     });
 
-  const options = (status?.options || []).filter((o) => !o.modes || o.modes.includes(String(draft.mode)));
+  const shown = (list: Option[]) =>
+    list.filter((o) => !o.showIf || ("not" in o.showIf ? draft[o.showIf.key] !== o.showIf.not : draft[o.showIf.key] === o.showIf.is));
+  const groups = [
+    { title: "Urus Clip", options: shown(status?.form?.clip || []) },
+    { title: "Urus Potong", options: shown(status?.form?.potong || []) },
+  ];
 
   return (
     <section data-testid="telegram-bot-panel" className="min-w-0 space-y-3 break-words">
@@ -304,40 +309,48 @@ export function TelegramBotPanel({ requestConfirm }: { requestConfirm: (c: Confi
       <div className={card}>
         <h3 className="text-sm font-bold">Pengaturan klip default untuk bot</h3>
         <p className={muted}>Bisa diubah lagi per link langsung dari bot. Ubahan di bot tidak mengubah default ini.</p>
-        <div className="grid min-w-0 grid-cols-1 gap-3 min-[420px]:grid-cols-2">
-          {options.map((o) => (
-            <label key={o.key} className="flex min-w-0 flex-col justify-end gap-1 text-xs font-semibold">
-              <span>
-                {o.label}
-                {o.type === "number" ? ` (${o.min}-${o.max}${o.unit ? ` ${o.unit}` : ""})` : ""}
-              </span>
-              {o.type === "bool" ? (
-                <select className={field} value={draft[o.key] ? "1" : "0"} onChange={(e) => setDraft({ ...draft, [o.key]: e.target.value === "1" })}>
-                  <option value="1">Aktif</option>
-                  <option value="0">Mati</option>
-                </select>
-              ) : o.type === "enum" ? (
-                <select className={field} value={String(draft[o.key] ?? "")} onChange={(e) => setDraft({ ...draft, [o.key]: e.target.value })}>
-                  {o.choices?.map((c) => (
-                    <option key={c.value} value={c.value}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  type={o.type === "number" ? "number" : "text"}
-                  min={o.min}
-                  max={o.max}
-                  maxLength={o.type === "text" ? o.max : undefined}
-                  className={field}
-                  value={String(draft[o.key] ?? "")}
-                  onChange={(e) => setDraft({ ...draft, [o.key]: e.target.value })}
-                />
-              )}
-            </label>
-          ))}
-        </div>
+        {groups.map((group) => (
+          <div key={group.title} className="min-w-0 space-y-2">
+            <h4 className="text-xs font-bold uppercase tracking-wide text-[#A66E43]">{group.title}</h4>
+          <div className="grid min-w-0 grid-cols-1 gap-3 min-[420px]:grid-cols-2">
+            {group.options.map((o) => (
+              <label key={o.key} className="flex min-w-0 flex-col justify-end gap-1 text-xs font-semibold">
+                <span>
+                  {o.label}
+                  {o.type === "number" ? ` (${o.min}-${o.max}${o.unit ? ` ${o.unit}` : ""})` : ""}
+                </span>
+                {o.type === "bool" ? (
+                  <select className={field} value={draft[o.key] ? "1" : "0"} onChange={(e) => setDraft({ ...draft, [o.key]: e.target.value === "1" })}>
+                    <option value="1">Aktif</option>
+                    <option value="0">Mati</option>
+                  </select>
+                ) : o.type === "enum" || o.type === "music" || o.type === "color" ? (
+                  <select className={field} value={String(draft[o.key] ?? "")} onChange={(e) => setDraft({ ...draft, [o.key]: e.target.value })}>
+                    {o.type === "color" && !o.choices?.some((c) => c.value === draft[o.key]) && (
+                      <option value={String(draft[o.key] ?? "")}>Kustom {String(draft[o.key] ?? "")}</option>
+                    )}
+                    {o.choices?.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type={o.type === "number" ? "number" : "text"}
+                    min={o.min}
+                    max={o.max}
+                    maxLength={o.type === "text" ? o.max : undefined}
+                    className={field}
+                    value={String(draft[o.key] ?? "")}
+                    onChange={(e) => setDraft({ ...draft, [o.key]: e.target.value })}
+                  />
+                )}
+              </label>
+            ))}
+          </div>
+          </div>
+        ))}
         <button type="button" className={btnPrimary} onClick={askSaveSettings} disabled={busy || !status}>
           Simpan pengaturan
         </button>

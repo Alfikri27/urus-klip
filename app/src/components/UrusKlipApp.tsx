@@ -56,6 +56,7 @@ import {
   QUALITY_OPTS,
   STYLE_OPTS,
 } from "./ClipRenderSettings";
+import { choicesOf, quickOf, rangeOf } from "@/lib/clip-options";
 import {
   analyzeUpload,
   analyzeUrl,
@@ -122,7 +123,8 @@ import {
   statusLabel,
   writeDeleteSourceAfterPref,
 } from "@/lib/format";
-import { fetchSharedSettings, fromShared, saveSharedSettings } from "@/lib/server-settings";
+import { fetchSharedSettings, fromShared, saveSharedPatch, saveSharedSettings, toShared } from "@/lib/server-settings";
+import { useSharedSync } from "@/lib/useSharedSync";
 import {
   applyClipEditChange,
   applyGlobalRenderStyleToAllDrafts,
@@ -156,6 +158,8 @@ import type {
 const SETTINGS_KEY = "urus-klip-settings";
 const THEME_KEY = "urus-klip-theme";
 const HISTORY_PAGE_SIZE = 20;
+const DURATION_RANGE = rangeOf("durasiTarget");
+const COUNT_RANGE = rangeOf("jumlahKlip");
 
 const card = "rounded-2xl border border-[#EADAC9] bg-white shadow-sm dark:border-[#3E2723] dark:bg-[#241713]";
 const inputCls =
@@ -284,6 +288,9 @@ export function UrusKlipApp() {
     setLanguage(s.language);
   }, []);
 
+  const [syncReady, setSyncReady] = useState(false);
+  const initialMusicRef = useRef<Promise<void> | null>(null);
+
   // Init: theme, settings, worker, cookies, history
   useEffect(() => {
     setDark(document.documentElement.classList.contains("dark"));
@@ -296,15 +303,6 @@ export function UrusKlipApp() {
       }
     } catch {}
     setDeleteSourceAfter(readDeleteSourceAfterPref());
-    // Default yang diubah dari bot Telegram menyusul dari server.
-    void fetchSharedSettings().then((shared) => {
-      if (!shared) return;
-      const merged = normalizeAppSettings(fromShared(shared, local));
-      applyDefaultSettings(merged);
-      try {
-        localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
-      } catch {}
-    });
   }, [applyDefaultSettings]);
 
   const applyAiStatus = useCallback((st: AiSettingsStatus, forceToggleSync = false) => {
@@ -464,14 +462,66 @@ export function UrusKlipApp() {
     }
   };
 
+  // Default yang diubah dari bot Telegram menyusul dari server, setelah default musik dimuat.
+  useEffect(() => {
+    let local = DEFAULT_SETTINGS;
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (raw) local = normalizeAppSettings(JSON.parse(raw) as Partial<AppSettings>);
+    } catch {}
+    initialMusicRef.current ??= refreshMusic();
+    void Promise.all([fetchSharedSettings(), initialMusicRef.current]).then(([shared]) => {
+      if (shared) {
+        const merged = normalizeAppSettings(fromShared(shared, local));
+        // Daftar niche milik perpustakaan musik worker, bukan bagian pengaturan bersama.
+        setSettings((prev) => ({ ...merged, musicNiches: prev.musicNiches }));
+        setSettingsDraft((prev) => ({ ...merged, musicNiches: prev.musicNiches }));
+        const style = pickClipSettings(merged);
+        setRenderStyle(style);
+        setDrafts((prev) => syncGlobalRenderStyleToDrafts(prev, style));
+        setDuration(merged.targetDuration);
+        setCustomDuration("");
+        setDownloadQuality(merged.downloadQuality);
+        setMaxHighlights(merged.maxHighlights);
+        setLanguage(merged.language);
+        if (typeof shared.hapusSumber === "boolean") setDeleteSourceAfter(shared.hapusSumber);
+        if (shared.judulAI === false) {
+          aiToggleTouchedRef.current = true;
+          setUseAiAnalyze(false);
+        }
+        try {
+          localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+        } catch {}
+      }
+      setSyncReady(true);
+    });
+  }, [refreshMusic]);
+
+  // Form utama -> server: judul sendiri dan fokus topik khusus per video, jadi tidak ikut otomatis.
+  const typedDuration = customDuration.trim() ? Number(customDuration) : duration;
+  const formShared = useMemo(() => {
+    const out = toShared({
+      ...settings,
+      ...renderStyle,
+      targetDuration: typedDuration,
+      maxHighlights,
+      downloadQuality,
+      language,
+    });
+    delete out.teksJudul;
+    if (!(typedDuration >= DURATION_RANGE.min && typedDuration <= DURATION_RANGE.max)) delete out.durasiTarget;
+    out.hapusSumber = deleteSourceAfter;
+    return out;
+  }, [settings, renderStyle, typedDuration, maxHighlights, downloadQuality, language, deleteSourceAfter]);
+  useSharedSync(formShared, syncReady);
+
   useEffect(() => {
     refreshStatus();
     refreshHistory();
-    refreshMusic();
     refreshStorage();
     const t = setInterval(refreshStatus, 30000);
     return () => clearInterval(t);
-  }, [refreshStatus, refreshHistory, refreshMusic, refreshStorage]);
+  }, [refreshStatus, refreshHistory, refreshStorage]);
 
   const toggleTheme = () => {
     const next = !dark;
@@ -591,8 +641,8 @@ export function UrusKlipApp() {
     setError(null);
     setNotice(null);
     const targetDuration = override.targetDuration ?? (customDuration.trim() ? Number(customDuration) : duration);
-    if (!Number.isFinite(targetDuration) || targetDuration < 10 || targetDuration > 300) {
-      setError("Durasi target harus antara 10 sampai 300 detik.");
+    if (!Number.isFinite(targetDuration) || targetDuration < DURATION_RANGE.min || targetDuration > DURATION_RANGE.max) {
+      setError(`Durasi target harus antara ${DURATION_RANGE.min} sampai ${DURATION_RANGE.max} detik.`);
       return;
     }
     if (sourceTab !== "upload") {
@@ -616,6 +666,12 @@ export function UrusKlipApp() {
     setSubmitting(true);
     setManualHighlights([]);
     setDrafts({});
+    // Pengaturan yang dipakai sekarang menjadi titik mulai bot Telegram.
+    void saveSharedPatch({
+      ...formShared,
+      durasiTarget: Math.round(targetDuration),
+      ...(aiSettings?.hasGeminiKey ? { judulAI: useAiAnalyze } : {}),
+    });
     try {
       const aiEnabledForJob = Boolean(aiSettings?.hasGeminiKey && useAiAnalyze);
       let res: { jobId: string; job: JobRecord };
@@ -1891,7 +1947,7 @@ export function UrusKlipApp() {
             <span className={labelCls}>Durasi Target Klip</span>
             <div className="flex flex-wrap items-center gap-1.5">
               <ChipGroup
-                options={[30, 60, 90, 120].map((d) => ({ value: d, label: `${d}d` }))}
+                options={quickOf("durasiTarget").map((d) => ({ value: d, label: `${d}d` }))}
                 value={customDuration.trim() ? -1 : duration}
                 onChange={(d) => {
                   setDuration(d);
@@ -1902,8 +1958,8 @@ export function UrusKlipApp() {
               <input
                 aria-label="Durasi kustom (detik)"
                 type="number"
-                min={10}
-                max={300}
+                min={DURATION_RANGE.min}
+                max={DURATION_RANGE.max}
                 value={customDuration}
                 onChange={(e) => setCustomDuration(e.target.value)}
                 placeholder="Kustom (detik)"
@@ -1920,7 +1976,7 @@ export function UrusKlipApp() {
           <div>
             <span className={labelCls}>Jumlah Rekomendasi Klip</span>
             <ChipGroup
-              options={[3, 5, 6, 8, 10].map((n) => ({ value: n, label: String(n) }))}
+              options={quickOf("jumlahKlip").map((n) => ({ value: n, label: String(n) }))}
               value={maxHighlights}
               onChange={setMaxHighlights}
               ariaLabel="Jumlah rekomendasi"
@@ -1929,9 +1985,11 @@ export function UrusKlipApp() {
           <div>
             <span className={labelCls}>Bahasa Ucapan</span>
             <select value={language} onChange={(e) => setLanguage(e.target.value)} className={inputCls}>
-              <option value="auto">Deteksi otomatis</option>
-              <option value="id">Bahasa Indonesia</option>
-              <option value="en">English</option>
+              {choicesOf("bahasa").map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
             </select>
           </div>
         </div>
@@ -1952,6 +2010,7 @@ export function UrusKlipApp() {
                 onChange={(e) => {
                   aiToggleTouchedRef.current = true;
                   setUseAiAnalyze(e.target.checked);
+                  void saveSharedPatch({ judulAI: e.target.checked });
                 }}
                 className="mt-0.5 h-4 w-4 shrink-0 accent-[#6D4C41]"
               />
@@ -3056,8 +3115,8 @@ export function UrusKlipApp() {
                 <span className={labelCls}>Durasi Target Klip (detik)</span>
                 <input
                   type="number"
-                  min={10}
-                  max={300}
+                  min={DURATION_RANGE.min}
+                  max={DURATION_RANGE.max}
                   value={settingsDraft.targetDuration}
                   onChange={(e) => setSettingsDraft({ ...settingsDraft, targetDuration: Number(e.target.value) })}
                   className={inputCls}
@@ -3067,8 +3126,8 @@ export function UrusKlipApp() {
                 <span className={labelCls}>Jumlah Rekomendasi</span>
                 <input
                   type="number"
-                  min={1}
-                  max={15}
+                  min={COUNT_RANGE.min}
+                  max={COUNT_RANGE.max}
                   value={settingsDraft.maxHighlights}
                   onChange={(e) => setSettingsDraft({ ...settingsDraft, maxHighlights: Number(e.target.value) })}
                   className={inputCls}

@@ -1,0 +1,49 @@
+{
+  "_catatan": "Satu-satunya daftar pilihan pengaturan klip dan potong. Dibaca form web, worker, bot Telegram, panel bot, dan MCP.",
+  "tabs": [
+    { "id": "klip", "label": "Klip" },
+    { "id": "video", "label": "Video" },
+    { "id": "judul", "label": "Judul" },
+    { "id": "bingkai", "label": "Bingkai" },
+    { "id": "subtitle", "label": "Subtitle" },
+    { "id": "musik", "label": "Musik" }
+  ],
+  "accentByFormat": { "bottom_white_card": "#C81E1E", "top_quote": "#FFD600", "none": "#C81E1E" },
+  "clip": [
+    { "key": "jumlahKlip", "tab": "klip", "label": "Jumlah klip", "type": "number", "min": 1, "max": 15, "quick": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "perRow": 5, "default": 6 },
+    { "key": "durasiTarget", "tab": "klip", "label": "Durasi target per klip", "type": "number", "min": 15, "max": 300, "unit": "detik", "quick": [30, 45, 60, 90, 120, 180, 240, 300], "perRow": 4, "suffix": "d", "default": 60 },
+    { "key": "bahasa", "tab": "klip", "label": "Bahasa ucapan", "type": "enum", "choices": [{ "value": "auto", "label": "Deteksi otomatis" }, { "value": "id", "label": "Indonesia" }, { "value": "en", "label": "English" }], "default": "auto" },
+    { "key": "judulAI", "tab": "klip", "label": "Analisis & judul AI (Gemini)", "type": "bool", "default": true },
+    { "key": "kualitasUnduh", "tab": "klip", "label": "Kualitas unduhan sumber", "type": "enum", "choices": [{ "value": "480p", "label": "480p" }, { "value": "720p", "label": "720p" }, { "value": "1080p", "label": "1080p" }], "perRow": 3, "default": "720p" },
+    { "key": "hapusSumber", "tab": "klip", "label": "Hapus video sumber setelah render", "type": "bool", "default": true },
+    { "key": "fokusTopik", "tab": "klip", "label": "Fokus poin / topik", "type": "text", "max": 200, "default": "" },
+
+    { "key": "rasio", "tab": "video", "label": "Rasio", "type": "enum", "choices": [{ "value": "9:16", "label": "9:16" }, { "value": "16:9", "label": "16:9" }, { "value": "1:1", "label": "1:1" }, { "value": "4:5", "label": "4:5" }], "perRow": 4, "default": "9:16" },
+    { "key": "kualitas", "tab": "video", "label": "Kualitas", "type": "enum", "choices": [{ "value": "480p", "label": "480p" }, { "value": "720p", "label": "720p" }, { "value": "1080p", "label": "1080p" }], "perRow": 3, "default": "720p" },
+    { "key": "fokusWajah", "tab": "video", "label": "Fokus gambar", "type": "enum", "choices": [{ "value": "auto", "label": "Fokus Wajah" }, { "value": "center", "label": "Tengah" }, { "value": "blur_bg", "label": "Latar Blur" }], "perRow": 3, "default": "auto" },
+
+    { "key": "formatJudul", "tab": "judul", "label": "Format judul", "type": "enum", "choices": [{ "value": "bottom_white_card", "label": "Kotak Bawah" }, { "value": "top_quote", "label": "Quote Atas" }, { "value": "none", "label": "Tanpa Judul" }], "perRow": 3, "default": "bottom_white_card" },
+    { "key": "teksJudul", "tab": "judul", "label": "Teks judul sendiri", "type": "text", "max": 120, "default": "", "showIf": { "key": "formatJudul", "not": "none" } },
+    { "key": "ukuranJudul", "tab": "judul", "label": "Ukuran judul", "type": "enum", "choices": [{ "value": "small", "label": "Kecil" }, { "value": "medium", "label": "Sedang" }, { "value": "large", "label": "Besar" }], "perRow": 3, "default": "medium", "showIf": { "key": "formatJudul", "not": "none" } },
+    { "key": "warnaLatarJudul", "tab": "judul", "label": "Warna latar judul", "type": "color", "perRow": 2, "choices": [{ "value": "#FFFFFF", "label": "Putih" }, { "value": "#FFF6E0", "label": "Krem" }, { "value": "#FEF08A", "label": "Kuning Muda" }, { "value": "#111827", "label": "Gelap" }], "default": "#FFFFFF", "showIf": { "key": "formatJudul", "not": "none" } },
+    { "key": "warnaTeksJudul", "tab": "judul", "label": "Warna teks judul", "type": "color", "perRow": 2, "choices": [{ "value": "#111111", "label": "Hitam" }, { "value": "#FFFFFF", "label": "Putih" }, { "value": "#3E2723", "label": "Cokelat Tua" }, { "value": "#1E293B", "label": "Navy" }], "default": "#111111", "showIf": { "key": "formatJudul", "not": "none" } },
+    { "key": "warnaAksenJudul", "tab": "judul", "label": "Warna aksen / badge kutip", "type": "color", "perRow": 3, "choices": [{ "value": "#C81E1E", "label": "Merah" }, { "value": "#FFD600", "label": "Kuning" }, { "value": "#15803D", "label": "Hijau" }, { "value": "#1D4ED8", "label": "Biru" }, { "value": "#EA580C", "label": "Oranye" }], "default": "#C81E1E", "showIf": { "key": "formatJudul", "not": "none" } },
+
+    { "key": "bingkai", "tab": "bingkai", "label": "Bingkai warna", "type": "bool", "default": true },
+    { "key": "warnaBingkai", "tab": "bingkai", "label": "Warna bingkai", "type": "color", "perRow": 2, "choices": [{ "value": "#047857", "label": "Hijau Emerald" }, { "value": "#991B1B", "label": "Merah Marun" }, { "value": "#1E3A8A", "label": "Biru Navy" }, { "value": "#5B21B6", "label": "Ungu Royal" }, { "value": "#6B4226", "label": "Cokelat Emas" }, { "value": "#111111", "label": "Hitam Elegan" }], "default": "#047857", "showIf": { "key": "bingkai", "is": true } },
+
+    { "key": "subtitle", "tab": "subtitle", "label": "Subtitle", "type": "bool", "default": true },
+    { "key": "gayaSubtitle", "tab": "subtitle", "label": "Gaya subtitle", "type": "enum", "choices": [{ "value": "hijau", "label": "Hijau Sorot" }, { "value": "kasual", "label": "Kuning Sorot" }, { "value": "tegas", "label": "Putih Bold" }, { "value": "minimal", "label": "Kotak Gelap" }], "perRow": 2, "default": "hijau", "showIf": { "key": "subtitle", "is": true } },
+    { "key": "ukuranSubtitle", "tab": "subtitle", "label": "Ukuran subtitle", "type": "enum", "choices": [{ "value": "sm", "label": "Kecil" }, { "value": "md", "label": "Sedang" }, { "value": "lg", "label": "Besar" }], "perRow": 3, "default": "md", "showIf": { "key": "subtitle", "is": true } },
+    { "key": "posisiSubtitle", "tab": "subtitle", "label": "Posisi subtitle", "type": "enum", "choices": [{ "value": "bottom", "label": "Bawah" }, { "value": "middle", "label": "Tengah" }], "perRow": 2, "default": "bottom", "showIf": { "key": "subtitle", "is": true } },
+
+    { "key": "musik", "tab": "musik", "label": "Musik latar", "type": "bool", "default": false },
+    { "key": "modeMusik", "tab": "musik", "label": "Mode musik", "type": "enum", "choices": [{ "value": "auto_niche", "label": "Auto per Niche" }, { "value": "manual", "label": "1 Lagu Manual" }], "perRow": 2, "default": "auto_niche", "showIf": { "key": "musik", "is": true } },
+    { "key": "lagu", "tab": "musik", "label": "Lagu", "type": "music", "default": "", "showIf": { "key": "modeMusik", "is": "manual" } },
+    { "key": "volumeMusik", "tab": "musik", "label": "Volume musik", "type": "number", "min": 0, "max": 100, "unit": "%", "quick": [0, 10, 18, 25, 35, 50, 75, 100], "perRow": 4, "suffix": "%", "default": 18, "showIf": { "key": "modeMusik", "is": "manual" } }
+  ],
+  "potong": [
+    { "key": "potongDurasi", "tab": "potong", "label": "Durasi potong per part", "type": "number", "min": 5, "max": 36059, "unit": "detik", "quick": [60, 120, 180, 240, 300, 600], "perRow": 3, "minutes": true, "default": 300 },
+    { "key": "potongResolusi", "tab": "potong", "label": "Resolusi video", "type": "enum", "choices": [{ "value": "360", "label": "360p" }, { "value": "480", "label": "480p" }, { "value": "720", "label": "720p" }, { "value": "1080", "label": "1080p" }, { "value": "best", "label": "Tertinggi (Best)" }], "perRow": 2, "default": "720" }
+  ]
+}

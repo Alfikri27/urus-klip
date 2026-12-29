@@ -314,7 +314,7 @@ test("produce: urutan analisis -> versi lengkap -> render dengan pengaturan", as
   assert.deepEqual(order.map((o) => o[0]), ["analyze", "stream", "render"]);
   assert.equal(order[2][1][0].subtitleEnabled, false);
   assert.equal(order[2][1][0].ratio, "1:1");
-  assert.deepEqual(order[2][2], { musicEnabled: true });
+  assert.deepEqual(order[2][2], { musicEnabled: true, musicMode: "auto_niche" });
 
   order.length = 0;
   const parts = await produce({ url: YT, sourceType: "youtube", settings: { ...DEFAULTS, mode: "potong" }, onProgress: () => {} });

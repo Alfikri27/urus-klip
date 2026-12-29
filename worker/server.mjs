@@ -101,6 +101,7 @@ import {
 import { handleAutomation, isAutomationPath, isAuthorized, loadAutomationKey, serveMedia } from "./automation-http.mjs";
 import { listChannelVideos } from "./automation-youtube.mjs";
 import { createSettingsStore } from "./telegram-clip-settings.mjs";
+import { createPotongProducer } from "./telegram-potong.mjs";
 import { SECRET_HEADER, createTelegramClip, handleTelegramClip, loadBotSecret } from "./telegram-clip.mjs";
 import { createClipProducer } from "./telegram-clip-produce.mjs";
 import { createTelegramBot, handleBotHost } from "./telegram-bot.mjs";
@@ -1700,7 +1701,16 @@ function startChannelWatchLoop() {
 }
 
 // --- Bot Telegram: link -> klip -> pilih akun -> posting ---
-const clipSettings = createSettingsStore(path.join(TELEGRAM_CLIP_DIR, "settings.json"));
+const clipSettings = createSettingsStore(path.join(TELEGRAM_CLIP_DIR, "settings.json"), {
+  // Musik yang belum pernah diatur dari web/bot mengikuti "Simpan Seterusnya".
+  baseDefaults: () => musicAsClipSettings(loadMusicDefaults()),
+});
+
+function musicAsClipSettings(def) {
+  return { musik: Boolean(def.musicEnabled), modeMusik: def.musicMode, lagu: def.musicId || "", volumeMusik: def.musicVolume };
+}
+
+const listMusicForForm = () => loadMusicIndex().map((m) => ({ id: m.id, name: m.name }));
 
 /** Versi lengkap ke Urus Streaming; YouTube memakai jalur lama, Google Drive diunggah dari file lokal. */
 async function ensureTelegramStreaming(job) {
@@ -1742,8 +1752,15 @@ const telegramClip = createTelegramClip({
     analyze: (params) => startAnalyzeJob({ ...params, deferStreaming: true }, true),
     ensureStreaming: ensureTelegramStreaming,
     buildClips: (job, ids) => buildDefaultClips(job, ids),
-    render: (jobId, clips, requestMusic) => startRenderJob(jobId, clips, true, true, requestMusic),
+    render: (jobId, clips, requestMusic, { deleteSource = true } = {}) => startRenderJob(jobId, clips, deleteSource, true, requestMusic),
   }),
+  producePotong: createPotongProducer({
+    dir: path.join(TELEGRAM_CLIP_DIR, "potong-src"),
+    base: process.env.URUS_KLIP_POTONG_LOCAL_BASE || undefined,
+    apiKey: process.env.URUS_POTONG_API_KEY || "",
+    ensureStreaming: ensurePotongStreaming,
+  }),
+  listMusic: listMusicForForm,
   caption: (input) =>
     makeCaption({
       ...input,
@@ -1766,6 +1783,7 @@ const telegramBot = createTelegramBot({
   dir: process.env.URUS_KLIP_TELEGRAM_BOT_DIR || path.join(ROOT_DIR, "worker", "telegram-bot"),
   keyPath: process.env.URUS_KLIP_TG_KEY_PATH || path.join(ROOT_DIR, "secrets", "telegram-bot.key"),
   settingsStore: clipSettings,
+  listMusic: listMusicForForm,
 });
 
 // --- MCP JSON-RPC 2.0 ---
@@ -1864,6 +1882,11 @@ const MCP_TOOLS = [
   {
     name: "urus_klip_telegram_clip",
     description: "Integrasi bot Telegram: pengaturan klip default pemilik dan ringkasan job (read-only, tanpa rahasia).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "urus_klip_bot_opsi",
+    description: "Daftar pilihan form Urus Clip dan Urus Potong (sumber yang sama dengan web dan bot Telegram) beserta nilai default terkini. Read-only, tanpa token.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -2011,6 +2034,8 @@ async function handleMcpCall(body) {
         out = automation.summary();
       } else if (toolName === "urus_klip_telegram_clip") {
         out = telegramClip.summary();
+      } else if (toolName === "urus_klip_bot_opsi") {
+        out = telegramClip.optionsInfo();
       } else if (toolName === "urus_klip_telegram_bot") {
         out = { ...telegramBot.summary(), lastJobs: telegramClip.summary().recentJobs };
       } else if (toolName === "urus_klip_gemini_usage") {
@@ -2341,6 +2366,7 @@ const server = http.createServer(async (req, res) => {
       }
       try {
         const defaults = saveMusicDefaults(body);
+        clipSettings.save(musicAsClipSettings(defaults));
         return sendJson(res, 200, { ok: true, defaults });
       } catch (err) {
         return sendJson(res, 400, { ok: false, error: err.message || "Gagal menyimpan default musik." });

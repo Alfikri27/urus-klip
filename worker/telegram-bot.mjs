@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { TRANSIT_PURPOSE, deriveKey, open, seal, scrubToken } from "../bot/secure.mjs";
-import { OPTION_SPEC } from "./telegram-clip-settings.mjs";
+import { buildForm } from "./telegram-clip-settings.mjs";
 
 const AT_REST_PURPOSE = "telegram-bot-token-simpan";
 const TOKEN_FORMAT = /^\d{6,12}:[A-Za-z0-9_-]{30,64}$/;
@@ -50,7 +50,7 @@ export function loadStorageKey({ keyPath, env = process.env }) {
   return deriveKey(secret, AT_REST_PURPOSE);
 }
 
-export function createTelegramBot({ dir, keyPath, env = process.env, settingsStore, fetchImpl = fetch, apiBase = "https://api.telegram.org", now = () => Date.now() }) {
+export function createTelegramBot({ dir, keyPath, env = process.env, settingsStore, fetchImpl = fetch, apiBase = "https://api.telegram.org", now = () => Date.now(), listMusic = () => [] }) {
   const statePath = path.join(dir, "config.json");
   const empty = () => ({ version: 0, token: null, botId: null, botUsername: null, connectedAt: null, users: [], pairing: null });
   let state = empty();
@@ -117,7 +117,7 @@ export function createTelegramBot({ dir, keyPath, env = process.env, settingsSto
       host: hostView(),
       settings: settings.settings,
       settingsUpdatedAt: settings.updatedAt,
-      options: OPTION_SPEC,
+      form: buildForm(listMusic()),
     };
   }
 

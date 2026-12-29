@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { musicAudioUrl } from "@/lib/api";
+import { choicesOf, colorsOf } from "@/lib/clip-options";
 import {
   BUILT_IN_NICHE_IDS,
   DEFAULT_MUSIC_MODE,
@@ -67,31 +68,11 @@ const RENDER_TABS: { id: RenderTab; label: string }[] = [
   { id: "video", label: "Video" },
 ];
 
-export const RATIO_OPTS: { value: Ratio; label: string }[] = [
-  { value: "9:16", label: "9:16" },
-  { value: "16:9", label: "16:9" },
-  { value: "1:1", label: "1:1" },
-  { value: "4:5", label: "4:5" },
-];
-
-export const QUALITY_OPTS: { value: Quality; label: string }[] = [
-  { value: "480p", label: "480p" },
-  { value: "720p", label: "720p" },
-  { value: "1080p", label: "1080p" },
-];
-
-export const FOCUS_OPTS: { value: FaceFocus; label: string }[] = [
-  { value: "auto", label: "Fokus Wajah" },
-  { value: "center", label: "Tengah" },
-  { value: "blur_bg", label: "Latar Blur" },
-];
-
-export const STYLE_OPTS: { value: SubtitleStyle; label: string }[] = [
-  { value: "hijau", label: "Hijau Sorot" },
-  { value: "kasual", label: "Kuning Sorot" },
-  { value: "tegas", label: "Putih Bold" },
-  { value: "minimal", label: "Kotak Gelap" },
-];
+// Daftar pilihan berasal dari app/src/shared/clip-options.json (dipakai juga bot Telegram & MCP).
+export const RATIO_OPTS = choicesOf<Ratio>("rasio");
+export const QUALITY_OPTS = choicesOf<Quality>("kualitas");
+export const FOCUS_OPTS = choicesOf<FaceFocus>("fokusWajah");
+export const STYLE_OPTS = choicesOf<SubtitleStyle>("gayaSubtitle");
 
 const SUBTITLE_STYLE_META: Record<SubtitleStyle, { swatchBg: string; swatchText: string; sample: string }> = {
   hijau: { swatchBg: "bg-[#1c1917]", swatchText: "text-[#22FF55]", sample: "Aa" },
@@ -100,64 +81,15 @@ const SUBTITLE_STYLE_META: Record<SubtitleStyle, { swatchBg: string; swatchText:
   minimal: { swatchBg: "bg-black/80", swatchText: "text-white", sample: "Aa" },
 };
 
-export const SIZE_OPTS: { value: SubtitleSize; label: string }[] = [
-  { value: "sm", label: "Kecil" },
-  { value: "md", label: "Sedang" },
-  { value: "lg", label: "Besar" },
-];
-
-export const TITLE_SIZE_OPTS: { value: TitleSize; label: string }[] = [
-  { value: "small", label: "Kecil" },
-  { value: "medium", label: "Sedang" },
-  { value: "large", label: "Besar" },
-];
-
-export const POS_OPTS: { value: SubtitlePosition; label: string }[] = [
-  { value: "bottom", label: "Bawah" },
-  { value: "middle", label: "Tengah" },
-];
-
-const TITLE_FORMAT_OPTS: { value: TitleFormat; label: string }[] = [
-  { value: "bottom_white_card", label: "Kotak Bawah" },
-  { value: "top_quote", label: "Quote Atas" },
-  { value: "none", label: "Tanpa Judul" },
-];
-
-const MUSIC_MODE_OPTS: { value: MusicMode; label: string }[] = [
-  { value: "auto_niche", label: "Auto per Niche" },
-  { value: "manual", label: "1 Lagu Manual" },
-];
-
-const BG_COLOR_PRESETS = [
-  { label: "Putih", hex: "#FFFFFF" },
-  { label: "Krem", hex: "#FFF6E0" },
-  { label: "Kuning Muda", hex: "#FEF08A" },
-  { label: "Gelap", hex: "#111827" },
-];
-
-const TEXT_COLOR_PRESETS = [
-  { label: "Hitam", hex: "#111111" },
-  { label: "Putih", hex: "#FFFFFF" },
-  { label: "Cokelat Tua", hex: "#3E2723" },
-  { label: "Navy", hex: "#1E293B" },
-];
-
-const ACCENT_COLOR_PRESETS = [
-  { label: "Merah", hex: "#C81E1E" },
-  { label: "Kuning", hex: "#FFD600" },
-  { label: "Hijau", hex: "#15803D" },
-  { label: "Biru", hex: "#1D4ED8" },
-  { label: "Oranye", hex: "#EA580C" },
-];
-
-const FRAME_COLOR_PRESETS = [
-  { label: "Hijau Emerald", hex: "#047857" },
-  { label: "Merah Marun", hex: "#991B1B" },
-  { label: "Biru Navy", hex: "#1E3A8A" },
-  { label: "Ungu Royal", hex: "#5B21B6" },
-  { label: "Cokelat Emas", hex: "#6B4226" },
-  { label: "Hitam Elegan", hex: "#111111" },
-];
+export const SIZE_OPTS = choicesOf<SubtitleSize>("ukuranSubtitle");
+export const TITLE_SIZE_OPTS = choicesOf<TitleSize>("ukuranJudul");
+export const POS_OPTS = choicesOf<SubtitlePosition>("posisiSubtitle");
+const TITLE_FORMAT_OPTS = choicesOf<TitleFormat>("formatJudul");
+const MUSIC_MODE_OPTS = choicesOf<MusicMode>("modeMusik");
+const BG_COLOR_PRESETS = colorsOf("warnaLatarJudul");
+const TEXT_COLOR_PRESETS = colorsOf("warnaTeksJudul");
+const ACCENT_COLOR_PRESETS = colorsOf("warnaAksenJudul");
+const FRAME_COLOR_PRESETS = colorsOf("warnaBingkai");
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = (hex || "").replace(/[^0-9a-fA-F]/g, "");

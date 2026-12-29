@@ -14,7 +14,7 @@ import { DEFAULT_TIMEZONE, findDraftId, normalizeChannels } from "./manypage.mjs
 import { isDefiniteRejection, scrubAutomationText } from "./automation-service.mjs";
 import { nextIntervalSlot, formatWibSlot } from "./channel-watch.mjs";
 import { clipTitleLine, composeClipCaption, isValidStreamingLink, parseYoutubeId } from "./streaming.mjs";
-import { OPTION_SPEC, applyPatch } from "./telegram-clip-settings.mjs";
+import { OPTION_SPEC, applyPatch, buildForm } from "./telegram-clip-settings.mjs";
 
 export const SECRET_HEADER = "x-urus-clip-bot-secret";
 export const NOW_LEAD_MS = 5 * 60_000;
@@ -53,6 +53,8 @@ export function classifySource(raw) {
  *   produce({ url, sourceType, settings, onProgress(stage, percent) })
  *       -> { jobId, videoTitle, streamingLink, clips: [{ clipId, title, excerpt, filePath }] }
  *   caption({ videoTitle, clipTitle, excerpt }) -> judul singkat (Gemini)
+ *   producePotong({ url, settings, onProgress, isCancelled }) -> sama seperti produce (mesin Urus Potong), null bila batal
+ *   listMusic() -> [{ id, name }]  (perpustakaan lagu untuk pilihan "Lagu")
  *   client.callTool(name, args)  (ManyPage)
  *   occupiedSlots(channelId), intervalFor(channelId)  -> slot jadwal yang sudah ada
  */
@@ -61,6 +63,8 @@ export function createTelegramClip({
   publicBase,
   settingsStore,
   produce,
+  producePotong = null,
+  listMusic = () => [],
   caption,
   client,
   verifyStreaming = null,
@@ -213,7 +217,13 @@ export function createTelegramClip({
   // ---------- Pengaturan ----------
 
   function getSettings() {
-    return { ...settingsStore.read(), options: OPTION_SPEC, gemini: geminiSummary() };
+    return { ...settingsStore.read(), options: OPTION_SPEC, form: buildForm(listMusic()), gemini: geminiSummary() };
+  }
+
+  /** Untuk MCP (read-only): daftar pilihan dan default terkini. */
+  function optionsInfo() {
+    const { settings, updatedAt } = settingsStore.read();
+    return { ok: true, engines: ["Urus Potong", "Urus Clip"], form: buildForm(listMusic()), defaults: settings, updatedAt };
   }
 
   function saveSettings(patch) {
@@ -229,11 +239,14 @@ export function createTelegramClip({
     job.stage = "Mengunduh video";
     job.percent = 1;
     save();
+    let out;
     try {
-      const out = await produce({
+      const make = job.engine === "potong" ? producePotong : produce;
+      out = await make({
         url: job.url,
         sourceType: job.sourceType,
         settings: job.settings,
+        isCancelled: () => job.status === "cancelled",
         onProgress: (stage, percent) => {
           job.stage = stage;
           job.percent = Math.max(job.percent, Math.min(94, Math.round(percent)));
@@ -279,25 +292,32 @@ export function createTelegramClip({
         dropMedia(job);
       }
     } finally {
+      // Salinan sementara dari Urus Potong: sudah disalin ke media/ atau job gagal.
+      out?.cleanup?.();
       save();
     }
   }
 
-  function startJob({ url, settings, requestId, simpanDefault = true } = {}) {
+  function startJob({ url, settings, requestId, engine, simpanDefault = true } = {}) {
     assertLoaded();
     const ref = String(requestId || "").slice(0, 80);
     const same = ref && jobs.find((j) => j.requestId === ref && j.status !== "error" && j.status !== "cancelled");
     if (same) return publicJob(same);
     const source = classifySource(url);
+    if (engine !== undefined && !["clip", "potong"].includes(engine)) throw fail("Pilih Urus Potong atau Urus Clip.");
+    if (engine === "potong" && (source.type !== "youtube" || !producePotong)) throw fail("Urus Potong hanya bisa memotong link YouTube.");
     // Bawaan: pengaturan yang dipakai menjadi default berikutnya. Bot baru mengirim false (ubahan per job saja).
     const merged = applyPatch(settingsStore.read().settings, settings);
-    const used = simpanDefault === false ? merged : settingsStore.save(merged).settings;
+    let used = simpanDefault === false ? merged : settingsStore.save(merged).settings;
+    // Host bot lama tidak mengirim `engine`: mode lama di pengaturan tetap berlaku.
+    if (engine) used = { ...used, mode: engine === "potong" ? "potong" : "momen" };
     if (jobs.filter((j) => ["queued", "running"].includes(j.status)).length >= MAX_ACTIVE_JOBS) {
       throw fail("Antrean klip penuh. Tunggu yang sedang berjalan selesai dulu.", 429);
     }
     const job = {
       id: `tg-${crypto.randomBytes(6).toString("hex")}`,
       requestId: ref,
+      engine: engine || "clip",
       url: source.url,
       sourceType: source.type,
       settings: used,
@@ -547,7 +567,7 @@ export function createTelegramClip({
       settings,
       settingsUpdatedAt: updatedAt,
       jobCounts: counts,
-      recentJobs: jobs.slice(-5).reverse().map((j) => ({ createdAt: j.createdAt, status: j.status, mode: j.settings?.mode, clips: (j.clips || []).length, posting: j.posting?.status || null })),
+      recentJobs: jobs.slice(-5).reverse().map((j) => ({ createdAt: j.createdAt, status: j.status, engine: j.engine || "clip", mode: j.settings?.mode, clips: (j.clips || []).length, posting: j.posting?.status || null })),
     };
   }
 
@@ -555,7 +575,7 @@ export function createTelegramClip({
     while (tasks.size) await Promise.allSettled([...tasks]);
   }
 
-  return { getSettings, saveSettings, startJob, getJob, cancel, accounts, post, cleanup, mediaPath, clipFile, summary, idle };
+  return { getSettings, saveSettings, optionsInfo, startJob, getJob, cancel, accounts, post, cleanup, mediaPath, clipFile, summary, idle };
 }
 
 export function loadBotSecret({ envPath, env = process.env, parse }) {

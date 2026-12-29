@@ -5,7 +5,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { createTelegramBot, handleBotHost, PAIRING_TTL_MS } from "./telegram-bot.mjs";
-import { createSettingsStore } from "./telegram-clip-settings.mjs";
+import { createPotongProducer } from "./telegram-potong.mjs";
+import { SPEC, createSettingsStore } from "./telegram-clip-settings.mjs";
 import { SECRET_HEADER, createTelegramClip, handleTelegramClip } from "./telegram-clip.mjs";
 import { handleAutomation, isAuthorized, serveMedia, KEY_HEADER } from "./automation-http.mjs";
 import { createHost } from "../bot/host.mjs";
@@ -144,10 +145,28 @@ async function startWorld(t) {
   const manyCalls = [];
   const settingsStore = createSettingsStore(path.join(dir, "settings.json"));
   const produced = [];
+  // Worker Urus Potong tiruan, dipakai oleh producer Potong yang asli.
+  const potongCalls = [];
+  const reply = (body) => new Response(JSON.stringify(body));
+  const potongFetch = async (url, opts = {}) => {
+    const u = new URL(url);
+    potongCalls.push(`${opts.method || "GET"} ${u.pathname}${u.search}`);
+    const done = { id: "job-1", status: "done", parts: [1, 2].map((i) => ({ index: i, filename: `part-00${i}.mp4` })) };
+    if (u.pathname === "/api/info") return reply({ ok: true, info: { title: "Video Potong", duration: 600 } });
+    if (u.pathname === "/api/split") {
+      potongCalls.push(JSON.parse(opts.body));
+      return reply({ ok: true, jobId: "job-1", job: { id: "job-1", status: "processing", percent: 5 } });
+    }
+    if (u.pathname === "/api/jobs/job-1") return reply({ ok: true, job: done });
+    if (u.pathname.startsWith("/api/jobs/job-1/parts/")) return new Response(`isi ${u.pathname.split("/").pop()}`);
+    return new Response("{}", { status: 404 });
+  };
   const clips = createTelegramClip({
     dir: path.join(dir, "tg"),
     publicBase: "https://worker.example",
     settingsStore,
+    producePotong: createPotongProducer({ dir: path.join(dir, "potong-src"), base: "http://potong.test", fetchImpl: potongFetch, pollMs: 5, ensureStreaming: async () => ({ link: LINK }) }),
+    listMusic: () => [{ id: "lagu-1", name: "Lagu Santai" }],
     dryRun: false,
     produce: async ({ settings, onProgress }) => {
       produced.push(settings);
@@ -222,7 +241,7 @@ async function startWorld(t) {
       pollSeconds: 0,
     });
 
-  const world = { dir, clips, bot, sent, queue, manyCalls, produced, settingsStore, worker, makeHost, server };
+  const world = { dir, clips, bot, sent, queue, manyCalls, produced, potongCalls, settingsStore, worker, makeHost, server };
   world.host = makeHost();
   world.push = async (update, host = world.host) => {
     queue.push({ update_id: updateId++, ...update });
@@ -238,10 +257,19 @@ async function startWorld(t) {
     throw new Error(`Tombol "${label}" tidak ada`);
   };
   world.lastText = () => [...sent].reverse().find((m) => m.text)?.text || "";
+  world.keyboard = () => [...sent].reverse().find((m) => m.reply_markup)?.reply_markup.inline_keyboard || [];
+  world.labels = () => world.keyboard().flat().map((b) => b.text);
   return world;
 }
 
-test("alur lengkap: pairing, link, tombol, progres, klip protect_content, pilih akun, konfirmasi, dry-run", async (t) => {
+const ready = async (w, url = YT) => {
+  await w.bot.saveToken(TOKEN);
+  w.bot.addUser({ value: "pemilik" });
+  await w.host.sync();
+  await w.text(url);
+};
+
+test("alur lengkap: pairing, link, pilih Urus Clip, centang pindah, Proses, klip protect_content, pilih akun", async (t) => {
   const w = await startWorld(t);
   await w.bot.saveToken(TOKEN);
   await w.host.sync();
@@ -268,25 +296,68 @@ test("alur lengkap: pairing, link, tombol, progres, klip protect_content, pilih 
 
   await w.text(YT);
   assert.match(w.lastText(), /Token Gemini|Link diterima/);
-  const buttons = w.sent.at(-1).reply_markup.inline_keyboard.flat().map((b) => b.text);
-  assert.ok(buttons.some((b) => b.includes("Mulai potong")) && buttons.some((b) => b.includes("Ubah pengaturan")));
+  assert.match(w.lastText(), /Urus Potong atau Urus Clip\?/);
+  assert.deepEqual(w.labels(), ["✂️ Urus Potong", "🎬 Urus Clip", "✖ Batal"]);
   const menuMsg = w.sent.at(-1);
   assert.equal(menuMsg.method, "sendMessage");
+  const start = w.sent.length;
 
-  // Ubah pengaturan per job: rasio 1:1 dan jumlah klip diketik.
-  await w.press("Ubah pengaturan");
-  await w.press("Rasio");
+  await w.press("Urus Clip");
+  // Default tercentang dan semua angka 1-15 bisa diketuk.
+  for (let n = 1; n <= 15; n++) assert.ok(w.labels().includes(n === 6 ? "✅ 6" : String(n)), `tombol ${n}`);
+  assert.ok(w.labels().includes("✅ 60d"));
+  assert.ok(w.labels().includes("▶️ Proses") && w.labels().includes("✖ Batal"));
+  await w.press("12");
+  assert.ok(w.labels().includes("✅ 12") && w.labels().includes("6"), "centang pindah");
+
+  // Durasi custom: tidak sah lalu sah.
+  await w.press("Ketik sendiri");
+  await w.text("5");
+  assert.match(w.lastText(), /Isi angka bulat 15-300/);
+  await w.text("75");
+  assert.match(w.lastText(), /Durasi target per klip: 75 detik/);
+  assert.ok(w.labels().includes("✅ Sendiri: 75 detik"));
+
+  await w.press("🔸 Klip");
+  await w.press("Video");
+  assert.ok(w.labels().includes("✅ 9:16"));
   await w.press("1:1");
-  await w.press("Jumlah klip");
-  await w.text("2");
-  await w.press("Selesai");
-  await w.press("Mulai potong");
+  assert.ok(w.labels().includes("✅ 1:1") && w.labels().includes("9:16"));
+  await w.press("Judul");
+  await w.press("Quote Atas");
+  assert.match(w.lastText(), /aksen \/ badge kutip: Kuning/);
+  await w.press("Kode warna sendiri");
+  await w.text("merah");
+  assert.match(w.lastText(), /6 digit/);
+  await w.text("#abcdef");
+  assert.match(w.lastText(), /Warna latar judul: #ABCDEF/);
+  await w.press("Musik");
+  await w.press("Aktif");
+  await w.press("1 Lagu Manual");
+  await w.press("Lagu Santai");
+  await w.press("35%");
+
+  // Semua perubahan lewat edit pesan yang sama.
+  const during = w.sent.slice(start).filter((m) => m.method !== "answerCallbackQuery" && m.method !== "deleteMessage");
+  assert.ok(during.every((m) => m.method === "editMessageText"), "tidak ada pesan baru selama memilih");
+  assert.equal(new Set(during.map((m) => m.message_id)).size, 1);
+  for (const m of w.sent.filter((x) => x.reply_markup)) {
+    assert.ok(m.text.length <= 4096);
+    const buttons = m.reply_markup.inline_keyboard.flat();
+    assert.ok(buttons.length <= 100);
+    for (const b of buttons) assert.ok(Buffer.byteLength(b.callback_data) <= 64, b.callback_data);
+  }
+
+  await w.press("Proses");
   await w.host.flow().idle();
 
-  assert.equal(w.produced[0].rasio, "1:1");
-  assert.equal(w.produced[0].jumlahKlip, 2);
-  assert.equal(w.settingsStore.read().settings.rasio, "9:16", "ubahan per job tidak mengubah default");
-  const progress = w.sent.filter((m) => m.method === "editMessageText" && /%/.test(m.text));
+  const used = w.produced[0];
+  assert.deepEqual(
+    [used.jumlahKlip, used.durasiTarget, used.rasio, used.formatJudul, used.warnaAksenJudul, used.warnaLatarJudul, used.musik, used.modeMusik, used.lagu, used.volumeMusik],
+    [12, 75, "1:1", "top_quote", "#FFD600", "#ABCDEF", true, "manual", "lagu-1", 35],
+  );
+  assert.equal(w.settingsStore.read().updatedAt, null, "ubahan per link tidak mengubah default");
+  const progress = w.sent.filter((m) => m.method === "editMessageText" && /%\n|%$/.test(m.text) && /▓|░/.test(m.text));
   assert.ok(progress.length >= 1, "progres persen diedit");
   assert.equal(new Set(progress.map((m) => m.message_id)).size, 1, "satu pesan yang sama");
 
@@ -310,13 +381,97 @@ test("alur lengkap: pairing, link, tombol, progres, klip protect_content, pilih 
   assert.equal(w.manyCalls.filter((n) => n !== "manypage_list_channels").length, 0);
 });
 
+test("Urus Potong: field sendiri, durasi custom, part dari worker Potong, lalu pilih akun dan dry-run", async (t) => {
+  const w = await startWorld(t);
+  await ready(w);
+  await w.press("Urus Potong");
+  assert.ok(w.labels().includes("✅ 5 mnt") && w.labels().includes("✅ 720p"));
+  assert.equal(w.labels().some((l) => /9:16|Subtitle/.test(l)), false, "tidak ada field Urus Clip");
+  await w.press("Ketik sendiri");
+  await w.text("3 detik");
+  assert.match(w.lastText(), /Durasi tidak sah/);
+  await w.text("2:30");
+  assert.match(w.lastText(), /2:30/);
+  await w.press("Tertinggi (Best)");
+  await w.press("kembali");
+  assert.match(w.lastText(), /Urus Potong atau Urus Clip\?/);
+  await w.press("Urus Potong");
+  await w.press("Proses");
+  await w.host.flow().idle();
+
+  const split = w.potongCalls.find((c) => typeof c === "object");
+  assert.deepEqual([split.segmentSeconds, split.quality, split.url], [150, "best", YT]);
+  assert.ok(w.potongCalls.includes("GET /api/jobs/job-1/parts/part-001.mp4?download=1"), "unduhan menjeda auto-hapus");
+  assert.equal(w.produced.length, 0, "mesin Urus Clip tidak dipakai");
+  const videos = w.sent.filter((m) => m.method === "sendVideo");
+  assert.deepEqual(videos.map((v) => v.bytes), ["isi part-001.mp4", "isi part-002.mp4"]);
+  assert.ok(videos.every((v) => v.protect_content === "true"));
+  assert.equal(videos[1].caption, `${LINK}\nVideo Potong — Part 2`);
+  assert.equal(fs.existsSync(path.join(w.dir, "potong-src", "job-1")), false, "salinan sementara dibersihkan");
+
+  const original = w.worker.post;
+  w.worker.post = (id, body) => original(id, { ...body, dryRun: true });
+  await w.press("Pilih semua di daftar");
+  await w.press("Posting sekarang");
+  await w.press("Ya, lanjutkan");
+  await w.host.flow().idle();
+  assert.match(w.lastText(), /UJI COBA/);
+  assert.equal(w.manyCalls.filter((n) => n !== "manypage_list_channels").length, 0);
+});
+
+test("Batal, link Drive di Urus Potong, dan tombol dari sesi bot versi lama", async (t) => {
+  const w = await startWorld(t);
+  await ready(w, "https://drive.google.com/file/d/abcdefghij123/view");
+  await w.press("Urus Potong");
+  assert.match(w.lastText(), /hanya untuk link YouTube/);
+  await w.press("Urus Clip");
+  await w.press("Batal");
+  assert.equal(w.lastText(), "Dibatalkan.");
+  assert.equal(w.produced.length, 0);
+
+  const old = w.host.store.create({ chatId: OWNER.id, userId: String(OWNER.id), url: YT, stage: "menu", msgId: 55, settings: {}, options: [], sent: [], selected: [], accounts: [] });
+  await w.push({ callback_query: { id: "lama", from: OWNER, data: `k:${old.sid}:go`, message: { chat: { id: OWNER.id, type: "private" } } } });
+  assert.match(w.lastText(), /sudah diperbarui/);
+  assert.equal(w.produced.length, 0, "tidak langsung memproses");
+  assert.equal(w.sent.at(-1).message_id, 55);
+});
+
+test("pilihan bot = shared config, dan default mengikuti simpanan terbaru dari web", async (t) => {
+  const w = await startWorld(t);
+  w.settingsStore.save({ jumlahKlip: 9, rasio: "4:5", potongDurasi: 120 });
+  await ready(w);
+  await w.press("Urus Clip");
+  assert.ok(w.labels().includes("✅ 9"));
+  const seen = new Set();
+  for (const tab of SPEC.tabs) {
+    await w.press(tab.label);
+    const labels = w.labels().map((l) => l.replace(/^(✅|🔸) /, ""));
+    for (const f of SPEC.clip.filter((x) => x.tab === tab.id)) {
+      if (!labels.includes(`— ${f.label} —`)) continue;
+      seen.add(f.key);
+      for (const c of f.choices || []) assert.ok(labels.includes(c.label), `${f.key}: ${c.label}`);
+    }
+  }
+  // Lagu & volume hanya tampil untuk mode manual dengan musik aktif.
+  assert.deepEqual(SPEC.clip.map((f) => f.key).filter((k) => !seen.has(k)), ["modeMusik", "lagu", "volumeMusik"]);
+  await w.press("kembali");
+  await w.press("Urus Potong");
+  assert.ok(w.labels().includes("✅ 2 mnt"));
+  for (const c of SPEC.potong[1].choices) assert.ok(w.labels().some((l) => l.endsWith(c.label)));
+  const info = w.clips.optionsInfo();
+  assert.equal(info.defaults.rasio, "4:5");
+  assert.deepEqual(info.form.clip.map((f) => f.key), SPEC.clip.map((f) => f.key));
+  assert.equal(JSON.stringify(info).includes("AAtoken"), false);
+});
+
 test("konfirmasi 'Ya, lanjutkan' menjadwalkan dry-run sekali; restart melanjutkan sesi; izin dicabut", async (t) => {
   const w = await startWorld(t);
   await w.bot.saveToken(TOKEN);
   w.bot.addUser({ value: "pemilik" });
   await w.host.sync();
   await w.text(YT);
-  await w.press("Mulai potong");
+  await w.press("Urus Clip");
+  await w.press("Proses");
   await w.host.flow().idle();
   await w.press("Pilih semua");
   await w.press("Posting sekarang");

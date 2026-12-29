@@ -24,6 +24,7 @@ export function applyRenderSettings(clips, settings) {
     subtitleStyle: settings.gayaSubtitle,
     subtitleSize: settings.ukuranSubtitle,
     subtitlePosition: settings.posisiSubtitle,
+    ...(settings.teksJudul ? { customTitle: settings.teksJudul, isCustomTitle: true } : {}),
     showTitle: settings.formatJudul !== "none",
     titleFormat: settings.formatJudul,
     titleSize: settings.ukuranJudul,
@@ -35,13 +36,22 @@ export function applyRenderSettings(clips, settings) {
   }));
 }
 
+/** Pilihan musik bot -> requestMusic render (lagu kosong = ikuti default worker). */
+export function requestMusicOf(settings) {
+  return {
+    musicEnabled: settings.musik,
+    ...(settings.modeMusik ? { musicMode: settings.modeMusik } : {}),
+    ...(settings.modeMusik === "manual" ? { musicVolume: settings.volumeMusik, ...(settings.lagu ? { musicId: settings.lagu } : {}) } : {}),
+  };
+}
+
 /**
  * deps:
  *   jobs: Map job worker (dibaca untuk progres)
  *   analyze(params) -> job (menunggu selesai); memakai params.jobId
  *   ensureStreaming(job) -> { link }
  *   buildClips(job, ids) -> klip default
- *   render(jobId, clips, requestMusic) -> { job, newClips }
+ *   render(jobId, clips, requestMusic, { deleteSource }) -> { job, newClips }
  */
 export function createClipProducer({ jobsDir, jobs, saveJob, newJobId, analyze, ensureStreaming, buildClips, render, pollMs = 1500 }) {
   return async function produce({ url, sourceType, settings, onProgress }) {
@@ -64,7 +74,7 @@ export function createClipProducer({ jobsDir, jobs, saveJob, newJobId, analyze, 
         focusTopics: potong ? "" : settings.fokusTopik,
         targetDuration: potong ? 60 : settings.durasiTarget,
         maxHighlights: potong ? 6 : Math.min(15, Math.max(6, settings.jumlahKlip)),
-        downloadQuality: settings.kualitas,
+        downloadQuality: settings.kualitasUnduh || settings.kualitas,
         language: settings.bahasa,
         aiEnabled: potong ? false : settings.judulAI,
         automation: true,
@@ -97,7 +107,7 @@ export function createClipProducer({ jobsDir, jobs, saveJob, newJobId, analyze, 
       phase = "render";
       job.progress = 0;
       onProgress("Memotong klip", 60);
-      const out = await render(jobId, clips, { musicEnabled: settings.musik });
+      const out = await render(jobId, clips, requestMusicOf(settings), { deleteSource: settings.hapusSumber !== false });
 
       const byId = new Map((out.job.highlights || []).map((h) => [h.id, h]));
       return {
