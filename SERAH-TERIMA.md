@@ -1,5 +1,18 @@
 # Serah Terima — Urus Klip (AI Video Clipper)
 
+## [29 Des 2026 20:35 WIB] AC-122 Urus Klip: menu "Hubungkan Bot Telegram" — LIVE, menunggu token bot baru
+
+- Disetujui bro 29 Des 20.22 WIB ("Ya tambahkan"). Menu titik tiga > Hubungkan Bot Telegram di https://urus-klip.vercel.app (login pemilik). Status sekarang: Belum terhubung.
+- Panel: token bot (Simpan/Tes koneksi/Putuskan, ConfirmModal), pengguna diizinkan (kode pairing 10 menit sekali pakai, atau tambah ID/@username), pengaturan klip default (berkas yang sama dengan web dan bot AC-113), token Gemini di bagian atas.
+- Token disimpan terenkripsi AES-256-GCM di worker (worker/telegram-bot/config.json, kunci secrets/telegram-bot.key atau env URUS_KLIP_TG_KEY) dan tidak pernah dikembalikan ke browser/MCP. Bot @Urusin1_bot, @UrusDownloader_Bot, dan bot yang punya webhook ditolak.
+- Host bot: VPS 103.103.20.184, PM2 urus-klip-tgbot, /opt/urus-klip-tgbot (sumber folder bot/ di repo), long polling (tanpa webhook, Caddy tidak diubah), health hanya 127.0.0.1:3915/health. Sinkron konfigurasi tiap 10 detik dari worker lewat /api/integration/telegram-bot/{config,pair,bind} (header rahasia bersama; token terenkripsi di atas HTTPS). Sesi bot di data/state.json tahan restart.
+- Alur: link YouTube/Drive > Mulai potong / Ubah pengaturan (hanya untuk link itu) > progres di satu pesan > klip dikirim dengan protect_content > pilih akun > Posting sekarang / Jadwalkan otomatis / Batal > Ya, lanjutkan. Caption tetap: link Urus Streaming baris 1, judul baris 2.
+- MCP: urus_klip_telegram_bot (worker /mcp dan /api/mcp).
+- Commit a8b12ed di main. Vercel production dpl_9a8S9D7V8y2xMBZMoBWCjUW3eexy Ready. Worker 3891 direstart lewat Scheduled Task (PID 28108), /health ok. Backup VPS: ~/.pm2/dump.pm2.bak-ac122.
+- Uji: worker 135/135, app 67/67, tsc lulus, build webpack lulus (lokal) dan build Vercel Ready. Playwright lokal 390/360/1280 dan live 390/1280: overflow 0, 0 error halaman. Alur bot diuji dengan Telegram dan ManyPage tiruan, dry-run. Konfigurasi di VPS: tanpa/salah secret 401.
+- Belum diuji: bot Telegram sungguhan (belum ada token), unggah video ke Telegram asli, posting/jadwal sungguhan. Klip di atas 49 MB tidak dikirim ke chat (batas Telegram), tetapi tetap bisa diposting.
+- Catatan: di worktree, `next build` (Turbopack) menolak node_modules junction; pakai `next build --webpack`. worker/server.mjs memakai ROOT_DIR tetap C:\kerja\urus-klip, jadi jangan jalankan worker uji dari worktree.
+
 ## [29 Des 2026 17.37 WIB] AC-113 Urus Klip: endpoint bot Telegram (potong, pilih akun, jadwal) — LIVE
 
 - Permintaan bro 29 Des 17.02 & 17.04 WIB: kirim link ke bot, atur pengaturan klip, pilih akun, lalu posting.
