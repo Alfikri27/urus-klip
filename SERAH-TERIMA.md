@@ -175,3 +175,27 @@ Tanggal: 24 Desember 2026 (WIB)
 - Playwright lokal (next start 3025 + worker uji terisolasi 3899 mode dry-run, data terpisah): login pemilik, buat daftar ke Clip SSC3 (default 2 hari, 60 menit, 08:00), ConfirmModal "Buat daftar baru?", tempel massal 212 baris = 210 ditambah, 1 duplikat dilewati, 1 tidak valid (baris 212), ConfirmModal "Hapus link ini?", 0 dialog bawaan browser. 360/390/1280 overflow 0. Error konsol hanya CORS dari origin localhost ke klip-api (gemini-usage, manypage/channels), tidak terjadi di domain live.
 - Playwright live 360/390/1280: HTTP 200, overflow 0, menu dan panel tampil, tetapi setelah login panel menampilkan "Endpoint tidak ditemukan." + 1 error konsol 404 karena worker produksi 3891 (PID 19360) masih menjalankan kode lama.
 - Worker 3891 TIDAK di-restart (dilarang dimatikan pada tugas ini), walau jobsCount 0. Backend Auto-Clipper baru aktif setelah worker di-restart saat diizinkan. Server uji lokal 3025 dan 3899 sudah dihentikan.
+
+
+## [28 Des 2026 21:25 WIB] AC-182 Urus Klip: gerbang login pemilik di halaman depan — LIVE
+
+- Permintaan bro: seluruh Urus Klip tertutup dari publik, sekali login langsung bisa memakai semua fitur tanpa login dua kali.
+- Dikerjakan dengan Grok Build CLI di C:\kerja\urus-klip. Commit d0ee4fe (Alfikri27 <ashidiqifikrial@gmail.com>) di-push ke Alfikri27/urus-klip main. Deploy production Vercel sidiq-grup dpl_Ff4S1EDP9AAQaW7YvCgvKD8Nc5yi (https://urus-klip-giuk06vh9-sidiq-grup.vercel.app), alias https://urus-klip.vercel.app.
+- Gerbang: app/src/app/page.tsx memeriksa cookie sesi pemilik di server; belum login hanya menerima halaman login OwnerLogin.tsx (tema cokelat, logo Urus Klip, Email & Password, auth lama /api/owner/session). HTML aplikasi tidak dikirim sebelum login.
+- Cookie sesi diubah dari Path=/api/owner menjadi Path=/ agar terbaca di "/"; login dan logout juga menghapus cookie lama Path=/api/owner. Pemilik yang sebelumnya sudah login di panel perlu login sekali lagi di halaman depan.
+- Form login di dalam panel Auto-Posting Rutin dan Auto-Clipper Daftar YouTube dihapus; panel langsung memuat data. Bila sesi habis (401) halaman dimuat ulang ke gerbang.
+- Tombol "Keluar" di header dan di menu titik tiga, keduanya membuka ConfirmModal "Keluar dari Urus Klip?" sebelum DELETE /api/owner/session.
+- API: /api/jadwal/handoff GET dan POST kini menolak 401 tanpa sesi pemilik. /api/owner/automation/* dan /api/owner/gemini-billing sudah memeriksa sesi. /api/owner/session tetap terbuka untuk login/status/logout. Kode worker tidak diubah.
+- Tes: npx tsc --noEmit lulus, npm test 44/44 lulus, npm run build lulus (dicek dulu tidak ada next build lain).
+- Playwright lokal (next start 3942) dan live 360/390/1280: sebelum login gerbang tampil, aplikasi tidak tampil, overflow 0; live sebelum login 0 error konsol (lokal ada CORS worker dari origin localhost, sudah ada sebelumnya). Login salah menampilkan pesan error. Setelah login langsung masuk halaman utama; Auto-Clipper Daftar YouTube dan Auto-Posting Rutin terbuka tanpa form login (0 input password). Handoff dengan sesi 302. Tombol Keluar dan menu Keluar memunculkan ConfirmModal; Batal tetap login; "Ya, Keluar" kembali ke gerbang dan tetap di gerbang setelah reload. Tanpa sesi: /api/jadwal/handoff GET/POST, /api/owner/automation/status, /api/owner/automation/watch/status = 401.
+- Satu-satunya 401 di konsol saat uji alur berasal dari percobaan login salah yang disengaja.
+- Worker produksi 3891 (PID 8308) tidak disentuh; klip-api.sabaksentral.com/api/health 200. Server lokal 3942 sudah dihentikan. Secret/password tidak dicetak.
+
+## [28 Des 2026 22:46 WIB] AC-189 Urus Klip: unggah Excel/CSV/TXT link YouTube Auto-Clipper — LIVE
+
+- Commit a767a5c (Alfikri27 <ashidiqifikrial@gmail.com>) di-push ke Alfikri27/urus-klip main. Deploy production Vercel sidiq-grup Ready: https://urus-klip-e9jzrfb6s-sidiq-grup.vercel.app, alias https://urus-klip.vercel.app.
+- Tombol Unggah Excel / CSV / TXT di kotak tempel massal Auto-Clipper Daftar YouTube menerima .xlsx, .xls, .csv, .txt. Membaca semua sheet dan kolom (SheetJS xlsx 0.20.3), mengambil link YouTube, membersihkan baris kosong dan duplikat. Pilihan Gabungkan (default) atau Ganti isi kotak, ringkasan hasil, dan template .xlsx/.csv kolom link_youtube.
+- Unggahan hanya mengisi kotak; penyimpanan tetap lewat Tambah massal dan ConfirmModal. Login pemilik, filter folder ManyPage, potong 3 menit, buang part genap, dan link Urus Streaming tetap ada. Worker tidak diubah.
+- Tes: npx tsc --noEmit lulus, npm test 63/63 lulus, npm run build lulus (dicek tidak ada next build lain).
+- Playwright lokal dan live 360/390/1280: unggah xlsx, xls, csv, txt, gabung/ganti, file rusak, unduh kedua template, dan ConfirmModal lulus. Overflow 0, error konsol 0. Uji memakai daftar simulasi di browser; tidak ada data produksi yang diubah.
+- Worker produksi 3891 tidak disentuh. Server lokal uji 3949 sudah dihentikan.
