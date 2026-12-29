@@ -160,8 +160,8 @@ export function createBotFlow({
 
   /** Ambil status job sampai `done(job)` benar. Gangguan sementara dicoba ulang; gagal jika worker mati terlalu lama. */
   async function follow(s, stage, done, render, { timeoutMs = workerTimeoutMs, isPosting = false, defaultStage = null } = {}) {
-    let lastText = "";
-    let lastEdit = 0;
+    let lastKey = "";
+    let lastEdit = -Infinity;
     let errorSince = 0;
     let lastStage = defaultStage || s.lastStage || "Memproses video";
     const startAt = s.startedAt || now();
@@ -197,13 +197,14 @@ export function createBotFlow({
           s.lastStage = lastStage;
         }
         if (done(job)) return job;
-        const { text, markup } = render(job, Math.max(0, Math.floor((now() - startAt) / 1000)));
+        const { text, markup, key } = render(job, Math.max(0, Math.floor((now() - startAt) / 1000)));
+        const compareKey = key ?? text.replace(/^Waktu berjalan:.*$/gm, "").trim();
         const elapsedSinceEdit = now() - lastEdit;
-        const shouldEdit = (text !== lastText && elapsedSinceEdit >= editGapMs) || (heartbeatMs > 0 && elapsedSinceEdit >= heartbeatMs);
+        const shouldEdit = (compareKey !== lastKey && elapsedSinceEdit >= editGapMs) || (heartbeatMs > 0 && elapsedSinceEdit >= heartbeatMs);
         if (shouldEdit) {
           try {
             await show(s, text, markup);
-            lastText = text;
+            lastKey = compareKey;
           } catch (err) {
             console.error("[bot]", err.message);
           }
@@ -226,8 +227,10 @@ export function createBotFlow({
         shownPct = Math.max(shownPct, rawPct);
         const stageText = String(j.stage || "Memproses video...").trim();
         const elapsed = Number.isFinite(j.elapsedSec) && j.elapsedSec !== null ? j.elapsedSec : localElapsedSec;
+        const content = `${geminiLine(s.gemini)}⏳ ${stageText}\n${bar(shownPct)} ${shownPct}%`;
         return {
-          text: `${geminiLine(s.gemini)}⏳ ${stageText}\n${bar(shownPct)} ${shownPct}%\nWaktu berjalan: ${fmtElapsed(elapsed)}`,
+          key: content,
+          text: `${content}\nWaktu berjalan: ${fmtElapsed(elapsed)}`,
           markup: kb([[btn("✖ Batal", s.sid, "x")]]),
         };
       },

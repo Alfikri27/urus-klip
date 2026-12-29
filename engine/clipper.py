@@ -65,6 +65,8 @@ FALLBACK_GEMINI_MODELS = (
     "gemini-flash-latest",
 )
 FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_TOTAL_TIMEOUT_SEC = 65.0
+DEFAULT_GEMINI_ATTEMPT_TIMEOUT_SEC = 25.0
 GEMINI_API_URL_TEMPLATE = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 DEFAULT_MUSIC_NICHES = (
@@ -3205,7 +3207,34 @@ def record_gemini_usage(data, model: str, source: str = "analisis") -> None:
         return
 
 
-def _call_gemini_generate_content(prompt: str, api_key: str, model: str, timeout: int = 45) -> str:
+def _run_with_deadline(fn, timeout_sec: float):
+    """Jalankan fungsi dengan batas waktu wall-clock ketat (bukan hanya timeout socket urllib)."""
+    import threading
+
+    wait_sec = float(timeout_sec)
+    if wait_sec <= 0.0:
+        raise TimeoutError("Batas waktu analisis Gemini tercapai")
+    done = threading.Event()
+    outcome = {}
+
+    def _runner():
+        try:
+            outcome["value"] = fn()
+        except BaseException as exc:
+            outcome["error"] = exc
+        finally:
+            done.set()
+
+    t = threading.Thread(target=_runner, name="gemini-analysis-req", daemon=True)
+    t.start()
+    if not done.wait(timeout=max(0.01, wait_sec)):
+        raise TimeoutError("Batas waktu percobaan Gemini terlampaui")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("value")
+
+
+def _call_gemini_generate_content(prompt: str, api_key: str, model: str, timeout: float = DEFAULT_GEMINI_ATTEMPT_TIMEOUT_SEC) -> str:
     """Panggil REST API Gemini dengan header x-goog-api-key (tidak pernah menaruh key di URL)."""
     import urllib.request
 
@@ -3252,13 +3281,14 @@ def analyze_highlights_with_gemini(
     source_title: str = "",
     api_key: str | None = None,
     model: str | None = None,
-    timeout: int = 45,
+    timeout: float = DEFAULT_GEMINI_ATTEMPT_TIMEOUT_SEC,
+    total_timeout: float = DEFAULT_GEMINI_TOTAL_TIMEOUT_SEC,
     niches: list | None = None,
 ) -> list | None:
     """
     Analisis highlight + judul hook editorial dalam 1 panggilan REST API Gemini (hemat token).
     Fallback otomatis berurutan ke gemini-3.5-flash-lite, gemini-3.5-flash, dan gemini-flash-latest
-    bila model utama error/404.
+    bila model utama error/404, dengan batas waktu wall-clock gabungan ketat.
     Return daftar highlights tervalidasi atau None agar pemanggil bisa fallback mulus ke mode lokal.
     """
     import urllib.error
@@ -3316,9 +3346,23 @@ def analyze_highlights_with_gemini(
         if cand and cand not in models_to_try:
             models_to_try.append(cand)
 
+    total_budget = max(0.05, float(total_timeout if total_timeout is not None else DEFAULT_GEMINI_TOTAL_TIMEOUT_SEC))
+    per_attempt_cap = max(0.05, float(timeout if timeout is not None else DEFAULT_GEMINI_ATTEMPT_TIMEOUT_SEC))
+    deadline = time.monotonic() + total_budget
+    min_fallback_remaining = min(1.0, total_budget * 0.25)
+
     for m_idx, mdl in enumerate(models_to_try):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0 or (m_idx > 0 and remaining < min_fallback_remaining):
+            log("Batas waktu total analisis Gemini tercapai; menghentikan percobaan model cadangan.")
+            break
+        attempt_timeout = min(per_attempt_cap, remaining)
+        fail_reason = None
         try:
-            raw_text = _call_gemini_generate_content(prompt, api_key=key, model=mdl, timeout=timeout)
+            raw_text = _run_with_deadline(
+                lambda m=mdl, to=attempt_timeout: _call_gemini_generate_content(prompt, api_key=key, model=m, timeout=to),
+                attempt_timeout,
+            )
             parsed = _parse_gemini_json(raw_text)
             if isinstance(parsed, dict):
                 raw_items = parsed.get("highlights")
@@ -3339,14 +3383,29 @@ def analyze_highlights_with_gemini(
             if validated:
                 log(f"Analisis AI Gemini ({mdl}) berhasil menghasilkan {len(validated)} highlight.")
                 return validated
+            fail_reason = "respons tidak valid"
             log(f"Respons AI Gemini ({mdl}) tidak berisi highlight valid.")
         except urllib.error.HTTPError as e:
-            log(f"AI Gemini ({mdl}) gagal (HTTP {e.code}).")
+            fail_reason = f"HTTP {e.code}"
+            log(f"AI Gemini ({mdl}) gagal ({fail_reason}).")
+        except TimeoutError:
+            fail_reason = "waktu habis"
+            log(f"AI Gemini ({mdl}) gagal (TimeoutError).")
         except Exception as e:
             err_name = type(e).__name__
+            fail_reason = err_name
             log(f"AI Gemini ({mdl}) gagal ({err_name}).")
         if m_idx + 1 < len(models_to_try):
-            log(f"Mencoba model cadangan Gemini ({models_to_try[m_idx + 1]})...")
+            next_mdl = models_to_try[m_idx + 1]
+            rem_after = deadline - time.monotonic()
+            if rem_after < min_fallback_remaining:
+                log("Batas waktu total analisis Gemini tercapai; menghentikan percobaan model cadangan.")
+                break
+            log(f"Mencoba model cadangan Gemini ({next_mdl})...")
+            emit_progress(
+                min(95, 92 + m_idx + 1),
+                f"Gemini {mdl} gagal ({fail_reason}), mencoba model cadangan {next_mdl} ({m_idx + 2}/{len(models_to_try)})...",
+            )
 
     return None
 
@@ -3362,6 +3421,8 @@ def analyze_highlights(
     api_key: str | None = None,
     model: str | None = None,
     niches: list | None = None,
+    gemini_total_timeout: float = DEFAULT_GEMINI_TOTAL_TIMEOUT_SEC,
+    gemini_attempt_timeout: float = DEFAULT_GEMINI_ATTEMPT_TIMEOUT_SEC,
 ) -> tuple[list, str]:
     """
     Orkestrasi deteksi highlight: pakai AI Gemini jika aktif & key tersedia,
@@ -3385,11 +3446,14 @@ def analyze_highlights(
             source_title=source_title,
             api_key=key,
             model=model,
+            timeout=gemini_attempt_timeout,
+            total_timeout=gemini_total_timeout,
             niches=active_niches,
         )
         if ai_highlights:
             return ai_highlights, "gemini"
         log("Fallback ke analisis heuristik lokal.")
+        emit_progress(96, "Gemini tidak tersedia, beralih ke analisis lokal...")
 
     local_highlights = detect_highlights(
         segments=segments,

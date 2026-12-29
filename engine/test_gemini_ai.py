@@ -463,5 +463,87 @@ class TestGeminiUsageRecording(unittest.TestCase):
             self.assertTrue(data["startedAt"])
 
 
+class TestGeminiProgressAndDeadline(unittest.TestCase):
+    def test_progress_reports_fallback_models_and_local_switch_without_leaking_key(self):
+        segs = _make_sample_segments()
+        fake_key = "TEST_SECRET_KEY_MUST_NOT_LEAK_XYZ"
+        emitted = []
+
+        def fake_emit(pct, stage):
+            emitted.append((pct, stage))
+
+        def fake_urlopen(req, timeout=None):
+            if "gemini-3.5-flash-lite" in req.full_url:
+                raise urllib.error.HTTPError(
+                    req.full_url, 503, "Service Unavailable", hdrs=None, fp=io.BytesIO(b"overloaded")
+                )
+            raise TimeoutError("timed out")
+
+        with mock.patch.object(clipper, "emit_progress", side_effect=fake_emit):
+            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                highlights, source = clipper.analyze_highlights(
+                    segments=segs,
+                    video_duration=100.0,
+                    target_duration=35,
+                    max_highlights=3,
+                    ai_enabled=True,
+                    api_key=fake_key,
+                    model="gemini-3.5-flash-lite",
+                    gemini_total_timeout=5.0,
+                    gemini_attempt_timeout=2.0,
+                )
+
+        self.assertEqual(source, "local")
+        self.assertGreater(len(highlights), 0)
+        stages = [s for _, s in emitted]
+        self.assertTrue(any("gemini-3.5-flash" in s and "HTTP 503" in s for s in stages), stages)
+        self.assertTrue(any("gemini-flash-latest" in s and "waktu habis" in s for s in stages), stages)
+        self.assertTrue(any("beralih ke analisis lokal" in s.lower() for s in stages), stages)
+        for _, stage in emitted:
+            self.assertNotIn(fake_key, stage)
+
+    def test_wall_clock_deadline_caps_hung_urlopen_and_stops_extra_calls(self):
+        import time as _time
+
+        segs = _make_sample_segments()
+        called_models = []
+        emitted = []
+
+        def hung_urlopen(req, timeout=None):
+            # Simulasikan socket urllib yang mengabaikan parameter timeout dan menggantung lama.
+            called_models.append(req.full_url.split("/models/")[1].split(":")[0])
+            _time.sleep(2.0)
+            raise TimeoutError("late")
+
+        t0 = _time.monotonic()
+        with mock.patch.object(clipper, "emit_progress", side_effect=lambda p, s: emitted.append((p, s))):
+            with mock.patch("urllib.request.urlopen", side_effect=hung_urlopen):
+                highlights, source = clipper.analyze_highlights(
+                    segments=segs,
+                    video_duration=100.0,
+                    target_duration=35,
+                    max_highlights=3,
+                    ai_enabled=True,
+                    api_key="TEST_FAKE_KEY_DEADLINE",
+                    model="gemini-3.5-flash-lite",
+                    gemini_total_timeout=0.35,
+                    gemini_attempt_timeout=0.25,
+                )
+        elapsed = _time.monotonic() - t0
+
+        self.assertEqual(source, "local")
+        self.assertGreater(len(highlights), 0)
+        # Harus selesai dekat dengan deadline 0.35 detik (jauh di bawah 2.0 detik per call).
+        self.assertLess(elapsed, 1.0, f"deadline wall-clock tidak bekerja: {elapsed:.2f}s")
+        # Tidak boleh memanggil semua 3 model jika sisa waktu sudah habis.
+        self.assertLessEqual(len(called_models), 2, called_models)
+        self.assertTrue(any("beralih ke analisis lokal" in s.lower() for _, s in emitted), emitted)
+
+    def test_default_gemini_timeouts_are_strictly_bounded(self):
+        self.assertGreaterEqual(clipper.DEFAULT_GEMINI_TOTAL_TIMEOUT_SEC, 60.0)
+        self.assertLessEqual(clipper.DEFAULT_GEMINI_TOTAL_TIMEOUT_SEC, 75.0)
+        self.assertLess(clipper.DEFAULT_GEMINI_ATTEMPT_TIMEOUT_SEC, clipper.DEFAULT_GEMINI_TOTAL_TIMEOUT_SEC)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -734,3 +734,107 @@ test("watchPosting saat worker 404 mengarahkan cek Urus Jadwal tanpa menyuruh ki
   assert.equal(host.store.all()[0].stage, "done");
   host.stop();
 });
+
+test("flow hanya mengedit setiap heartbeat bila hanya Waktu berjalan berubah, edit perubahan tahap/persen tetap dengan jeda editGapMs, dan retry edit gagal bekerja", async (t) => {
+  const w = await startWorld(t);
+  await ready(w);
+  let fakeNow = Date.parse("2026-12-29T22:38:00+07:00");
+  let step = 0;
+  const edits = [];
+  const failAtSec = new Set([0, 28]);
+  const callCounts = new Map();
+
+  const states = [
+    // t=0s: edit pertama gagal -> harus di-retry di t=4s
+    { stage: "Menganalisis poin penting...", percent: 44, elapsedSec: 10 },
+    // t=4s: retry edit pertama berhasil
+    { stage: "Menganalisis poin penting...", percent: 44, elapsedSec: 14 },
+    // t=8s, 12s, 16s: tahap & persen sama, hanya waktu berjalan berubah -> TIDAK boleh edit
+    { stage: "Menganalisis poin penting...", percent: 44, elapsedSec: 18 },
+    { stage: "Menganalisis poin penting...", percent: 44, elapsedSec: 22 },
+    { stage: "Menganalisis poin penting...", percent: 44, elapsedSec: 26 },
+    // t=20s: 16s sejak edit terakhir (t=4s), masih < heartbeatMs (20s) -> TIDAK boleh edit
+    { stage: "Menganalisis poin penting...", percent: 44, elapsedSec: 30 },
+    // t=24s: 20s sejak edit terakhir (t=4s) >= heartbeatMs -> EDIT heartbeat
+    { stage: "Menganalisis poin penting...", percent: 44, elapsedSec: 34 },
+    // t=26s: tahap berubah, tapi baru 2s sejak edit terakhir (< editGapMs 4s) -> DITAHAN
+    { stage: "Gemini gagal (HTTP 503), mencoba model cadangan gemini-3.5-flash...", percent: 45, elapsedSec: 36 },
+    // t=28s: 4s sejak edit terakhir >= editGapMs -> EDIT tahap baru (sengaja dibuat gagal)
+    { stage: "Gemini gagal (HTTP 503), mencoba model cadangan gemini-3.5-flash...", percent: 45, elapsedSec: 38 },
+    // t=32s: 4s setelah gagal -> RETRY tahap baru berhasil
+    { stage: "Gemini gagal (HTTP 503), mencoba model cadangan gemini-3.5-flash...", percent: 45, elapsedSec: 42 },
+    // selesai
+    { status: "done", clips: [] },
+  ];
+  const times = [0, 4000, 8000, 12000, 16000, 20000, 24000, 26000, 28000, 32000, 36000];
+
+  const customWorker = {
+    ...w.worker,
+    job: async () => {
+      const idx = Math.min(step, states.length - 1);
+      fakeNow = Date.parse("2026-12-29T22:38:00+07:00") + times[idx];
+      step += 1;
+      const st = states[idx];
+      return st.status ? st : { id: "tg-112233445566", status: "running", ...st };
+    },
+  };
+
+  const host = createHost({
+    worker: customWorker,
+    secret: SECRET,
+    dataDir: path.join(w.dir, "host"),
+    telegram: ({ token }) =>
+      createTelegram({
+        token,
+        sleep: async () => {},
+        fetchImpl: async (url, opts) => {
+          const method = url.split("/").pop();
+          const payload = JSON.parse(opts.body || "{}");
+          if (method === "getUpdates") return json({ ok: true, result: w.queue.splice(0) });
+          if (method === "editMessageText" && /Waktu berjalan/.test(payload.text || "")) {
+            const atSec = (fakeNow - Date.parse("2026-12-29T22:38:00+07:00")) / 1000;
+            if (failAtSec.has(atSec)) {
+              const n = (callCounts.get(atSec) || 0) + 1;
+              callCounts.set(atSec, n);
+              if (n === 1) edits.push({ atSec, ok: false, text: payload.text });
+              throw new TypeError("fetch failed");
+            }
+            edits.push({ atSec, ok: true, text: payload.text });
+          }
+          return json({ ok: true, result: { message_id: method === "sendMessage" ? 980 : payload.message_id } });
+        },
+      }),
+    flowOptions: {
+      pollMs: 1,
+      editGapMs: 4000,
+      heartbeatMs: 20_000,
+      now: () => fakeNow,
+      tmpDir: w.dir,
+    },
+    pollSeconds: 0,
+  });
+  host.loadCache();
+  await host.sync();
+  const s = host.store.all()[0];
+  s.stage = "running";
+  s.jobId = "tg-112233445566";
+  s.msgId = 980;
+  s.startedAt = fakeNow - 10_000;
+  host.store.save();
+  host.flow().resume();
+  await host.flow().idle();
+  host.stop();
+
+  assert.deepEqual(
+    edits.map((e) => [e.atSec, e.ok]),
+    [
+      [0, false],  // percobaan pertama gagal
+      [4, true],   // retry berhasil
+      [24, true],  // heartbeat 20 detik setelah edit terakhir (t=4s)
+      [28, false], // perubahan tahap ditahan di t=26s, dikirim di t=28s (gagal)
+      [32, true],  // retry perubahan tahap berhasil di t=32s
+    ],
+  );
+  assert.match(edits[2].text, /Waktu berjalan: 00:34/);
+  assert.match(edits[4].text, /model cadangan gemini-3\.5-flash/);
+});
