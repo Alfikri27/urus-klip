@@ -1,5 +1,17 @@
 # Serah Terima — Urus Klip (AI Video Clipper)
 
+## [29 Des 2026 17.37 WIB] AC-113 Urus Klip: endpoint bot Telegram (potong, pilih akun, jadwal) — LIVE
+
+- Permintaan bro 29 Des 17.02 & 17.04 WIB: kirim link ke bot, atur pengaturan klip, pilih akun, lalu posting.
+- Endpoint privat `/api/integration/telegram-clip/` (`settings`, `accounts`, `jobs`, `jobs/:id`, `jobs/:id/post`, `jobs/:id/cancel`), header `x-urus-clip-bot-secret`; tanpa/salah secret 401. Env `URUS_CLIP_BOT_SECRET` di `C:\kerja\urus-klip\.env.local`; salinan untuk VPS di `C:\kerja\rahasia-cadangan-vps\urus-clip-bot.env`.
+- Mode "Urus Clip" (AI pilih momen) dan "Urus Potong" (berurutan per part). Caption: link Urus Streaming versi lengkap + judul. File klip dihapus setelah ManyPage menjadwalkan; gagal = disimpan (maks 3 hari). Hasil tidak pasti = "perlu dicek", tidak diulang.
+- "Posting sekarang" = jadwal ManyPage ±5 menit lagi (konektor tidak punya publish langsung). Dry-run: `dryRun: true` atau env `URUS_CLIP_TG_DRY_RUN=1` (tidak diset di produksi).
+- Pengaturan default disimpan di `worker/telegram-clip/settings.json`, dipakai bersama web (login pemilik, `/api/owner/automation/clip-settings`). MCP: `urus_klip_telegram_clip`.
+- Commit 3bb9153 di `main`. Vercel production dpl_CMQ2S3sgG983gWVBkf7UR5qotqi2 Ready. Worker 3891 direstart lewat Scheduled Task (PID 30480), /health ok.
+- Tes: worker 128/128, app 66/66, tsc dan build lulus. Uji nyata (worker sementara, dry-run): link YouTube → 2 part → daftar akun → jadwal uji coba → batal; tanpa Gemini, tanpa posting. Produksi: 190 akun terbaca.
+- Catatan: `klip-api.sabaksentral.com` sesekali 502 beberapa detik (log tunnel: DNS timeout di CPU Box, sudah ada sebelum restart). Bot sudah mencoba ulang.
+- Belum diuji live: posting/jadwal sungguhan, momen AI Gemini lewat bot, sumber Google Drive, sinkron web setelah login.
+
 Tanggal: 24 Desember 2026 (WIB)
 
 ## Link
