@@ -1,5 +1,15 @@
 # Serah Terima — Urus Klip (AI Video Clipper)
 
+## [29 Des 2026 21:23 WIB] AC-122 lanjutan: bot Telegram Urus Potong/Urus Clip dengan pengaturan bercentang dari shared config — LIVE
+
+- Diselesaikan lewat **Antigravity CLI** (melanjutkan sesi Claude Code sebelumnya yang berhenti karena limit kuota sekitar 21.18 WIB). Laporan lengkap: `C:\kerja\ac122b-claude-result.md`.
+- Fitur (commit `03ba836`, sudah di `origin/main` dan `C:\kerja\urus-klip`): saat kirim link, bot `@Urusclip_bot` bertanya **Urus Potong** atau **Urus Clip**; semua pengaturan tampil sebagai tombol bercentang (`✅`) yang mengedit 1 pesan yang sama (handle `message is not modified`, `callback_data` maks 30/64 byte). Urus Potong memakai worker asli port 3890 (`worker/telegram-potong.mjs`, unduh `?download=1` sebelum auto-delete 60 detik); Urus Clip mendukung 26 field termasuk jumlah klip 1–15, durasi 15–300d + custom, warna, bingkai, subtitle, musik.
+- Shared config tunggal: `app/src/shared/clip-options.json` dibaca web (`app/src/lib/clip-options.ts`, `ClipRenderSettings.tsx`, `UrusKlipApp.tsx`, `PotongSection.tsx`), worker, panel bot, bot Telegram (`bot/form.mjs`), dan MCP read-only baru `urus_klip_bot_opsi` (wajib Bearer, tanpa token/secret). Sinkron otomatis perubahan form web ke server via `useSharedSync` (debounced 800 ms, `last write wins`); ubahan di bot bersifat per link (`simpanDefault: false`).
+- Audit `worker/telegram-potong.mjs` (`fs.rmSync(dir)`): aman, karena `dir` hanya folder staging sementara `worker/telegram-clip/potong-src`, tidak menyentuh `media/`, `jobs.json`, atau `settings.json`.
+- Deploy: Vercel production `dpl_fhNqdnUKTJEnn4SKYY1vRWCeqp6f` (`Ready`, 21:17:43 WIB, alias `https://urus-klip.vercel.app`). Worker 3891 PID `10764` (`/health` lokal & publik OK). VPS `/opt/urus-klip-tgbot` PM2 `urus-klip-tgbot` online (hash 8/8 file `.mjs` identik, backup `/home/ubuntu/backups/urus-klip-tgbot-ac122b-20261229-211646`).
+- Verifikasi: worker **138/138**, app **69/69**, `tsc` 0 error, batas Telegram API lulus (`maxCb=30`, `maxSummary=703`), MCP lokal & publik `urus_klip_bot_opsi` OK (tanpa auth 401), `urus_klip_telegram_bot` melaporkan `host.online=true`, `bot.test()` `getMe` asli valid (`@Urusclip_bot`), Playwright live 390/1280 halaman login `overflowX=0`, 0 error, PWA manifest 200.
+- Belum diuji: kirim/edit pesan tombol ke chat pemilik asli (karena 1 pengguna di `config.json` belum terikat `userId`), unggah video asli ke Telegram, posting/jadwal sungguhan, dan Playwright di balik login pemilik.
+
 ## [29 Des 2026 20:35 WIB] AC-122 Urus Klip: menu "Hubungkan Bot Telegram" — LIVE, menunggu token bot baru
 
 - Disetujui bro 29 Des 20.22 WIB ("Ya tambahkan"). Menu titik tiga > Hubungkan Bot Telegram di https://urus-klip.vercel.app (login pemilik). Status sekarang: Belum terhubung.
