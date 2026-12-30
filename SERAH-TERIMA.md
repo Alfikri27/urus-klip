@@ -1,3 +1,17 @@
+## [30 Des 2026 11:03 WIB] AC-136 Urus Klip: klip dibuat paralel dengan upload versi lengkap — LIVE
+
+### Status
+- LIVE. Commit kode f727792 di origin/main, dibuat lewat Claude Code CLI Sonnet. Worker CPU Box 3891 direstart 10:57:21 WIB (PID 31304), /health lokal dan publik 200. Bot VPS /opt/urus-klip-tgbot/flow.mjs diperbarui dan hanya PM2 urus-klip-tgbot direstart 10:57 WIB; health 200. Backup bot /home/ubuntu/backups/urus-klip-tgbot-ac136-20261230-105736.
+- Akar masalah: video job 10:36 WIB berukuran 958.753.211 byte (75 menit, 720p). Upload multipart ke media worker urus-streaming-cf sudah benar dan autentikasi URUS_STREAMING_WORKER_TOKEN normal (bukan 401/402/413), tetapi 58 bagian x 16 MB dikirim berurutan sekitar 0,9 MB/detik dan klip baru mulai setelah upload selesai. Tahap ini tidak melaporkan progres, sehingga watchdog 10 menit menghentikan job sekitar 10:50 WIB.
+- Job 10:36 (tg-bb749e136d59 / klip-fd46b5c2): Telegram tidak menerima klip. Upload di latar belakang selesai 10:55 WIB; versi lengkap tersimpan di https://urusstreaming.online/v/6jjkCV2hS9 (HTTP 200). File sumber dihapus retensi 10 menit pada 10:57 WIB, sebelum deploy. Jika bro mengirim ulang link yang sama, video lengkap dipakai ulang tanpa upload ganda.
+- Perbaikan: Urus Clip, Urus Potong bot, dan render web/otomatisasi menyimpan versi lengkap di latar belakang sambil merender. 3 bagian diunggah paralel, retry untuk error sementara, log progres tanpa secret, dan upload ganda dicegah. Klip dikirim langsung tanpa menunggu upload; bot mengabari link saat selesai. Jika upload gagal, klip tetap dikirim dengan peringatan, source disimpan, dan posting ditahan.
+
+### Log perubahan
+- 10:57 WIB: deploy worker dan bot.
+- Verifikasi: 167/167 tes worker lulus. Job nyata di worker produksi tg-050b96d3dc98 (video yang sudah ada) selesai dalam 136 detik, menghasilkan 1 klip MP4 4.516.902 byte; video dipakai ulang https://urusstreaming.online/v/AQuw9CSspv.
+- Uji upload baru dengan modul produksi dan Cloudflare sungguhan: file uji 43.002.520 byte, 3 bagian paralel, semua HTTP 200 dalam 28,7 detik; import-complete 200. Render simulasi mulai sebelum upload selesai. Video uji tidak diterbitkan lalu dihapus dari D1 dan R2. Tidak ada pesan Telegram dikirim.
+- Berikutnya: bro bisa mengirim ulang link podcast 10:36 bila masih ingin klipnya dikirim ke Telegram. Catatan: restart worker memutus upload latar belakang; mode Auto-Clipper potong berurutan masih menunggu upload sebelum render.
+
 ## [30 Dec 2026 10:32 WIB] AC-133 Urus Klip: web dipindah dari Vercel ke VPS Biznet — LIVE
 
 ### Status
