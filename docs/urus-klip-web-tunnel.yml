@@ -1,0 +1,6 @@
+tunnel: ab94b078-56b6-4bdd-99ad-925d55d58faa
+credentials-file: /opt/urus-klip-web/cloudflared/ab94b078-56b6-4bdd-99ad-925d55d58faa.json
+ingress:
+  - hostname: klip.sabaksentral.com
+    service: http://127.0.0.1:3921
+  - service: http_status:404
