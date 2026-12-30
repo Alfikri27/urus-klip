@@ -4,6 +4,7 @@
  */
 import path from "node:path";
 import { partTitle, splitSegments, isEvenPart } from "./segment-cut.mjs";
+import { watchStreaming } from "./streaming.mjs";
 
 /** Part mode "Urus Potong" menurut pengaturan. */
 export function planParts(duration, settings, videoTitle) {
@@ -49,7 +50,7 @@ export function requestMusicOf(settings) {
  * deps:
  *   jobs: Map job worker (dibaca untuk progres)
  *   analyze(params) -> job (menunggu selesai); memakai params.jobId
- *   ensureStreaming(job) -> { link }
+ *   ensureStreaming(job) -> { link }  (berjalan di latar, tidak memblokir render)
  *   buildClips(job, ids) -> klip default
  *   render(jobId, clips, requestMusic, { deleteSource }) -> { job, newClips }
  */
@@ -96,11 +97,8 @@ export function createClipProducer({ jobsDir, jobs, saveJob, newJobId, analyze, 
       });
       if (isCancelled() || signal?.aborted) return null;
       if (job.status !== "ready") throw new Error(job.error || "Unduh atau analisis video gagal.");
-      phase = "stream";
-      emit("Menyimpan versi lengkap ke Urus Streaming...", 50);
-      const saved = await ensureStreaming(job);
-      if (isCancelled() || signal?.aborted) return null;
-      if (!saved?.link) throw new Error("Versi lengkap belum tersimpan di Urus Streaming.");
+      // Versi lengkap diunggah paralel dengan render; kegagalannya tidak membuang klip.
+      const streaming = watchStreaming(() => ensureStreaming(job));
 
       let ids;
       if (potong) {
@@ -132,7 +130,8 @@ export function createClipProducer({ jobsDir, jobs, saveJob, newJobId, analyze, 
       return {
         jobId,
         videoTitle: out.job.meta?.title || "",
-        streamingLink: saved.link,
+        streamingLink: streaming.result?.link || null,
+        streaming,
         clips: ids
           .map((id) => out.newClips.find((c) => c.id === id))
           .filter(Boolean)

@@ -87,16 +87,19 @@ import {
   createChannelWatch,
 } from "./channel-watch.mjs";
 import {
-  applyStreamingToJob,
   composeClipCaption,
+  createJobStreaming,
   createStreamingClient,
   createStreamingMap,
+  dropSourceIfDone,
+  isSourceBusy,
   isValidStreamingLink,
   isYoutubeJob,
   loadStreamingConfig,
   mustHoldSource,
   originRefForYoutube,
   parseYoutubeId,
+  watchStreaming,
 } from "./streaming.mjs";
 import { handleAutomation, isAutomationPath, isAuthorized, loadAutomationKey, serveMedia } from "./automation-http.mjs";
 import { listChannelVideos } from "./automation-youtube.mjs";
@@ -172,35 +175,33 @@ const streaming = createStreamingClient({
   map: streamingMap,
 });
 
+const runJobStreaming = createJobStreaming({
+  saveJob,
+  onSaved: (job) => {
+    // Render yang selesai lebih dulu belum punya link: lengkapi caption sekarang.
+    if (job.status === "done" && !job.externalCaptions) return fillClipCaptions(job);
+  },
+});
+
+/** Unggahan yang sama dipakai bersama (analisis, render, kirim) sehingga tidak ganda. */
 async function ensureJobStreaming(job) {
   if (!isYoutubeJob(job)) return null;
-  if (job.streamingSaved && isValidStreamingLink(job.streamingLink) && (await streaming.verifyLink(job.streamingLink))) {
-    return { link: job.streamingLink, code: job.streamingCode, originRef: job.streamingOriginRef, saved: true };
-  }
-  const videoId = parseYoutubeId(job.sourceUrl) || parseYoutubeId(job.meta?.id);
-  if (!videoId) throw new Error("ID video YouTube sumber tidak dikenali.");
-  const originRef = originRefForYoutube(videoId);
-  const local = job.sourcePath && fs.existsSync(job.sourcePath) ? job.sourcePath : path.join(JOBS_DIR, job.id, "source.mp4");
-  job.streamingStatus = "saving";
-  job.streamingError = null;
-  saveJob(job);
-  try {
-    const saved = await ensureYoutubeSaved({
-      originRef,
+  return runJobStreaming(job, async (onProgress) => {
+    if (job.streamingSaved && isValidStreamingLink(job.streamingLink) && (await streaming.verifyLink(job.streamingLink))) {
+      return { link: job.streamingLink, code: job.streamingCode, originRef: job.streamingOriginRef, savedAt: job.streamingSavedAt, saved: true };
+    }
+    const videoId = parseYoutubeId(job.sourceUrl) || parseYoutubeId(job.meta?.id);
+    if (!videoId) throw new Error("ID video YouTube sumber tidak dikenali.");
+    const local = job.sourcePath && fs.existsSync(job.sourcePath) ? job.sourcePath : path.join(JOBS_DIR, job.id, "source.mp4");
+    return ensureYoutubeSaved({
+      originRef: originRefForYoutube(videoId),
       filePath: fs.existsSync(local) ? local : "",
       youtubeUrl: job.sourceUrl || `https://www.youtube.com/watch?v=${videoId}`,
       title: job.meta?.title || "Video Urus Klip",
       duration: job.meta?.duration || 0,
+      onProgress,
     });
-    applyStreamingToJob(job, saved);
-    saveJob(job);
-    return saved;
-  } catch (err) {
-    job.streamingStatus = "pending";
-    job.streamingError = err.message || String(err);
-    saveJob(job);
-    throw err;
-  }
+  });
 }
 
 async function downloadYoutubeTemp(youtubeUrl) {
@@ -217,9 +218,9 @@ async function downloadYoutubeTemp(youtubeUrl) {
   return { filePath: out, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
-async function ensureYoutubeSaved({ originRef, filePath, youtubeUrl, title, duration }) {
+async function ensureYoutubeSaved({ originRef, filePath, youtubeUrl, title, duration, onProgress }) {
   try {
-    return await streaming.ensureFullVideo({ originRef, filePath, youtubeUrl, title, duration });
+    return await streaming.ensureFullVideo({ originRef, filePath, youtubeUrl, title, duration, onProgress });
   } catch (err) {
     if (filePath && fs.existsSync(filePath)) throw err;
     if (!youtubeUrl) throw err;
@@ -231,6 +232,7 @@ async function ensureYoutubeSaved({ originRef, filePath, youtubeUrl, title, dura
         youtubeUrl,
         title,
         duration,
+        onProgress,
       });
     } finally {
       downloaded.cleanup();
@@ -325,6 +327,10 @@ function loadExistingJobs() {
       if (data.status === "analyzing" || data.status === "rendering") {
         data.status = "error";
         data.error = "Worker restart saat proses berjalan — silakan ulangi.";
+      }
+      if (data.streamingStatus === "saving") {
+        data.streamingStatus = "pending";
+        data.streamingError = "Worker restart saat versi lengkap diunggah.";
       }
       jobs.set(data.id, data);
     } catch {
@@ -1525,25 +1531,14 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
     throw new Error("Daftar klip yang akan dirender kosong.");
   }
 
-  if (isYoutubeJob(job)) {
-    job.stage = "Menyimpan versi lengkap ke Urus Streaming...";
-    saveJob(job);
-    try {
-      await ensureJobStreaming(job);
-    } catch (err) {
-      job.streamingStatus = "pending";
-      job.streamingError = err.message || String(err);
-      saveJob(job);
-      if (job.automation === true) throw err;
-    }
-  }
-  const dropSource = Boolean(deleteSourceAfter) && !mustHoldSource(job);
-
   job.status = "rendering";
+  job.deleteSourceAfterSave = false;
   job.progress = 0;
   job.stage = `Merender ${clips.length} klip...`;
   job.error = null;
   saveJob(job);
+  // Versi lengkap diunggah di latar; render tidak menunggunya.
+  if (isYoutubeJob(job) && !opts.streamingHandled) ensureJobStreaming(job).catch(() => {});
 
   const musicDefaults = loadMusicDefaults();
   const musicItems = loadMusicIndex();
@@ -1572,7 +1567,8 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
       jobDir: path.join(JOBS_DIR, jobId),
       sourcePath: job.sourcePath,
       clips: normalizedClips,
-      deleteSourceAfter: dropSource,
+      // Sumber dihapus di sini (dropSourceIfDone), setelah render DAN unggahan selesai.
+      deleteSourceAfter: false,
     },
     (line) => {
       const clean = line.replace(/^\[urus-klip\]\s*/, "");
@@ -1606,7 +1602,9 @@ async function startRenderJob(jobId, clips, deleteSourceAfter = false, waitSync 
       job.status = "done";
       job.progress = 100;
       job.stage = `Selesai merender ${newClips.length} klip!`;
+      job.deleteSourceAfterSave = Boolean(deleteSourceAfter);
       autoExpire.markRenderDone(job);
+      dropSourceIfDone(job, saveJob);
       if (!job.externalCaptions) fillClipCaptions(job).catch(() => {});
       return { job, newClips };
     })
@@ -1696,8 +1694,10 @@ async function produceAutomationClips({ url, focusTopics, count, targetDuration 
     .slice(0, count)
     .map((h) => h.id);
   if (!ids.length) throw new Error("Analisis tidak menemukan momen yang bisa dijadikan klip.");
-  await ensureJobStreaming(analyzed);
+  const upload = watchStreaming(() => ensureJobStreaming(analyzed));
   const { job, newClips } = await startRenderJob(analyzed.id, buildDefaultClips(analyzed, ids), true, true);
+  const { error } = await upload.done;
+  if (error) throw new Error(error);
   if (!isValidStreamingLink(job.streamingLink)) {
     throw new Error(job.streamingError || "Versi lengkap belum tersimpan di Urus Streaming.");
   }
@@ -1842,15 +1842,15 @@ async function ensureTelegramStreaming(job) {
   if (isYoutubeJob(job)) return ensureJobStreaming(job);
   const driveId = String(job.sourceUrl || "").match(/(?:\/d\/|[?&]id=)([A-Za-z0-9_-]{10,128})/)?.[1];
   const key = driveId || crypto.createHash("sha1").update(String(job.sourceUrl || job.id)).digest("hex");
-  const saved = await streaming.ensureFullVideo({
-    originRef: `gd:${key}`.slice(0, 80),
-    filePath: job.sourcePath,
-    title: job.meta?.title || "Video Google Drive",
-    duration: job.meta?.duration || 0,
-  });
-  applyStreamingToJob(job, saved);
-  saveJob(job);
-  return saved;
+  return runJobStreaming(job, (onProgress) =>
+    streaming.ensureFullVideo({
+      originRef: `gd:${key}`.slice(0, 80),
+      filePath: job.sourcePath,
+      title: job.meta?.title || "Video Google Drive",
+      duration: job.meta?.duration || 0,
+      onProgress,
+    }),
+  );
 }
 
 /** Ringkasan token Gemini untuk ditampilkan di atas pesan bot. */
@@ -1878,7 +1878,7 @@ const telegramClip = createTelegramClip({
     ensureStreaming: ensureTelegramStreaming,
     buildClips: (job, ids) => buildDefaultClips(job, ids),
     render: (jobId, clips, requestMusic, { deleteSource = true, signal = null } = {}) =>
-      startRenderJob(jobId, clips, deleteSource, true, requestMusic, { signal }),
+      startRenderJob(jobId, clips, deleteSource, true, requestMusic, { signal, streamingHandled: true }),
   }),
   producePotong: createPotongProducer({
     dir: path.join(TELEGRAM_CLIP_DIR, "potong-src"),
@@ -2141,6 +2141,7 @@ async function handleMcpCall(body) {
       } else if (toolName === "urus_klip_delete") {
         const job = jobs.get(args.jobId);
         if (!job) throw new Error(`Job ${args.jobId} tidak ditemukan`);
+        if (isSourceBusy(args.jobId)) throw new Error("Versi lengkap job ini masih diunggah. Coba hapus lagi setelah selesai.");
         fs.rmSync(path.join(JOBS_DIR, args.jobId), { recursive: true, force: true });
         jobs.delete(args.jobId);
         out = { ok: true, deleted: args.jobId };
@@ -2819,7 +2820,7 @@ const server = http.createServer(async (req, res) => {
         if (!ID_RE.test(id)) continue;
         const job = jobs.get(id);
         if (!job) continue;
-        if (job.status === "analyzing" || job.status === "rendering") {
+        if (job.status === "analyzing" || job.status === "rendering" || isSourceBusy(id)) {
           skippedActiveIds.push(id);
           continue;
         }
@@ -2863,6 +2864,7 @@ const server = http.createServer(async (req, res) => {
         });
       }
       if (req.method === "DELETE") {
+        if (isSourceBusy(jobId)) return sendJson(res, 409, { ok: false, error: "Versi lengkap job ini masih diunggah. Coba hapus lagi setelah selesai." });
         fs.rmSync(path.join(JOBS_DIR, jobId), { recursive: true, force: true });
         jobs.delete(jobId);
         return sendJson(res, 200, { ok: true, deleted: jobId });

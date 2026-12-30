@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { parseYoutubeId } from "./streaming.mjs";
+import { parseYoutubeId, watchStreaming } from "./streaming.mjs";
 
 export const POTONG_LOCAL_BASE = "http://127.0.0.1:3890";
 const JOB_ID_RE = /^[A-Za-z0-9_-]+$/;
@@ -56,11 +56,9 @@ export function createPotongProducer({ dir, base = POTONG_LOCAL_BASE, apiKey = "
     const info = (await api("/api/info", { method: "POST", body: { url, segmentSeconds }, timeoutMs: 3 * 60_000 })).info || {};
     const videoTitle = String(info.title || "Video Urus Potong").replace(/\*/g, "").trim().slice(0, 120);
 
-    // Versi lengkap disimpan dulu: bila gagal, tidak ada hasil potong yang terbuang.
-    onProgress("Menyimpan versi lengkap ke Urus Streaming", 8);
-    const saved = await ensureStreaming({ sourceUrl: url, videoId, videoTitle, title: videoTitle });
-    if (!saved?.link) throw new Error("Versi lengkap belum tersimpan di Urus Streaming.");
     if (isCancelled()) return null;
+    // Versi lengkap disimpan di latar, paralel dengan pemotongan.
+    const streaming = watchStreaming(() => ensureStreaming({ sourceUrl: url, videoId, videoTitle, title: videoTitle }));
 
     onProgress("Menyiapkan pemotongan", 30);
     const started = await api("/api/split", {
@@ -109,7 +107,7 @@ export function createPotongProducer({ dir, base = POTONG_LOCAL_BASE, apiKey = "
         await downloadPart(potongId, part.filename, filePath);
         clips.push({ clipId: part.filename.replace(/\.mp4$/, ""), title: `${videoTitle} — Part ${part.index}`, excerpt: "", filePath });
       }
-      return { jobId: potongId, videoTitle, streamingLink: saved.link, clips, cleanup };
+      return { jobId: potongId, videoTitle, streamingLink: streaming.result?.link || null, streaming, clips, cleanup };
     } catch (err) {
       cleanup();
       throw err;

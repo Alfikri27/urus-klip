@@ -70,7 +70,8 @@ export function classifySource(raw) {
 /**
  * deps:
  *   produce({ url, sourceType, settings, onProgress(stage, percent) })
- *       -> { jobId, videoTitle, streamingLink, clips: [{ clipId, title, excerpt, filePath }] }
+ *       -> { jobId, videoTitle, streamingLink, streaming?, clips: [{ clipId, title, excerpt, filePath }] }
+ *       streaming = hasil watchStreaming() bila versi lengkap masih diunggah di latar
  *   caption({ videoTitle, clipTitle, excerpt }) -> judul singkat (Gemini)
  *   producePotong({ url, settings, onProgress, isCancelled }) -> sama seperti produce (mesin Urus Potong), null bila batal
  *   listMusic() -> [{ id, name }]  (perpustakaan lagu untuk pilihan "Lagu")
@@ -146,6 +147,25 @@ export function createTelegramClip({
 
   const dropMedia = (job) => (job.clips || []).forEach(removeMedia);
 
+  // ---------- Versi lengkap (diunggah di latar) ----------
+
+  const warningFor = (reason) =>
+    `Versi lengkap gagal disimpan ke Urus Streaming: ${scrubAutomationText(reason).replace(/[.\s]+$/, "").slice(0, 200)}. Klip tetap dibuat.`;
+
+  function captionFor(job, clip) {
+    if (isValidStreamingLink(job.streamingLink)) return composeClipCaption(job.streamingLink, clip.title);
+    const note = job.streamingStatus === "failed" ? `⚠️ ${job.warning}` : "⏳ Versi lengkap masih diunggah ke Urus Streaming.";
+    return `${clipTitleLine(clip.title, clip.title)}\n${note}`;
+  }
+
+  function setStreaming(job, { link, error }) {
+    const ok = isValidStreamingLink(link);
+    job.streamingLink = ok ? link : null;
+    job.streamingStatus = ok ? "saved" : "failed";
+    job.warning = ok ? null : warningFor(error || "link tidak tersedia");
+    for (const clip of job.clips || []) if (clip.caption) clip.caption = captionFor(job, clip);
+  }
+
   function background(task) {
     const p = task.catch((err) => console.error("[telegram-clip]", scrubAutomationText(err?.message))).finally(() => tasks.delete(p));
     tasks.add(p);
@@ -192,6 +212,8 @@ export function createTelegramClip({
       elapsedSec,
       videoTitle: job.videoTitle || "",
       streamingLink: job.streamingLink || null,
+      streamingStatus: job.streamingStatus || null,
+      warning: job.warning || null,
       error: job.error || null,
       clips: (job.clips || []).map((c) => ({ id: c.clipId, title: c.title, caption: c.caption, status: c.status })),
       posting: job.posting
@@ -213,6 +235,10 @@ export function createTelegramClip({
     if (loadError) return;
     let changed = false;
     for (const job of jobs) {
+      if (job.streamingStatus === "saving") {
+        setStreaming(job, { error: "Worker dimulai ulang sebelum unggahan selesai" });
+        changed = true;
+      }
       if (["queued", "running"].includes(job.status)) {
         job.status = "error";
         job.stage = "Terputus";
@@ -372,10 +398,20 @@ export function createTelegramClip({
         return;
       }
       if (!out?.clips?.length) throw new Error("Tidak ada klip yang dihasilkan dari video ini.");
-      if (!isValidStreamingLink(out.streamingLink)) throw new Error("Versi lengkap belum tersimpan di Urus Streaming.");
       job.sourceJobId = out.jobId;
       job.videoTitle = String(out.videoTitle || "").slice(0, 200);
-      job.streamingLink = out.streamingLink;
+      const upload = out.streaming;
+      if (isValidStreamingLink(out.streamingLink)) setStreaming(job, { link: out.streamingLink });
+      else if (upload && !upload.result) job.streamingStatus = "saving";
+      else setStreaming(job, upload?.result || { error: "link tidak tersedia" });
+      if (job.streamingStatus === "saving") {
+        background(
+          upload.done.then((result) => {
+            setStreaming(job, result);
+            save();
+          }),
+        );
+      }
       job.stage = `Membuat caption (0/${out.clips.length})...`;
       job.percent = 94;
       lastProgressMs = now();
@@ -409,7 +445,7 @@ export function createTelegramClip({
           return;
         }
         clip.title = clipTitleLine(short, clip.title);
-        clip.caption = composeClipCaption(job.streamingLink, clip.title);
+        clip.caption = captionFor(job, clip);
         job.percent = 94 + Math.floor(((i + 1) / job.clips.length) * 5);
       }
       if (assertNotStopped()) {
@@ -544,6 +580,7 @@ export function createTelegramClip({
     if (!clip.mediaName || !fs.existsSync(path.join(mediaDir, clip.mediaName))) {
       throw new Error("File klip sudah dibersihkan. Kirim link lagi.");
     }
+    if (!test && !isValidStreamingLink(job.streamingLink)) throw new Error("Link versi lengkap belum tersedia. Posting ditahan.");
     if (typeof verifyStreaming === "function" && !test && !(await verifyStreaming(job.streamingLink))) {
       throw new Error("Link versi lengkap belum bisa diverifikasi. Posting ditahan.");
     }
@@ -640,6 +677,14 @@ export function createTelegramClip({
     if (!wanted.length) throw fail("Pilih minimal satu akun.");
     const pending = job.clips.filter((c) => !DONE_STATES.includes(c.status));
     if (!pending.length) throw fail("Semua klip di job ini sudah dijadwalkan.", 409);
+    if (!isValidStreamingLink(job.streamingLink) && !(dryRun || requestDry === true)) {
+      throw fail(
+        job.streamingStatus === "saving"
+          ? "Posting ditahan: versi lengkap masih diunggah ke Urus Streaming. Klip sudah bisa dipakai; coba posting lagi beberapa menit lagi."
+          : `Posting ditahan: ${job.warning || "link versi lengkap belum tersedia."}`,
+        409,
+      );
+    }
     const previous = job.posting;
     // Kunci dulu supaya permintaan kedua yang datang selagi menunggu ManyPage tidak ikut jalan.
     job.posting = { status: "starting", mode, dryRun: dryRun || requestDry === true, done: 0, total: pending.length, channels: [] };

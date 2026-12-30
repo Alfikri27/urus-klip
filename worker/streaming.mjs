@@ -10,6 +10,15 @@ export const STREAMING_LINK_RE = /^https:\/\/urusstreaming\.online\/v\/[A-Za-z0-
 export const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const IMPORT_SINGLE_MAX = 40 * 1024 * 1024;
 const CODE_RE = /^[A-Za-z0-9]{6,24}$/;
+const UPLOAD_CONCURRENCY = 3;
+const UPLOAD_ATTEMPTS = 4;
+const PART_TIMEOUT_MS = 3 * 60_000;
+const SINGLE_TIMEOUT_MS = 5 * 60_000;
+const COMPLETE_TIMEOUT_MS = 3 * 60_000;
+const MAX_PART_BYTES = 95 * 1024 * 1024; // jauh di bawah batas body Cloudflare 100 MB
+const TRANSIENT_STATUS = new Set([408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 530]);
+/** Job yang file sumbernya sedang dibaca unggahan latar; tidak boleh dihapus. */
+const busySources = new Set();
 
 function fail(message, status = 502) {
   return Object.assign(new Error(message), { status });
@@ -72,7 +81,10 @@ export function isYoutubeJob(job) {
   return Boolean(parseYoutubeId(job.sourceUrl || job.url));
 }
 
+export const isSourceBusy = (jobId) => busySources.has(jobId);
+
 export function mustHoldSource(job) {
+  if (job?.id && busySources.has(job.id)) return true;
   return isYoutubeJob(job) && job.streamingSaved !== true;
 }
 
@@ -175,6 +187,20 @@ export function scrubStreamingText(text, token = "") {
   return out.replace(/Bearer\s+\S+/gi, "Bearer [disembunyikan]").slice(0, 300);
 }
 
+const HTTP_HINT = {
+  401: "Token worker Urus Streaming ditolak",
+  402: "Kuota atau penyimpanan Urus Streaming tidak cukup",
+  403: "Akses unggah ditolak Urus Streaming",
+  413: "Ukuran video atau bagian terlalu besar untuk Urus Streaming",
+};
+
+function httpHint(status) {
+  const hint = HTTP_HINT[status] || (status >= 500 ? "Server Urus Streaming sedang gangguan" : "Permintaan ditolak Urus Streaming");
+  return `${hint} (HTTP ${status})`;
+}
+
+const isTransient = (err) => !err?.permanent && (err?.transient === true || TRANSIENT_STATUS.has(err?.status));
+
 function readSlice(filePath, start, length) {
   const fd = fs.openSync(filePath, "r");
   try {
@@ -236,14 +262,19 @@ export function createStreamingClient({
   fetchImpl = fetch,
   now = () => Date.now(),
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  concurrency = UPLOAD_CONCURRENCY,
+  partTimeoutMs = PART_TIMEOUT_MS,
+  log = (line) => console.log(line),
 } = {}) {
+  const inflight = new Map(); // originRef -> unggahan berjalan (cegah unggah ganda)
+
   function cfg() {
     const c = typeof getConfig === "function" ? getConfig() : getConfig;
-    if (!c?.configured || !c.token) throw fail("Token worker Urus Streaming belum dikonfigurasi.", 503);
+    if (!c?.configured || !c.token) throw Object.assign(fail("Token worker Urus Streaming belum dikonfigurasi.", 503), { permanent: true });
     return c;
   }
 
-  async function api(method, route, body) {
+  async function api(method, route, body, { timeoutMs = 60_000 } = {}) {
     const c = cfg();
     let res;
     try {
@@ -254,15 +285,17 @@ export function createStreamingClient({
           ...(body ? { "content-type": "application/json" } : {}),
         },
         body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
-      throw fail(`Urus Streaming tidak bisa dihubungi (${scrubStreamingText(err.message, c.token)}).`);
+      throw Object.assign(fail(`Urus Streaming tidak bisa dihubungi (${scrubStreamingText(err.message, c.token)}).`), { transient: true });
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const msg = typeof data?.error === "string" ? data.error : `HTTP ${res.status}`;
-      const err = fail(`Urus Streaming: ${scrubStreamingText(msg, c.token)}`, res.status >= 400 && res.status < 600 ? res.status : 502);
+      const detail = typeof data?.error === "string" ? `: ${scrubStreamingText(msg, c.token)}` : "";
+      const text = HTTP_HINT[res.status] || res.status >= 500 ? `${httpHint(res.status)}${detail}` : `Urus Streaming: ${scrubStreamingText(msg, c.token)}`;
+      const err = fail(text, res.status >= 400 && res.status < 600 ? res.status : 502);
       err.payload = data;
       throw err;
     }
@@ -292,7 +325,7 @@ export function createStreamingClient({
 
   async function lookupOrigin(originRef) {
     try {
-      const data = await api("POST", "import-complete", { originRef });
+      const data = await retry(() => api("POST", "import-complete", { originRef }));
       return replyOf(data);
     } catch (err) {
       if (err.status === 404 || err.status === 400) return null;
@@ -300,51 +333,119 @@ export function createStreamingClient({
     }
   }
 
-  async function putBytes(url, buf) {
-    const res = await fetchImpl(url, {
-      method: "PUT",
-      body: buf,
-      headers: { "content-type": "application/octet-stream" },
-      signal: AbortSignal.timeout(15 * 60_000),
-    });
-    if (!res.ok) throw fail(`Unggah bagian video gagal (HTTP ${res.status}).`);
+  async function retry(fn, attempts = UPLOAD_ATTEMPTS) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await fn();
+      } catch (err) {
+        if (attempt >= attempts || !isTransient(err)) throw err;
+        await sleep(1000 * 2 ** (attempt - 1));
+      }
+    }
   }
 
-  async function uploadFile({ filePath, title, duration, originRef }) {
+  /** PUT ke URL bertanda tangan. URL tidak pernah masuk ke pesan error atau log. */
+  async function putBytes(url, buf, { timeoutMs, stop } = {}) {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    let res;
+    try {
+      res = await fetchImpl(url, {
+        method: "PUT",
+        body: buf,
+        headers: { "content-type": "application/octet-stream" },
+        signal: stop ? AbortSignal.any([timeout, stop]) : timeout,
+      });
+    } catch {
+      const why = timeout.aborted ? "melewati batas waktu" : "koneksi terputus";
+      throw Object.assign(fail(`Unggah video ke Urus Streaming ${why}.`), { transient: true });
+    }
+    if (!res.ok) throw Object.assign(fail(`Unggah video gagal. ${httpHint(res.status)}.`, res.status), { fromPut: true });
+  }
+
+  /** Satu bagian: setiap percobaan memakai URL bertanda tangan baru. */
+  async function uploadPart({ uploadId, partNumber, buf, stop }) {
+    let resigned = false;
+    for (let attempt = 1; ; attempt++) {
+      if (stop.aborted) throw fail("Unggahan dihentikan.");
+      try {
+        const signed = await api("POST", "import-part", { uploadId, partNumber });
+        await putBytes(signed.url, buf, { timeoutMs: partTimeoutMs, stop });
+        return;
+      } catch (err) {
+        // URL kedaluwarsa dibalas 401/403 oleh media: cukup ditandatangani ulang satu kali.
+        const expired = err.fromPut && (err.status === 401 || err.status === 403) && !resigned;
+        if (expired) resigned = true;
+        if (stop.aborted || attempt >= UPLOAD_ATTEMPTS || !(expired || isTransient(err))) throw err;
+        log(`[streaming] bagian ${partNumber} diulang (percobaan ${attempt + 1}/${UPLOAD_ATTEMPTS}): ${err.message}`);
+        await sleep(1000 * 2 ** (attempt - 1));
+      }
+    }
+  }
+
+  async function uploadParts({ filePath, size, uploadId, partSize, parts, onProgress }) {
+    const stop = new AbortController();
+    let next = 1;
+    let done = 0;
+    let bytes = 0;
+    let failure = null;
+    async function lane() {
+      while (!failure && next <= parts) {
+        const partNumber = next++;
+        const start = (partNumber - 1) * partSize;
+        const length = Math.min(partSize, size - start);
+        try {
+          await uploadPart({ uploadId, partNumber, buf: readSlice(filePath, start, length), stop: stop.signal });
+        } catch (err) {
+          if (!failure) {
+            failure = err;
+            stop.abort();
+          }
+          return;
+        }
+        done += 1;
+        bytes += length;
+        log(`[streaming] bagian ${partNumber} selesai (${done}/${parts}, ${Math.round(bytes / 1048576)}/${Math.round(size / 1048576)} MB)`);
+        onProgress?.({ done, parts, bytes, size });
+      }
+    }
+    // Semua jalur ditunggu: setelah fungsi ini selesai, file sumber tidak dibaca lagi.
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, parts)) }, lane));
+    if (failure) throw failure;
+  }
+
+  /** Bila balasan complete hilang, cek originRef dulu sebelum mengulang. */
+  async function completeUpload(body) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await api("POST", "import-complete", body, { timeoutMs: COMPLETE_TIMEOUT_MS });
+      } catch (err) {
+        if (attempt >= UPLOAD_ATTEMPTS || !isTransient(err)) throw err;
+        const found = await lookupOrigin(body.originRef).catch(() => null);
+        if (found) return found;
+        await sleep(1000 * 2 ** (attempt - 1));
+      }
+    }
+  }
+
+  async function uploadFile({ filePath, title, duration, originRef, onProgress }) {
     const stat = fs.statSync(filePath);
     const size = stat.size;
     if (!size) throw fail("File sumber kosong.", 400);
     const mime = mimeFor(filePath);
     const filename = path.basename(filePath);
     const multipart = size > IMPORT_SINGLE_MAX;
-    const init = await api("POST", "import-init", { size, mime, filename, multipart });
+    const init = await retry(() => api("POST", "import-init", { size, mime, filename, multipart }));
+    const finish = (mode) => completeUpload({ mode, uploadId: init.uploadId, originRef, title, duration, published: true });
     if (init.mode === "multipart" || multipart) {
       const partSize = Number(init.partSize) || 16 * 1024 * 1024;
+      if (partSize > MAX_PART_BYTES) throw fail("Ukuran bagian dari Urus Streaming melebihi batas unggah.", 413);
       const parts = Number(init.partsCount) || Math.ceil(size / partSize);
-      for (let n = 1; n <= parts; n++) {
-        const start = (n - 1) * partSize;
-        const len = Math.min(partSize, size - start);
-        const signed = await api("POST", "import-part", { uploadId: init.uploadId, partNumber: n });
-        await putBytes(signed.url, readSlice(filePath, start, len));
-      }
-      return api("POST", "import-complete", {
-        mode: "multipart",
-        uploadId: init.uploadId,
-        originRef,
-        title,
-        duration,
-        published: true,
-      });
+      await uploadParts({ filePath, size, uploadId: init.uploadId, partSize, parts, onProgress });
+      return finish("multipart");
     }
-    await putBytes(init.url, readSlice(filePath, 0, size));
-    return api("POST", "import-complete", {
-      mode: "single",
-      uploadId: init.uploadId,
-      originRef,
-      title,
-      duration,
-      published: true,
-    });
+    const buf = readSlice(filePath, 0, size);
+    await retry(() => putBytes(init.url, buf, { timeoutMs: SINGLE_TIMEOUT_MS }));
+    return finish("single");
   }
 
   async function importFromUrl({ youtubeUrl, title, originRef }) {
@@ -388,10 +489,26 @@ export function createStreamingClient({
   /**
    * Pastikan versi lengkap tersimpan. File lokal diutamakan; impor URL hanya bila file tidak ada.
    */
-  async function ensureFullVideo({ originRef, filePath, youtubeUrl, title, duration } = {}) {
-    const ref = String(originRef || "").trim();
+  async function ensureFullVideo(input = {}) {
+    const ref = String(input.originRef || "").trim();
     if (!ref || ref.length > 80) throw fail("originRef tidak valid.", 400);
 
+    const running = inflight.get(ref);
+    if (running) {
+      try {
+        return await running;
+      } catch (err) {
+        // Unggahan lain gagal tanpa file: pemanggil yang punya file boleh mencoba sendiri.
+        if (!input.filePath) throw err;
+        return ensureFullVideo(input);
+      }
+    }
+    const task = saveFullVideo(ref, input).finally(() => inflight.delete(ref));
+    inflight.set(ref, task);
+    return task;
+  }
+
+  async function saveFullVideo(ref, { filePath, youtubeUrl, title, duration, onProgress }) {
     const cached = map?.get(ref);
     if (cached?.link && (await verifyLink(cached.link))) {
       return { ...cached, originRef: ref, saved: true, reused: true };
@@ -402,7 +519,7 @@ export function createStreamingClient({
 
     let video = null;
     if (filePath && fs.existsSync(filePath)) {
-      video = replyOf(await uploadFile({ filePath, title, duration, originRef: ref }));
+      video = replyOf(await uploadFile({ filePath, title, duration, originRef: ref, onProgress }));
     } else if (youtubeUrl && parseYoutubeId(youtubeUrl)) {
       video = await importFromUrl({ youtubeUrl, title, originRef: ref });
     } else {
@@ -425,4 +542,76 @@ export function applyStreamingToJob(job, saved) {
   job.streamingError = null;
   job.streamingSavedAt = saved.savedAt || new Date().toISOString();
   return job;
+}
+
+/** Jalankan penyimpanan di latar. `done` tidak pernah reject; `result` null selama belum selesai. */
+export function watchStreaming(start) {
+  const state = { result: null, done: null };
+  state.done = new Promise((resolve) => resolve(start()))
+    .then(
+      (saved) => (saved?.link ? { link: saved.link, error: null } : { link: null, error: "Versi lengkap belum tersimpan di Urus Streaming." }),
+      (err) => ({ link: null, error: String(err?.message || err) }),
+    )
+    .then((result) => (state.result = result));
+  return state;
+}
+
+/** Hapus sumber hanya bila diminta render, render sudah selesai, dan unggahan tidak gagal/berjalan. */
+export function dropSourceIfDone(job, saveJob) {
+  if (!job?.deleteSourceAfterSave || job.status !== "done") return false;
+  if (mustHoldSource(job) || ["saving", "pending"].includes(job.streamingStatus)) return false;
+  try {
+    if (job.sourcePath) fs.rmSync(job.sourcePath, { force: true });
+  } catch {
+    return false; // terkunci: biar retensi yang membersihkan
+  }
+  job.deleteSourceAfterSave = false;
+  saveJob(job);
+  return true;
+}
+
+/**
+ * Satu unggahan versi lengkap per job. Selama berjalan sumber ditahan, dan hasilnya ditulis
+ * ke objek job yang sama dengan yang dipakai render (tanpa menimpa progres render).
+ */
+export function createJobStreaming({ saveJob, onSaved = () => {} }) {
+  const tasks = new Map();
+
+  return function run(job, upload) {
+    const running = tasks.get(job.id);
+    if (running) return running;
+    busySources.add(job.id);
+    const wasSaved = job.streamingSaved === true;
+    if (!wasSaved) job.streamingStatus = "saving";
+    job.streamingError = null;
+    saveJob(job);
+    const onProgress = (p) => {
+      job.streamingProgress = Math.floor((p.bytes / p.size) * 100);
+      saveJob(job);
+    };
+    const task = (async () => {
+      try {
+        const saved = await upload(onProgress);
+        applyStreamingToJob(job, saved);
+        saveJob(job);
+        return saved;
+      } catch (err) {
+        job.streamingStatus = "pending";
+        job.streamingError = err.message || String(err);
+        saveJob(job);
+        throw err;
+      } finally {
+        busySources.delete(job.id);
+        tasks.delete(job.id);
+      }
+    })();
+    tasks.set(job.id, task);
+    task
+      .then(() => {
+        dropSourceIfDone(job, saveJob);
+        return onSaved(job);
+      })
+      .catch(() => {});
+    return task;
+  };
 }

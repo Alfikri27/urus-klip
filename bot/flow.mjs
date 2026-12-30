@@ -40,6 +40,7 @@ export function createBotFlow({
   heartbeatMs = 20_000,
   workerTimeoutMs = 3 * 60_000,
   postingTimeoutMs = 15 * 60_000,
+  streamingWaitMs = 2 * 60 * 60_000,
   now = () => Date.now(),
 }) {
   const watchers = new Map();
@@ -147,15 +148,15 @@ export function createBotFlow({
 
   // ---------- Potong & kirim ----------
 
-  function background(s, task) {
-    if (watchers.has(s.sid)) return;
+  function background(s, task, key = s.sid) {
+    if (watchers.has(key)) return;
     const p = task()
       .catch(async (err) => {
         console.error("[bot]", err.message);
         await show(s, `❌ ${err.message}`).catch(() => {});
       })
-      .finally(() => watchers.delete(s.sid));
-    watchers.set(s.sid, p);
+      .finally(() => watchers.delete(key));
+    watchers.set(key, p);
   }
 
   /** Ambil status job sampai `done(job)` benar. Gangguan sementara dicoba ulang; gagal jika worker mati terlalu lama. */
@@ -250,6 +251,34 @@ export function createBotFlow({
     await sendClips(s, job);
   }
 
+  /** Klip sudah terkirim sebelum versi lengkap selesai: kabari link atau kegagalannya. */
+  function followStreaming(s) {
+    background(
+      s,
+      async () => {
+        const deadline = now() + streamingWaitMs;
+        while (!stopped && s.awaitStreaming && now() < deadline) {
+          let job = null;
+          try {
+            job = await worker.job(s.jobId);
+          } catch (err) {
+            if (err.status === 404) break;
+          }
+          if (job && job.streamingStatus !== "saving") {
+            if (job.streamingLink) await say(s.chatId, `🔗 Versi lengkap sudah tersimpan:\n${job.streamingLink}`);
+            else if (job.warning) await say(s.chatId, `⚠️ ${job.warning}`);
+            break;
+          }
+          await sleep(pollMs);
+        }
+        if (stopped) return;
+        s.awaitStreaming = false;
+        store.save();
+      },
+      `stream:${s.sid}`,
+    );
+  }
+
   async function sendClips(s, job) {
     const total = job.clips.length;
     await show(s, `${geminiLine(s.gemini)}✅ ${total} klip siap. Mengirim ke chat…`).catch((err) => console.error("[bot]", err.message));
@@ -272,6 +301,10 @@ export function createBotFlow({
       store.save();
     }
     if (!allow.has(s.userId)) return;
+    if (job.streamingStatus === "saving") {
+      s.awaitStreaming = true;
+      followStreaming(s);
+    } else if (job.warning) await say(s.chatId, `⚠️ ${job.warning}`).catch((err) => console.error("[bot]", err.message));
     s.stage = "pick";
     s.msgId = null; // pemilih akun muncul di bawah klip
     s.selected = [];
@@ -517,7 +550,9 @@ export function createBotFlow({
       if (s.stage === "running") {
         if (s.jobId) background(s, () => watchCut(s));
         else background(s, () => startCut(s));
-      } else if (s.stage === "sending") background(s, async () => sendClips(s, await worker.job(s.jobId)));
+      }
+      if (s.awaitStreaming) followStreaming(s);
+      if (s.stage === "sending") background(s, async () => sendClips(s, await worker.job(s.jobId)));
       else if (s.stage === "posting") background(s, () => watchPosting(s));
     }
   }
