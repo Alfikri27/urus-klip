@@ -1,3 +1,18 @@
+## [30 Des 2026 12:22 WIB] AC-136 lanjutan Urus Klip: bot Telegram tahan worker/tunnel putus — LIVE
+
+### Status
+- LIVE. Commit kode 9ce98a5 di origin/main, dibuat lewat Claude Code CLI Sonnet. Hanya bot VPS /opt/urus-klip-tgbot (flow.mjs, worker-client.mjs) diperbarui; PM2 urus-klip-tgbot direstart 12:22 WIB saat tidak ada job aktif. Worker CPU Box tidak diubah dan tidak direstart. Backup bot /home/ubuntu/backups/urus-klip-tgbot-ac136r-20261230-122225.
+- Penyebab: DNS CPU Box gagal 11:15:45 WIB; keempat koneksi tunnel Cloudflare urus-klip putus 11:16:52 WIB dan tersambung lagi 11:24:34 WIB. Bot lama berhenti memantau setelah 3 menit, pada 11:18:12 WIB.
+- Job 11:04 (tg-89117749347b / klip-1ef8fe9b): worker tetap merender dan keenam klip selesai 11:19:56 WIB. Video lengkap dipakai ulang: https://urusstreaming.online/v/6jjkCV2hS9.
+- 12:13 WIB hanya bot direstart untuk melanjutkan sesi yang sama; keenam klip terkirim ke chat bro sekitar 12:14 WIB tanpa error dan tanpa render ulang. Tidak ada posting ke kanal/akun lain. Daftar akun untuk pemilih akun tetap gagal dimuat (masalah lama): bisa tekan "Muat ulang akun".
+- Perbaikan: bot mencoba ulang dengan backoff 4, 8, 16, lalu maksimal 30 detik hingga 15 menit, menampilkan "Koneksi ke worker terputus, menunggu tersambung lagi...", lalu melanjutkan job yang sama. Setelah 15 menit muncul pesan jelas dan tombol "Cek lagi". Start job (requestId sama), resume, unduh klip, dan pembatalan juga dicoba ulang; posting tidak diulang otomatis.
+
+### Log perubahan
+- 12:13–12:14 WIB: pengiriman enam klip lama ke chat bro.
+- 12:22 WIB: deploy bot; health bot online dan terhubung; /health worker lokal dan publik 200; hash file VPS sama dengan commit.
+- Verifikasi: 185/185 tes worker lulus. Klien baru di VPS berhasil membaca job dan mengunduh klip 1 (8.496.824 byte) tanpa mengirim pesan. Belum diuji dengan memutus tunnel sungguhan.
+- Berikutnya: pantau job bot berikutnya saat ada gangguan jaringan. Jika worker sendiri direstart saat merender, job tetap gagal seperti sebelumnya.
+
 ## [30 Des 2026 11:03 WIB] AC-136 Urus Klip: klip dibuat paralel dengan upload versi lengkap — LIVE
 
 ### Status
