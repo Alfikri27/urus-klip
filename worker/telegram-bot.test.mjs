@@ -625,7 +625,8 @@ test("flow melaporkan error jelas dalam Bahasa Indonesia bila worker tidak terja
   await host.flow().idle();
   assert.match(w.lastText(), /tidak bisa dihubungi/i);
   assert.match(w.lastText(), /Klip 2\/3: merender video/i);
-  assert.match(w.lastText(), /Kirim link lagi/i);
+  assert.match(w.lastText(), /tidak dibatalkan di worker.*Cek lagi/i);
+  assert.equal(host.store.all()[0].stage, "lost");
   host.stop();
 });
 

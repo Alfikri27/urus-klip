@@ -6,12 +6,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { applies, choose, engineKeys, parseInput, promptFor, settingsKeyboard, summaryText, tabsFor } from "./form.mjs";
+import { isTransient } from "./worker-client.mjs";
 
 const PREFIX = "k";
 const PAGE = 8;
 const UPLOAD_MAX = 49 * 1024 * 1024;
 const EXPIRED = "Tombol ini sudah kedaluwarsa. Kirim link lagi, ya.";
 const DENIED = "Maaf, bot ini khusus pengguna yang sudah diizinkan pemiliknya.";
+const WAITING = "⚠️ Koneksi ke worker terputus, menunggu tersambung lagi...";
+/** Tanda dari withRetry: pemantauan dihentikan (bot berhenti atau sesi sudah berubah). */
+const STOP = Symbol("stop");
 const LINK_RE = /https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com)\/[^\s<>"']+/i;
 const BILLING = { gratis: "gratis", berbayar: "berbayar", belum: "belum diverifikasi" };
 
@@ -19,6 +23,8 @@ const btn = (text, ...parts) => ({ text, callback_data: [PREFIX, ...parts].join(
 const kb = (rows) => ({ inline_keyboard: rows });
 const chunk = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n));
 const bar = (pct) => "▓".repeat(Math.round(pct / 10)).padEnd(10, "░");
+
+const fmtSpan = (ms) => (ms >= 60_000 ? `${Math.max(1, Math.round(ms / 60_000))} menit` : `${Math.max(1, Math.round(ms / 1000))} detik`);
 
 const fmtElapsed = (sec) => {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -38,15 +44,17 @@ export function createBotFlow({
   pollMs = 4000,
   editGapMs = 4000,
   heartbeatMs = 20_000,
-  workerTimeoutMs = 3 * 60_000,
+  workerTimeoutMs = 15 * 60_000,
   postingTimeoutMs = 15 * 60_000,
+  backoffMaxMs = 30_000,
   streamingWaitMs = 2 * 60 * 60_000,
   now = () => Date.now(),
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
 }) {
   const watchers = new Map();
   const denied = new Map();
   let stopped = false;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const backoff = (failures) => Math.min(backoffMaxMs, pollMs * 2 ** (failures - 1));
 
   async function say(chatId, text, markup) {
     return tg.call("sendMessage", { chat_id: chatId, text: text.slice(0, 4000), disable_web_page_preview: true, ...(markup ? { reply_markup: markup } : {}) });
@@ -159,36 +167,79 @@ export function createBotFlow({
     watchers.set(key, p);
   }
 
-  /** Ambil status job sampai `done(job)` benar. Gangguan sementara dicoba ulang; gagal jika worker mati terlalu lama. */
+  /**
+   * Jalankan panggilan worker yang aman diulang. Gangguan sementara dicoba lagi dengan exponential backoff
+   * sampai masa tenggang habis (error bertanda `exhausted`); error permanen langsung dilempar.
+   */
+  async function withRetry(call, { alive = () => true, onWait, graceMs = workerTimeoutMs, permanent = () => false } = {}) {
+    let since = null;
+    for (let failures = 1; ; failures++) {
+      if (stopped || !alive()) return STOP;
+      const startedAt = now();
+      try {
+        return await call();
+      } catch (err) {
+        if (stopped || !alive()) return STOP;
+        if (!isTransient(err) || permanent(err)) throw err;
+        since ??= startedAt;
+        const left = graceMs - (now() - since);
+        if (left <= 0) throw Object.assign(err, { exhausted: true });
+        // Satu kali gagal belum dikabarkan supaya pesan tidak berkedip.
+        if (failures >= 2) await onWait?.();
+        await sleep(Math.min(backoff(failures), left));
+      }
+    }
+  }
+
+  /** Pesan "menunggu tersambung lagi": sekali per gangguan; gagal edit tidak menghentikan pemantauan. */
+  function waitingNotice(s, { cancellable = true } = {}) {
+    const notice = async () => {
+      if (notice.shown) return;
+      try {
+        const last = s.jobId && s.lastStage ? `\nTahap terakhir: ${s.lastStage}` : "";
+        await show(s, `${geminiLine(s.gemini)}${WAITING}${last}`, cancellable ? kb([[btn("✖ Batal", s.sid, "x")]]) : undefined);
+        notice.shown = true;
+      } catch (err) {
+        console.error("[bot]", err.message);
+      }
+    };
+    notice.shown = false;
+    return notice;
+  }
+
+  /** Ambil status job sampai `done(job)` benar. Gangguan sementara ditunggu selama masa tenggang. */
   async function follow(s, stage, done, render, { timeoutMs = workerTimeoutMs, isPosting = false, defaultStage = null } = {}) {
     let lastKey = "";
     let lastEdit = -Infinity;
-    let errorSince = 0;
     let lastStage = defaultStage || s.lastStage || "Memproses video";
     const startAt = s.startedAt || now();
     while (!stopped && s.stage === stage) {
-      let job = null;
+      const notice = waitingNotice(s, { cancellable: !isPosting });
+      let job;
       try {
-        job = await worker.job(s.jobId);
-        errorSince = 0;
+        job = await withRetry(() => worker.job(s.jobId), { alive: () => s.stage === stage, onWait: notice, graceMs: timeoutMs });
       } catch (err) {
-        errorSince ||= now();
         if (err.status === 404) {
           if (isPosting) {
             throw new Error("Status posting tidak ditemukan di worker (kemungkinan worker dimulai ulang). Cek hasil di Urus Jadwal untuk memastikan statusnya, dan jangan memicu posting ulang sebelum dicek.");
           }
           throw new Error(`Job tidak ditemukan (kemungkinan worker dimulai ulang) pada tahap "${lastStage}". Kirim link lagi untuk mencoba ulang.`);
         }
-        if (now() - errorSince >= timeoutMs) {
-          const mins = timeoutMs >= 60_000 ? `${Math.max(1, Math.round(timeoutMs / 60_000))} menit` : `${Math.max(1, Math.round(timeoutMs / 1000))} detik`;
-          if (isPosting) {
-            throw new Error(`Koneksi ke worker Urus Klip terputus selama ${mins} saat memantau posting (${lastStage}). Cek hasil di Urus Jadwal untuk memastikan statusnya.`);
-          }
-          throw new Error(`Worker Urus Klip tidak bisa dihubungi selama ${mins} pada tahap "${lastStage}". Kirim link lagi untuk mencoba ulang.`);
+        const mins = fmtSpan(timeoutMs);
+        if (isPosting) {
+          const why = err.exhausted ? `Koneksi ke worker Urus Klip terputus selama ${mins}` : `Worker Urus Klip menolak pemantauan (${err.message})`;
+          throw new Error(`${why} saat memantau posting (${lastStage}). Cek hasil di Urus Jadwal untuk memastikan statusnya.`);
         }
+        if (!err.exhausted) throw new Error(`Worker Urus Klip menolak pemantauan pada tahap "${lastStage}": ${err.message} Job tidak dibatalkan di worker.`);
+        throw Object.assign(new Error(`Worker Urus Klip tidak bisa dihubungi selama ${mins} pada tahap "${lastStage}".`), { exhausted: true, explained: true });
+      }
+      if (job === STOP || s.stage !== stage) return null;
+      if (notice.shown) {
+        // Tersambung lagi: tampilkan progres terbaru tanpa menunggu jeda edit.
+        lastKey = "";
+        lastEdit = -Infinity;
       }
       if (job) {
-        if (s.stage !== stage) return null;
         if (isPosting) {
           if (job.posting) {
             lastStage = `Menjadwalkan klip ${job.posting.done}/${job.posting.total}`;
@@ -216,6 +267,35 @@ export function createBotFlow({
     }
     return null;
   }
+
+  /**
+   * Potong/kirim di latar dengan status akhir yang konsisten: masa tenggang habis -> "lost"
+   * (job yang sama bisa dipantau lagi), error permanen -> "done".
+   */
+  function monitor(s, task) {
+    return task().catch(async (err) => {
+      if (!["running", "sending"].includes(s.stage)) throw err;
+      if (!err.exhausted) {
+        s.stage = "done";
+        store.save();
+        throw err;
+      }
+      const reason = !err.explained
+        ? `Worker Urus Klip tidak bisa dihubungi selama ${fmtSpan(workerTimeoutMs)} saat mengambil klip.`
+        : err.message;
+      s.lostFrom = s.stage;
+      s.stage = "lost";
+      store.save();
+      await show(
+        s,
+        `${geminiLine(s.gemini)}❌ ${reason}\n\nJob tidak dibatalkan di worker dan mungkin tetap selesai. Tekan "Cek lagi" untuk melanjutkan job yang sama (mengirim link baru akan merender ulang).`,
+        kb([[btn("🔄 Cek lagi", s.sid, "re")], [btn("✖ Batal", s.sid, "x")]]),
+      );
+    });
+  }
+
+  const watchJob = (s) => background(s, () => monitor(s, () => watchCut(s)));
+  const sendJob = (s) => background(s, () => monitor(s, () => sendClips(s)));
 
   async function watchCut(s) {
     let shownPct = 0;
@@ -257,19 +337,22 @@ export function createBotFlow({
       s,
       async () => {
         const deadline = now() + streamingWaitMs;
+        let failures = 0;
         while (!stopped && s.awaitStreaming && now() < deadline) {
           let job = null;
           try {
             job = await worker.job(s.jobId);
+            failures = 0;
           } catch (err) {
-            if (err.status === 404) break;
+            if ([401, 403, 404].includes(err.status)) break;
+            failures += 1;
           }
           if (job && job.streamingStatus !== "saving") {
             if (job.streamingLink) await say(s.chatId, `🔗 Versi lengkap sudah tersimpan:\n${job.streamingLink}`);
             else if (job.warning) await say(s.chatId, `⚠️ ${job.warning}`);
             break;
           }
-          await sleep(pollMs);
+          await sleep(failures ? backoff(failures) : pollMs);
         }
         if (stopped) return;
         s.awaitStreaming = false;
@@ -279,25 +362,59 @@ export function createBotFlow({
     );
   }
 
+  /** Klip yang gagal/tidak pasti terkirim; hanya dikirim ulang atas permintaan pengguna. */
+  const unsent = (s) => [...(s.failed || []), ...(s.unsure || [])].filter((id) => !s.sent.includes(id));
+
   async function sendClips(s, job) {
+    const alive = () => s.stage === "sending";
+    if (!job) {
+      job = await withRetry(() => worker.job(s.jobId), { alive, onWait: waitingNotice(s) });
+      if (job === STOP) return;
+    }
+    s.failed ||= [];
+    s.unsure ||= [];
+    // Bot berhenti di tengah sendVideo: klip itu mungkin sudah sampai, jadi tidak dikirim ulang otomatis.
+    if (s.sending) {
+      if (!s.sent.includes(s.sending)) {
+        s.unsure.push(s.sending);
+        const at = job.clips.findIndex((c) => c.id === s.sending);
+        await say(s.chatId, `⚠️ Pengiriman klip ${at + 1} terputus, jadi belum pasti sampai. Cek chat ini sebelum mengirim ulang.`).catch((err) => console.error("[bot]", err.message));
+      }
+      s.sending = null;
+      store.save();
+    }
     const total = job.clips.length;
     await show(s, `${geminiLine(s.gemini)}✅ ${total} klip siap. Mengirim ke chat…`).catch((err) => console.error("[bot]", err.message));
     for (const [i, clip] of job.clips.entries()) {
-      if (stopped || s.stage !== "sending") return;
-      if (s.sent.includes(clip.id) || !allow.has(s.userId)) continue;
-      await show(s, `${geminiLine(s.gemini)}📤 Mengirim klip ${i + 1}/${total}…`).catch((err) => console.error("[bot]", err.message));
+      if (stopped || !alive()) return;
+      if (s.sent.includes(clip.id) || s.failed.includes(clip.id) || s.unsure.includes(clip.id) || !allow.has(s.userId)) continue;
+      const progress = () => show(s, `${geminiLine(s.gemini)}📤 Mengirim klip ${i + 1}/${total}…`).catch((err) => console.error("[bot]", err.message));
+      await progress();
       const file = path.join(tmpDir, `urus-klip-${s.sid}-${i + 1}.mp4`);
+      let uploading = false;
       try {
-        const size = await worker.download(s.jobId, clip.id, file);
+        const notice = waitingNotice(s);
+        const size = await withRetry(() => worker.download(s.jobId, clip.id, file), { alive, onWait: notice });
+        if (size === STOP) return;
+        if (notice.shown) await progress();
+        s.sending = clip.id;
+        store.save();
+        uploading = true;
         if (size > UPLOAD_MAX) await say(s.chatId, `Klip ${i + 1} terlalu besar untuk dikirim lewat Telegram (${Math.round(size / 1048576)} MB), tetapi tetap bisa diposting.\n\n${clip.caption}`);
         else await tg.sendVideo({ chatId: s.chatId, filePath: file, fileName: `klip-${i + 1}.mp4`, caption: clip.caption });
+        s.sent.push(clip.id);
       } catch (err) {
+        if (err.exhausted) throw err;
         console.error("[bot]", err.message);
-        await say(s.chatId, `Klip ${i + 1} belum bisa dikirim (${err.message}), tetapi tetap bisa diposting.`).catch(() => {});
+        // Ditolak Telegram (4xx) = pasti tidak terkirim; selain itu saat mengunggah = tidak pasti.
+        const uncertain = uploading && !(err.code >= 400 && err.code < 500);
+        (uncertain ? s.unsure : s.failed).push(clip.id);
+        const what = uncertain ? "belum pasti terkirim" : "belum bisa dikirim";
+        await say(s.chatId, `Klip ${i + 1} ${what} (${err.message}), tetapi tetap bisa diposting.`).catch(() => {});
       } finally {
         fs.rmSync(file, { force: true });
       }
-      s.sent.push(clip.id);
+      s.sending = null;
       store.save();
     }
     if (!allow.has(s.userId)) return;
@@ -325,8 +442,10 @@ export function createBotFlow({
   const visible = (s) => s.accounts.map((a, i) => ({ ...a, i })).filter((a) => s.filter === "semua" || a.platform === s.filter);
 
   function picker(s) {
+    const missing = unsent(s).length;
+    const resend = missing ? [[btn(`📤 Kirim ulang ${missing} klip yang belum terkirim`, s.sid, "resend")]] : [];
     if (!s.accounts.length) {
-      return show(s, `Daftar akun belum bisa diambil. ${s.note || ""}`.trim(), kb([[btn("🔄 Muat ulang akun", s.sid, "acc")], [btn("✖ Batal", s.sid, "x")]]));
+      return show(s, `Daftar akun belum bisa diambil. ${s.note || ""}`.trim(), kb([[btn("🔄 Muat ulang akun", s.sid, "acc")], ...resend, [btn("✖ Batal", s.sid, "x")]]));
     }
     const list = visible(s);
     const pages = Math.max(1, Math.ceil(list.length / PAGE));
@@ -338,7 +457,7 @@ export function createBotFlow({
     }
     if (pages > 1) rows.push([btn("◀️", s.sid, "p", s.page - 1), btn(`${s.page + 1}/${pages}`, s.sid, "noop"), btn("▶️", s.sid, "p", s.page + 1)]);
     rows.push([btn("Pilih semua di daftar", s.sid, "all"), btn("Kosongkan", s.sid, "none")]);
-    rows.push([btn("🚀 Posting sekarang", s.sid, "m", "now")], [btn("🗓️ Jadwalkan otomatis", s.sid, "m", "auto")], [btn("✖ Batal", s.sid, "x")]);
+    rows.push([btn("🚀 Posting sekarang", s.sid, "m", "now")], [btn("🗓️ Jadwalkan otomatis", s.sid, "m", "auto")], ...resend, [btn("✖ Batal", s.sid, "x")]);
     return show(s, `Pilih akun Urus Jadwal (bisa lebih dari satu). Terpilih: ${s.selected.length} dari ${s.accounts.length}.`, kb(rows));
   }
 
@@ -368,18 +487,25 @@ export function createBotFlow({
     }
     if (!job) return;
     const p = job.posting;
+    const uncertain = s.postUncertain;
+    s.postUncertain = false;
     if (!p) {
       s.stage = "pick";
       store.save();
-      return picker(s);
+      if (!uncertain) return picker(s);
+      return show(s, "⚠️ Permintaan posting tidak tercatat di worker, jadi belum ada yang dijadwalkan. Silakan pilih akun dan konfirmasi lagi.", kb([[btn("⬅️ Pilih akun", s.sid, "acc")]]));
     }
+    // Sudah pernah posting: catatan di worker bisa jadi milik permintaan sebelumnya.
+    const stale = uncertain && s.postedBefore;
+    s.postedBefore = true;
     const lines = p.accounts.slice(0, 40).map((a) => {
       const mark = a.ok ? "✅" : a.needsCheck ? "⚠️" : "❌";
       return `${mark} ${a.name} (${a.platform}): ${a.scheduled} klip${a.error ? ` — ${a.error}` : ""}`;
     });
     const times = [...new Set(p.accounts.flatMap((a) => a.times))].sort().slice(0, 15).map((t) => `${t.slice(8, 10)}/${t.slice(5, 7)} ${t.slice(11, 16)}`);
-    const head = p.dryRun ? "UJI COBA: tidak ada yang dikirim ke ManyPage." : "Selesai.";
-    const retry = p.accounts.some((a) => a.failed) && !p.accounts.some((a) => a.needsCheck);
+    const result = p.dryRun ? "UJI COBA: tidak ada yang dikirim ke ManyPage." : "Selesai.";
+    const head = stale ? `⚠️ Koneksi terputus saat mengirim permintaan. Ini catatan terakhir worker; cek Urus Jadwal sebelum mengulang.\n${result}` : result;
+    const retry = !stale && p.accounts.some((a) => a.failed) && !p.accounts.some((a) => a.needsCheck);
     s.stage = retry ? "pick" : "done";
     store.save();
     await show(
@@ -397,13 +523,14 @@ export function createBotFlow({
     try {
       await worker.post(s.jobId, { channelIds: s.selected, mode: s.mode, confirmed: true, ...(dryRun ? { dryRun: true } : {}) });
     } catch (err) {
-      // Jangan diulang otomatis: cek dulu apakah worker sudah menerimanya.
-      const job = await worker.job(s.jobId).catch(() => null);
-      if (!job?.posting) {
+      // Jangan diulang otomatis. Jawaban jelas dari worker = ditolak; putus di jalan = pantau statusnya dulu.
+      if (err.fromWorker || !isTransient(err)) {
         s.stage = "pick";
         store.save();
         return show(s, `❌ ${err.message}`, kb([[btn("⬅️ Pilih akun", s.sid, "acc")]]));
       }
+      s.postUncertain = true;
+      store.save();
     }
     background(s, () => watchPosting(s));
   }
@@ -411,30 +538,84 @@ export function createBotFlow({
   async function startCut(s) {
     s.stage = "running";
     s.input = null;
+    s.jobId = null;
+    s.cancelPending = false;
     s.startedAt = now();
     s.lastStage = "Menunggu antrean";
     store.save();
     await show(s, `${geminiLine(s.gemini)}⏳ Menunggu antrean…`).catch((err) => console.error("[bot]", err.message));
+    // Di latar supaya update Telegram lain (termasuk Batal) tetap diproses selagi menunggu worker.
+    background(s, () => launch(s));
+  }
+
+  /** Mulai job dengan requestId yang sama di setiap percobaan, lalu pantau. */
+  async function launch(s) {
+    let job;
     try {
       const settings = Object.fromEntries(engineKeys(s).map((k) => [k, s.settings[k]]));
-      const job = await worker.start({ url: s.url, engine: s.engine, settings, requestId: `bot-${s.sid}`, simpanDefault: false });
-      s.jobId = job.id;
-      store.save();
+      const notice = waitingNotice(s);
+      job = await withRetry(() => worker.start({ url: s.url, engine: s.engine, settings, requestId: `bot-${s.sid}`, simpanDefault: false }), {
+        // Batal saat jawaban start belum diterima: tetap cari ID job-nya supaya bisa dibatalkan.
+        alive: () => s.stage === "running" || s.cancelPending,
+        onWait: () => (s.stage === "running" ? notice() : null),
+        // 429 dari worker sendiri = antrean penuh, langsung dikabarkan.
+        permanent: (err) => err.status === 429 && err.fromWorker,
+      });
     } catch (err) {
+      if (s.stage !== "running") {
+        console.error("[bot]", err.message);
+        s.cancelPending = false;
+        return store.save();
+      }
       s.stage = "menu";
       store.save();
-      return show(s, `❌ ${err.message}`, kb([[btn("🔁 Coba lagi", s.sid, "go")], [btn("✖ Batal", s.sid, "x")]]));
+      const why = err.exhausted
+        ? `Worker Urus Klip tidak bisa dihubungi selama ${fmtSpan(workerTimeoutMs)} saat memulai job. "Coba lagi" aman: job yang sudah diterima worker tidak digandakan.`
+        : err.message;
+      return show(s, `❌ ${why}`, kb([[btn("🔁 Coba lagi", s.sid, "go")], [btn("✖ Batal", s.sid, "x")]]));
     }
-    background(s, () => watchCut(s));
+    if (job === STOP) return;
+    s.jobId = job.id;
+    store.save();
+    if (s.stage !== "running") {
+      if (s.cancelPending) sendCancel(s);
+      return;
+    }
+    await monitor(s, () => watchCut(s));
+  }
+
+  /** Pembatalan atas permintaan pengguna: diulang sampai worker menerimanya. */
+  function sendCancel(s) {
+    background(
+      s,
+      async () => {
+        try {
+          const done = await withRetry(() => worker.cancel(s.jobId), {
+            onWait: () => show(s, "Dibatalkan. Worker sedang tidak terhubung; pembatalan dikirim begitu tersambung.").catch((err) => console.error("[bot]", err.message)),
+          });
+          if (done === STOP) return;
+          await show(s, "Dibatalkan.");
+        } catch (err) {
+          console.error("[bot]", err.message);
+          const why = err.exhausted ? `worker tidak bisa dihubungi selama ${fmtSpan(workerTimeoutMs)}` : err.message;
+          await show(s, `Pemantauan dihentikan, tetapi pembatalan belum diterima worker (${why}).`).catch(() => {});
+        }
+        s.cancelPending = false;
+        store.save();
+      },
+      `cancel:${s.sid}`,
+    );
   }
 
   async function cancel(s) {
     if (s.stage === "posting") return;
+    const starting = s.stage === "running" && !s.jobId;
     s.stage = "done";
     s.input = null;
+    s.cancelPending = Boolean(s.jobId) || starting;
     store.save();
-    if (s.jobId) await worker.cancel(s.jobId).catch((err) => console.error("[bot]", err.message));
-    await show(s, "Dibatalkan.");
+    await show(s, "Dibatalkan.").catch((err) => console.error("[bot]", err.message));
+    if (s.jobId) sendCancel(s);
   }
 
   // ---------- Masukan dari Telegram ----------
@@ -501,12 +682,28 @@ export function createBotFlow({
     await answer();
     if (action === "noop") return;
     if (action === "x") return cancel(s);
+    if (s.stage === "lost") {
+      if (action !== "re") return;
+      s.stage = s.lostFrom;
+      store.save();
+      await show(s, `${geminiLine(s.gemini)}🔄 Menghubungi worker…`, kb([[btn("✖ Batal", s.sid, "x")]])).catch((err) => console.error("[bot]", err.message));
+      return s.stage === "sending" ? sendJob(s) : watchJob(s);
+    }
     if (s.stage === "menu") {
       if (s.ui !== 2) return upgrade(s);
       if (action === "go") return s.engine ? startCut(s) : engineMenu(s);
       return onSetting(s, action, a, b);
     }
     if (s.stage === "pick" || s.stage === "confirm") {
+      if (action === "resend") {
+        if (!unsent(s).length) return;
+        s.failed = [];
+        s.unsure = [];
+        s.stage = "sending";
+        s.msgId = null;
+        store.save();
+        return sendJob(s);
+      }
       if (action === "yes" && s.stage === "confirm") return confirmPost(s);
       if (action === "m" && ["now", "auto"].includes(a)) {
         if (!s.selected.length) return say(s.chatId, "Pilih minimal satu akun dulu.");
@@ -548,11 +745,15 @@ export function createBotFlow({
   function resume() {
     for (const s of store.all()) {
       if (s.stage === "running") {
-        if (s.jobId) background(s, () => watchCut(s));
-        else background(s, () => startCut(s));
+        if (s.jobId) watchJob(s);
+        else background(s, () => launch(s));
+      }
+      if (s.cancelPending && s.stage === "done") {
+        if (s.jobId) sendCancel(s);
+        else background(s, () => launch(s));
       }
       if (s.awaitStreaming) followStreaming(s);
-      if (s.stage === "sending") background(s, async () => sendClips(s, await worker.job(s.jobId)));
+      if (s.stage === "sending") sendJob(s);
       else if (s.stage === "posting") background(s, () => watchPosting(s));
     }
   }
