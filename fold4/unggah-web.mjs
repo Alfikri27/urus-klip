@@ -77,11 +77,12 @@ async function putFile(id, name, file) {
 }
 
 async function verify(id, name, size) {
-  const res = await fetch(BASE + "/" + encodeURIComponent(id) + "/" + encodeURIComponent(name), { method: "HEAD" });
-  const len = Number(res.headers.get("content-length") || 0);
-  if (!res.ok || len !== size) throw new Error("verifikasi gagal " + name + " status=" + res.status + " remote=" + len + " lokal=" + size);
-  const dl = await fetch(BASE + "/" + encodeURIComponent(id) + "/" + encodeURIComponent(name) + "?download=1", { method: "HEAD" });
-  if (!dl.ok) throw new Error("unduh gagal " + name + " status=" + dl.status);
+  const res = await fetch(BASE + "/" + encodeURIComponent(id) + "/" + encodeURIComponent(name));
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (!res.ok || buf.length !== size) throw new Error("verifikasi gagal " + name + " status=" + res.status + " remote=" + buf.length + " lokal=" + size);
+  const dl = await fetch(BASE + "/" + encodeURIComponent(id) + "/" + encodeURIComponent(name) + "?download=1");
+  const dlBuf = Buffer.from(await dl.arrayBuffer());
+  if (!dl.ok || dlBuf.length !== size) throw new Error("unduh gagal " + name + " status=" + dl.status + " remote=" + dlBuf.length);
   return true;
 }
 
