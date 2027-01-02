@@ -322,21 +322,4 @@ http.createServer((req, res) => {
   });
 }).listen(PORT_API, "127.0.0.1", () => log("API unduh/hasil aktif di 127.0.0.1:" + PORT_API));
 
-for (const port of [3890, 3891]) {
-  http.createServer((req, res) => {
-    try {
-      const url = new URL(req.url, "http://127.0.0.1");
-      const local = localHasil(req, res, url.pathname);
-      if (local) {
-        log("SAJI PC job-file " + url.pathname + " port=" + port);
-        if (req.method === "HEAD") {
-          const stat = fs.statSync(local);
-          res.writeHead(200, { "Content-Type": "video/mp4", "Content-Length": stat.size, "X-Urus-Hasil": "pc1", "Accept-Ranges": "bytes" });
-          return res.end();
-        }
-        return serveFile(req, res, local);
-      }
-    } catch {}
-    proxy(req, res, port);
-  }).listen(port, "127.0.0.1", () => log("Gateway publik aktif di 127.0.0.1:" + port + " -> Fold 4 :" + UPSTREAM[port]));
-}
+// Hasil tidak disajikan dari PC. Tunnel publik langsung ke Fold 4.
