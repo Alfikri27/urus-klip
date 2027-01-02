@@ -2894,7 +2894,9 @@ const server = http.createServer(async (req, res) => {
     const jobMatch = pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)$/);
     if (jobMatch) {
       const jobId = jobMatch[1];
-      const job = jobs.get(jobId);
+      let job = jobs.get(jobId);
+      // folder job sudah dipindah ke VPS: jangan pakai salinan memori yang filenya sudah hilang
+      if (job && req.method === "GET" && !fs.existsSync(path.join(JOBS_DIR, jobId))) job = null;
       if (!job && req.method === "GET") {
         try {
           const remote = await fetch("https://klip.sabaksentral.com/hasil-klip/" + encodeURIComponent(jobId) + "/job.json");
