@@ -1398,6 +1398,14 @@ function formatClipUrls(jobId, clips) {
   }));
 }
 
+function vpsClipUrl(jobId, fileName, download) {
+  return "https://klip.sabaksentral.com/hasil-klip/" + encodeURIComponent(jobId) + "/" + encodeURIComponent(fileName) + (download ? "?download=1" : "");
+}
+
+function webHostedMarker(jobId) {
+  return fs.existsSync(path.join(JOBS_DIR, jobId, "web-vps.json"));
+}
+
 function enrichJobClipsForResponse(job) {
   const jobDir = path.join(JOBS_DIR, job.id);
   const rawClips = Array.isArray(job.renderedClips) ? job.renderedClips : [];
@@ -1405,9 +1413,16 @@ function enrichJobClipsForResponse(job) {
     const base = c && c.fileName ? path.basename(String(c.fileName)) : "";
     const clipPath = base ? path.join(jobDir, "clips", base) : "";
     const existsOnDisk = Boolean(clipPath && fs.existsSync(clipPath));
+    const hosted = webHostedMarker(job.id) || job.webHosted === true;
+    const file = base;
     return {
       ...c,
-      fileAvailable: existsOnDisk,
+      fileAvailable: existsOnDisk || hosted,
+      ...(hosted && file ? {
+        streamUrl: vpsClipUrl(job.id, file, false),
+        downloadUrl: vpsClipUrl(job.id, file, true),
+        ...(c.thumbnailFileName ? { thumbnailUrl: vpsClipUrl(job.id, path.basename(String(c.thumbnailFileName)), false) } : {}),
+      } : {}),
     };
   });
   const hasAnyAvailableClip = clips.some((c) => c.fileAvailable);
@@ -2880,6 +2895,15 @@ const server = http.createServer(async (req, res) => {
     if (jobMatch) {
       const jobId = jobMatch[1];
       const job = jobs.get(jobId);
+      if (!job && req.method === "GET") {
+        try {
+          const remote = await fetch("https://klip.sabaksentral.com/hasil-klip/" + encodeURIComponent(jobId) + "/job.json");
+          if (remote.ok) {
+            const hostedJob = await remote.json();
+            return sendJson(res, 200, { ok: true, job: hostedJob });
+          }
+        } catch {}
+      }
       if (!job) return sendJson(res, 404, { ok: false, error: "Job tidak ditemukan." });
       if (req.method === "GET") {
         return sendJson(res, 200, {
@@ -2908,6 +2932,14 @@ const server = http.createServer(async (req, res) => {
       const fileName = path.basename(decodedName);
       const filePath = path.join(JOBS_DIR, jobId, "clips", fileName);
       if (!fs.existsSync(filePath)) {
+        const vps = "https://klip.sabaksentral.com/hasil-klip/" + encodeURIComponent(jobId) + "/" + encodeURIComponent(fileName) + (urlObj.searchParams.get("download") === "1" ? "?download=1" : "");
+        try {
+          const head = await fetch(vps, { method: "HEAD" });
+          if (head.ok) {
+            res.writeHead(302, { Location: vps, "Access-Control-Allow-Origin": "*" });
+            return res.end();
+          }
+        } catch {}
         const job = jobs.get(jobId);
         if (!job) {
           return sendJson(res, 410, { ok: false, deleted: true, error: "File dan data klip sudah dihapus otomatis." });

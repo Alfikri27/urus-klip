@@ -66,3 +66,10 @@ if [ ! -f "$BERSIH_PID" ] || ! kill -0 "$(cat "$BERSIH_PID")" 2>/dev/null; then
   echo $! > "$BERSIH_PID"
   echo "[bersih] dimulai (PID $!)"
 fi
+
+UNGGAh_PID="$HOME/srv/pids/unggah-web.pid"
+if [ ! -f "$UNGGAh_PID" ] || ! kill -0 "$(cat "$UNGGAh_PID")" 2>/dev/null; then
+  nohup "$PREFIX/bin/node" "$HOME/srv/urus-klip/fold4/unggah-web.mjs" >> "$HOME/srv/logs/unggah-web.log" 2>&1 &
+  echo $! > "$UNGGAh_PID"
+  echo "[unggah-web] dimulai"
+fi

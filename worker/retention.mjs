@@ -572,6 +572,12 @@ export function runRetentionCleanup({
     // Jangan hapus file job aktif atau transfer unduhan yang sedang berjalan di memori.
     if (isProtectedActiveJob(job, { isTransferActive })) continue;
 
+    // Fold 4 menahan job web sampai unggahan VPS terverifikasi, paling lama 24 jam.
+    if (String(process.env.URUS_RUNTIME || "").startsWith("Fold4") && job.source !== "telegram" && job.automation !== true) {
+      const created = Date.parse(job.createdAt || 0) || 0;
+      if (!created || nowMs - created < 24 * 60 * 60 * 1000) continue;
+    }
+
     const candidateFiles = listDeletableJobFiles(jobsDir, jobId);
     if (candidateFiles.length === 0) continue;
 

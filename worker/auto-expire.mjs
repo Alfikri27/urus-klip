@@ -123,6 +123,15 @@ export function createAutoExpire({
 
   /** Dipanggil saat status render menjadi "done". */
   function markRenderDone(job) {
+    // Fold 4: job web menunggu unggahan VPS terverifikasi, bukan hapus 60 detik.
+    if (String(process.env.URUS_RUNTIME || "").startsWith("Fold4") && job.automation !== true && job.source !== "telegram") {
+      cancelTimer(job.id);
+      job.autoDeleteAfterDownload = false;
+      job.downloadDeadlineAt = null;
+      job.downloadState = null;
+      saveJob(job);
+      return job;
+    }
     // Job otomatisasi tidak pernah diberi hapus otomatis.
     if (job.automation === true) {
       cancelTimer(job.id);
