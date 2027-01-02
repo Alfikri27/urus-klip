@@ -56,3 +56,12 @@ if [ ! -f "$UPD_PID" ] || ! kill -0 "$(cat "$UPD_PID")" 2>/dev/null; then
 else
   echo "[auto-update] sudah berjalan (PID $(cat "$UPD_PID"))"
 fi
+
+KIRIM_PID="$HOME/srv/pids/kirim-hasil.pid"
+if [ ! -f "$KIRIM_PID" ] || ! kill -0 "$(cat "$KIRIM_PID")" 2>/dev/null; then
+  nohup "$PREFIX/bin/node" "$HOME/srv/urus-klip/fold4/kirim-hasil.mjs" >> "$HOME/srv/logs/kirim-hasil.log" 2>&1 &
+  echo $! > "$KIRIM_PID"
+  echo "[kirim-hasil] dimulai (PID $!)"
+else
+  echo "[kirim-hasil] sudah berjalan (PID $(cat "$KIRIM_PID"))"
+fi

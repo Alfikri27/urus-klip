@@ -1442,6 +1442,7 @@ async function startAnalyzeJob(params, waitSync = false) {
     stage: "Memulai analisis video...",
     progress: 0,
     sourceType: params.sourceType || "youtube",
+    source: params.automation === true ? "telegram" : "web",
     sourceUrl: params.url || "",
     focusTopics: params.focusTopics || "",
     targetDuration: Number(params.targetDuration || 60),

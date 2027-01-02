@@ -496,6 +496,7 @@ export function createTelegramClip({
       engine: engine || "clip",
       url: source.url,
       sourceType: source.type,
+      source: "telegram",
       settings: used,
       status: "queued",
       stage: "Menunggu antrean",

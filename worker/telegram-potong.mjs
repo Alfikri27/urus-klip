@@ -63,7 +63,7 @@ export function createPotongProducer({ dir, base = POTONG_LOCAL_BASE, apiKey = "
     onProgress("Menyiapkan pemotongan", 30);
     const started = await api("/api/split", {
       method: "POST",
-      body: { url, segmentSeconds, quality: settings.potongResolusi, title: info.title, channel: info.channel, thumbnail: info.thumbnail, durationSec: info.duration },
+      body: { url, segmentSeconds, quality: settings.potongResolusi, title: info.title, channel: info.channel, thumbnail: info.thumbnail, durationSec: info.duration, source: "telegram" },
     });
     const potongId = String(started.jobId || "");
     if (!JOB_ID_RE.test(potongId)) throw new Error("Worker Urus Potong tidak mengembalikan ID job.");

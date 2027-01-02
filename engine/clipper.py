@@ -446,6 +446,91 @@ def _format_dl_size(line: str) -> str:
     return f" · {total_mb:.1f} MB"
 
 
+
+def _fold4_log(msg: str) -> None:
+    log(msg)
+    try:
+        p = Path.home() / "srv" / "logs" / "unduh-jalur.log"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(time.strftime("%Y-%m-%dT%H:%M:%S") + " " + msg + "\n")
+    except Exception:
+        pass
+
+
+def _pc_bridge_token() -> str:
+    env = os.environ.get("URUS_PC_UNDUH_TOKEN", "").strip()
+    if env:
+        return env
+    candidates = [
+        os.environ.get("URUS_PC_UNDUH_TOKEN_FILE", "").strip(),
+        str(Path.home() / "srv" / "fold4-jembatan.token"),
+    ]
+    for c in candidates:
+        if c and os.path.isfile(c):
+            try:
+                return Path(c).read_text(encoding="utf-8").strip()
+            except Exception:
+                pass
+    return ""
+
+
+def try_pc_download(url: str, job_dir: Path, quality: str = "720p", kind: str = "youtube"):
+    """Minta PC 1 mengunduh, lalu tarik file lewat USB (adb reverse). Return path atau None."""
+    import urllib.request
+    base = os.environ.get("URUS_PC_UNDUH", "http://127.0.0.1:3892").rstrip("/")
+    token = _pc_bridge_token()
+    job_id = job_dir.name
+    if not token:
+        _fold4_log(f"Jalur unduh: Fold 4 (token jembatan PC belum ada) job={job_id}")
+        return None
+    headers = {"Content-Type": "application/json", "x-fold4-bridge": token}
+    payload = json.dumps({"url": url, "quality": quality, "jobId": job_id, "kind": kind}).encode("utf-8")
+    t0 = time.time()
+    try:
+        req = urllib.request.Request(base + "/download", data=payload, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=45 * 60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if not data.get("ok"):
+            raise RuntimeError(data.get("error") or "PC menolak unduhan")
+    except Exception as e:
+        _fold4_log(f"Jalur unduh: Fold 4 (PC tidak tersedia: {e}) job={job_id}")
+        return None
+    download_ms = int(data.get("downloadMs") or 0)
+    files = data.get("files") or []
+    t1 = time.time()
+    source = None
+    try:
+        for item in files:
+            name = str(item.get("name") or "")
+            if not name or ".." in name or name.startswith("/"):
+                continue
+            dest = job_dir / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            req = urllib.request.Request(base + "/unduh/" + job_id + "/berkas/" + name, headers={"x-fold4-bridge": token})
+            with urllib.request.urlopen(req, timeout=30 * 60) as resp, dest.open("wb") as out:
+                shutil.copyfileobj(resp, out)
+            if name == "source.mp4" or (source is None and name.startswith("source.") and name.endswith(".mp4")):
+                source = dest
+    except Exception as e:
+        _fold4_log(f"Jalur unduh: Fold 4 (transfer USB gagal: {e}) job={job_id}")
+        return None
+    transfer_ms = int((time.time() - t1) * 1000)
+    if source is None or not source.is_file() or source.stat().st_size < 10000:
+        _fold4_log(f"Jalur unduh: Fold 4 (file PC tidak lengkap) job={job_id}")
+        return None
+    if source.name != "source.mp4":
+        final = job_dir / "source.mp4"
+        if source.resolve() != final.resolve():
+            shutil.move(str(source), str(final))
+        source = final
+    _fold4_log(
+        f"Jalur unduh: PC 1 job={job_id} unduhMs={download_ms} transferUsbMs={transfer_ms} size={source.stat().st_size} totalMs={int((time.time()-t0)*1000)}"
+    )
+    emit_progress(45, "Video diunduh di PC 1 dan dikirim ke Fold 4 lewat USB.")
+    return source
+
+
 def download_youtube(url: str, job_dir: Path, quality: str = "720p") -> tuple[Path, dict]:
     ytdlp = find_ytdlp()
     height_limit = {"480p": 480, "720p": 720, "1080p": 1080}.get(quality, 720)
@@ -513,6 +598,26 @@ def download_youtube(url: str, job_dir: Path, quality: str = "720p") -> tuple[Pa
                 return existing_mp4, meta
         except Exception:
             pass
+
+    pc_source = try_pc_download(url, job_dir, quality=quality, kind="youtube")
+    if pc_source is not None:
+        if not meta:
+            info_path = job_dir / "_yt_info.json"
+            if info_path.is_file():
+                try:
+                    info = json.loads(info_path.read_text(encoding="utf-8"))
+                    meta = {
+                        "title": info.get("title") or "Video YouTube",
+                        "uploader": info.get("uploader") or info.get("channel") or "",
+                        "thumbnail": info.get("thumbnail") or "",
+                        "sourceUrl": url,
+                        "webpageUrl": info.get("webpage_url") or url,
+                        "duration": float(info.get("duration") or 0),
+                    }
+                except Exception:
+                    meta = meta or {}
+        return pc_source, meta
+    _fold4_log(f"Jalur unduh: Fold 4 (fallback lokal) job={job_dir.name}")
 
     dl_state = {"stream": 0, "last_raw": -1.0, "last_emit": 0.0}
 
@@ -666,6 +771,10 @@ def _download_progressive_fallback(ytdlp: str, url: str, job_dir: Path, cookie_a
 def download_gdrive(url: str, job_dir: Path) -> tuple[Path, dict]:
     import gdown
 
+    pc_source = try_pc_download(url, job_dir, quality="720p", kind="gdrive")
+    if pc_source is not None:
+        return pc_source, {"title": "Video Google Drive", "sourceUrl": url}
+    _fold4_log(f"Jalur unduh: Fold 4 (fallback Google Drive) job={job_dir.name}")
     out_path = job_dir / "source_gdrive.mp4"
     log("Mengunduh video dari Google Drive...")
     try:
@@ -1132,6 +1241,17 @@ def fetch_youtube_subtitles(url: str, job_dir: Path, cookie_args: list, language
     ytdlp = find_ytdlp()
     subs_dir = job_dir / "subs"
     subs_dir.mkdir(parents=True, exist_ok=True)
+    existing_subs = [p for p in subs_dir.iterdir() if p.suffix.lower() in {".json3", ".vtt", ".srt"} and p.stat().st_size > 0]
+    if existing_subs:
+        log("Memakai subtitle yang sudah dikirim dari PC 1.")
+        existing_subs.sort(key=lambda p: _subtitle_lang_rank(p.name, language))
+        for f in existing_subs:
+            try:
+                segs = _parse_json3(f) if f.suffix.lower() == ".json3" else _parse_vtt_srt(f)
+            except Exception:
+                continue
+            if segs:
+                return {"language": language if language and language != "auto" else "id", "languageProbability": 1.0, "source": "youtube_subtitles", "segments": segs}
     emit_progress(46, "Mengambil subtitle YouTube...")
     cmd = [
         ytdlp,
