@@ -45,7 +45,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import {
   DEFAULT_MUSIC_MODE,
   DEFAULT_MUSIC_VOLUME,
@@ -111,8 +111,25 @@ import { createTelegramBot, handleBotHost } from "./telegram-bot.mjs";
 
 const PORT = Number(process.env.URUS_KLIP_PORT || 3891);
 const PUBLIC_BASE = process.env.URUS_KLIP_PUBLIC_BASE || "https://klip-api.sabaksentral.com";
-const ROOT_DIR = "C:\\kerja\\urus-klip";
-const PYTHON_EXE = path.join(ROOT_DIR, "engine", ".venv", "Scripts", "python.exe");
+const ROOT_DIR = path.resolve(import.meta.dirname, "..");
+function resolvePythonExe(rootDir) {
+  if (process.env.URUS_KLIP_PYTHON && fs.existsSync(process.env.URUS_KLIP_PYTHON)) return process.env.URUS_KLIP_PYTHON;
+  if (process.platform === "win32") return path.join(rootDir, "engine", ".venv", "Scripts", "python.exe");
+  const candidates = [
+    path.join(rootDir, "engine", ".venv", "bin", "python3"),
+    "/data/data/com.termux/files/usr/bin/python3",
+    "/usr/bin/python3",
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  try {
+    const found = execFileSync("which", ["python3"], { encoding: "utf8" }).trim();
+    if (found) return found;
+  } catch {}
+  return "python3";
+}
+const PYTHON_EXE = resolvePythonExe(ROOT_DIR);
 const CLIPPER_PY = path.join(ROOT_DIR, "engine", "clipper.py");
 // Folder data bisa diarahkan ke tempat lain untuk uji lokal tanpa menyentuh data produksi.
 const JOBS_DIR = process.env.URUS_KLIP_JOBS_DIR || path.join(ROOT_DIR, "worker", "jobs");
@@ -135,7 +152,11 @@ setInterval(() => {
 const MUSIC_DIR = path.join(ROOT_DIR, "worker", "music");
 const MUSIC_INDEX_PATH = path.join(MUSIC_DIR, "index.json");
 const MUSIC_DEFAULTS_PATH = path.join(MUSIC_DIR, "music-defaults.json");
-const COOKIES_PATH = "C:\\kerja\\urus-potong\\secrets\\youtube-cookies.txt";
+const COOKIES_PATH = process.env.URUS_POTONG_COOKIES || (
+  process.platform === "win32"
+    ? "C:\\kerja\\urus-potong\\secrets\\youtube-cookies.txt"
+    : path.resolve(ROOT_DIR, "..", "urus-potong", "secrets", "youtube-cookies.txt")
+);
 const FIREFOX_YT_PROFILE = process.env.URUS_YT_FIREFOX_PROFILE || "C:\\kerja\\firefox-yt-profile";
 const YTDLP_PATHS = [
   path.join(ROOT_DIR, "bin", "yt-dlp.exe"),
@@ -2268,6 +2289,8 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         service: "urus-klip-worker",
         version: "1.0.0",
+        runtime: process.env.URUS_RUNTIME || (process.platform + "-" + process.arch),
+        host: process.env.URUS_HOST_LABEL || os.hostname(),
         pythonReady: fs.existsSync(PYTHON_EXE),
         clipperReady: fs.existsSync(CLIPPER_PY),
         cookiesConfigured: getCookiesStatus().configured,

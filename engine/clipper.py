@@ -24,9 +24,16 @@ except Exception:
 import time
 from pathlib import Path
 
-import cv2
+import io
+try:
+    import cv2
+except ImportError:
+    cv2 = None
 import numpy as np
-from faster_whisper import WhisperModel
+try:
+    from faster_whisper import WhisperModel
+except ImportError:
+    WhisperModel = None
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 FONTS_DIR = Path(__file__).resolve().parent / "fonts"
@@ -176,7 +183,14 @@ YTDLP_PATHS = [
     r"C:\kerja\urus-potong\bin\yt-dlp.exe",
     "yt-dlp",
 ]
-YOUTUBE_COOKIES_PATH = r"C:\kerja\urus-potong\secrets\youtube-cookies.txt"
+_COOKIE_CANDIDATES = [
+    os.environ.get("URUS_POTONG_COOKIES", "").strip(),
+    os.environ.get("URUS_KLIP_COOKIES", "").strip(),
+    str(Path(__file__).resolve().parent.parent.parent / "urus-potong" / "secrets" / "youtube-cookies.txt"),
+    str(Path(__file__).resolve().parent.parent / "secrets" / "youtube-cookies.txt"),
+    r"C:\kerja\urus-potong\secrets\youtube-cookies.txt",
+]
+YOUTUBE_COOKIES_PATH = next((p for p in _COOKIE_CANDIDATES if p and os.path.isfile(p)), _COOKIE_CANDIDATES[2])
 
 FIREFOX_YT_PROFILE = os.environ.get("URUS_YT_FIREFOX_PROFILE", r"C:\kerja\firefox-yt-profile")
 YT_LOGIN_COOKIE_NAMES = ("SID", "__Secure-1PSID", "__Secure-3PSID", "LOGIN_INFO")
@@ -1175,6 +1189,22 @@ def extract_audio_16k(video_path: Path) -> np.ndarray:
 
 
 def transcribe_video(video_path: Path, language: str = "auto", model_name: str = "base", total_duration: float = 0.0) -> dict:
+    if WhisperModel is None:
+        dur = float(total_duration or 0.0)
+        if dur <= 0:
+            dur = 60.0
+        log("faster-whisper tidak terpasang di perangkat ini; memakai segmen waktu otomatis.")
+        emit_progress(85, "Membuat segmen waktu otomatis (tanpa Whisper lokal)...")
+        step = 15.0
+        segs = []
+        t = 0.0
+        idx = 1
+        while t < dur:
+            end_t = min(dur, t + step)
+            segs.append({"id": idx, "start": round(t, 2), "end": round(end_t, 2), "text": f"Segmen {idx}", "words": []})
+            t = end_t
+            idx += 1
+        return {"language": language if language and language != "auto" else "id", "languageProbability": 1.0, "source": "time_fallback", "segments": segs}
     emit_progress(50, "Mengekstrak audio 16kHz mono...")
     log("Mengekstrak audio 16kHz mono...")
     audio_np = extract_audio_16k(video_path)
@@ -2461,6 +2491,37 @@ def generate_clip_thumbnail(
     preferred_rel_t: float | None = None,
 ) -> bool:
     """Buat thumbnail JPG (frame terbaik + bingkai warna jika aktif, tanpa teks tambahan pada bingkai)."""
+    if cv2 is None:
+        dur = max(0.5, end_sec - start_sec)
+        ts = start_sec + (float(preferred_rel_t) if (preferred_rel_t is not None and 0.0 <= float(preferred_rel_t) <= dur) else dur * 0.25)
+        try:
+            proc = subprocess.run(
+                ["ffmpeg", "-y", "-ss", f"{ts:.3f}", "-i", str(source_path), "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                return False
+            pil_src = Image.open(io.BytesIO(proc.stdout)).convert("RGB")
+            in_w, in_h = pil_src.size
+            target_ar = out_w / float(max(1, out_h))
+            in_ar = in_w / float(max(1, in_h))
+            if in_ar > target_ar:
+                cw = int(round(in_h * target_ar))
+                x0 = max(0, (in_w - cw) // 2)
+                cropped = pil_src.crop((x0, 0, x0 + cw, in_h)).resize((out_w, out_h), Image.Resampling.LANCZOS)
+            else:
+                ch = int(round(in_w / max(0.01, target_ar)))
+                y0 = max(0, (in_h - ch) // 2)
+                cropped = pil_src.crop((0, y0, in_w, y0 + ch)).resize((out_w, out_h), Image.Resampling.LANCZOS)
+            if frame_enabled:
+                frame_img = render_color_frame_layer(out_w, out_h, frame_color=frame_color)
+                cropped = Image.alpha_composite(cropped.convert("RGBA"), frame_img).convert("RGB")
+            thumb_path.parent.mkdir(parents=True, exist_ok=True)
+            cropped.save(str(thumb_path), format="JPEG", quality=88)
+            return True
+        except Exception as e:
+            log(f"Thumbnail fallback ffmpeg gagal: {e}")
+            return False
     cap = cv2.VideoCapture(str(source_path))
     if not cap.isOpened():
         return False
@@ -3701,6 +3762,8 @@ def track_active_speaker_x(
     center_x = max_x / 2.0
     if max_x <= 4:
         return [(0.0, 0.0)], {"facesDetectedFrames": 0, "multiSpeakerFrames": 0, "mode": "no_crop_needed"}
+    if cv2 is None:
+        return [(0.0, center_x)], {"facesDetectedFrames": 0, "multiSpeakerFrames": 0, "mode": "fallback_center_no_cv2"}
 
     frontal_xml = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
     profile_xml = cv2.data.haarcascades + "haarcascade_profileface.xml"
@@ -4016,6 +4079,21 @@ def plan_shots(
     scene_w = min(det_w, 320)
     scene_h = max(2, int(round(scene_w * in_h / max(1, in_w))))
 
+    if cv2 is None:
+        shot = {"t0": 0.0, "t1": round(dur, 3), "layout": "single", "cx": in_w / 2.0, "faces": 0}
+        return [shot], {
+            "mode": "fallback_center_no_cv2",
+            "sceneCuts": 0,
+            "shots": 1,
+            "splitShots": 0,
+            "sampledFrames": 0,
+            "analyzedFrames": 0,
+            "facesDetectedFrames": 0,
+            "detector": "none",
+            "detectSize": f"{det_w}x{det_h}",
+            "preferredThumbRelT": round(dur * 0.25, 3),
+            "plan": [{"t0": 0.0, "t1": round(dur, 3), "layout": "single", "cx": round(in_w / 2.0, 1), "faces": 0}],
+        }
     detector = None
     haar = None
     if YUNET_PATH.is_file():
