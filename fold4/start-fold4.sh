@@ -59,3 +59,10 @@ fi
 
 # Hasil tidak dikirim balik ke PC.
 pkill -f fold4/kirim-hasil.mjs >/dev/null 2>&1 || true
+
+BERSIH_PID="$HOME/srv/pids/bersih.pid"
+if [ ! -f "$BERSIH_PID" ] || ! kill -0 "$(cat "$BERSIH_PID")" 2>/dev/null; then
+  nohup "$PREFIX/bin/node" "$HOME/srv/urus-klip/fold4/bersih.mjs" >> "$HOME/srv/logs/bersih.log" 2>&1 &
+  echo $! > "$BERSIH_PID"
+  echo "[bersih] dimulai (PID $!)"
+fi

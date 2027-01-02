@@ -290,6 +290,26 @@ async function handleApi(req, res) {
     return;
   }
 
+  m = url.pathname.match(/^\/unduh\/([A-Za-z0-9_-]+)\/selesai$/);
+  if (req.method === "POST" && m) {
+    const dir = path.join(UNDUH, m[1]);
+    const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+    const expect = Array.isArray(body.files) ? body.files : [];
+    if (!fs.existsSync(dir)) return sendJson(res, 200, { ok: true, deleted: false, reason: "sudah kosong" });
+    for (const item of expect) {
+      const rel = String(item.name || "").replace(/\\/g, "/");
+      if (!rel || rel.includes("..")) return sendJson(res, 400, { ok: false, error: "nama tidak valid" });
+      const fp = path.join(dir, rel);
+      if (!fs.existsSync(fp) || fs.statSync(fp).size !== Number(item.size)) {
+        log("HAPUS unduhan ditunda job=" + m[1] + " file=" + rel + " ukuran tidak cocok");
+        return sendJson(res, 409, { ok: false, error: "ukuran tidak cocok" });
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    log("HAPUS unduhan PC job=" + m[1] + " setelah ukuran cocok");
+    return sendJson(res, 200, { ok: true, deleted: true });
+  }
+
   m = url.pathname.match(/^\/hasil\/([A-Za-z0-9_-]+)\/([^/]+)$/);
   if (req.method === "PUT" && m) {
     const name = safeName(decodeURIComponent(m[2]));

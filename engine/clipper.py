@@ -527,6 +527,34 @@ def try_pc_download(url: str, job_dir: Path, quality: str = "720p", kind: str = 
     _fold4_log(
         f"Jalur unduh: PC 1 job={job_id} unduhMs={download_ms} transferUsbMs={transfer_ms} size={source.stat().st_size} totalMs={int((time.time()-t0)*1000)}"
     )
+    try:
+        checked = []
+        ok_all = True
+        for item in files:
+            name = str(item.get("name") or "")
+            if not name or ".." in name:
+                continue
+            dest = job_dir / name
+            if name.startswith("source.") and name.endswith(".mp4") and name != "source.mp4":
+                dest = job_dir / "source.mp4"
+            if not dest.is_file() or dest.stat().st_size != int(item.get("size") or -1):
+                ok_all = False
+                break
+            checked.append({"name": name, "size": int(item.get("size") or 0)})
+        if ok_all and checked:
+            req = urllib.request.Request(
+                base + "/unduh/" + job_id + "/selesai",
+                data=json.dumps({"files": checked}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "x-fold4-bridge": token},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                ack = json.loads(resp.read().decode("utf-8"))
+            _fold4_log(f"Hapus unduhan PC job={job_id} ok={ack.get('ok')} deleted={ack.get('deleted')}")
+        else:
+            _fold4_log(f"Hapus unduhan PC ditunda job={job_id}: ukuran belum cocok")
+    except Exception as e:
+        _fold4_log(f"Hapus unduhan PC ditunda job={job_id}: {e}")
     emit_progress(45, "Video diunduh di PC 1 dan dikirim ke Fold 4 lewat USB.")
     return source
 
